@@ -1,3 +1,5 @@
+const D = window.DASHBOARD_DATA || null;
+
 const chartFont = {
   family: 'Poppins',
   size: 11
@@ -8,104 +10,196 @@ const commonGrid = {
   drawBorder: false
 };
 
-// Main quality trend
-new Chart(document.getElementById('qualityTrend'), {
-  type: 'line',
-  data: {
-    labels: ['Mar 1','Mar 3','Mar 5','Mar 7','Mar 9','Mar 11','Mar 13','Mar 15','Mar 17','Mar 19','Mar 21','Mar 23','Mar 25','Mar 27','Mar 29','Mar 31'],
-    datasets: [
-      {
-        label: 'Akurasi Data',
-        data: [66,69,72,67,74,66,64,69,62,60,65,57,56,53,52,54],
-        borderColor: '#39737a',
-        tension: .35,
-        pointRadius: 0,
-        borderWidth: 3
-      },
-      {
-        label: 'Kelengkapan Data',
-        data: [52,48,50,45,54,52,46,51,53,49,45,47,44,42,40,40],
-        borderColor: '#cf8c48',
-        tension: .35,
-        pointRadius: 0,
-        borderWidth: 3
-      },
-      {
-        label: 'Konsistensi Data',
-        data: [32,29,34,36,32,37,33,39,43,50,60,72,75,74,80,87],
-        borderColor: '#4f83b6',
-        tension: .35,
-        pointRadius: 0,
-        borderWidth: 3
+const fmt = (n) => Number(n).toLocaleString('id-ID');
+const pct = (n) => `${Number(n).toLocaleString('id-ID', { maximumFractionDigits: 1 })}%`;
+const BULAN_SINGKAT = ['', 'Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
+
+function setText(id, txt) {
+  const el = document.getElementById(id);
+  if (el) el.textContent = txt;
+}
+
+function renderKpis() {
+  const k = D.kpis;
+  const p = (v) => Number(v).toLocaleString('id-ID', { maximumFractionDigits: 1 });
+  setText('kpiTotal', fmt(k.total));
+  setText('kpiValid', fmt(k.valid));
+  setText('kpiValidPct', `${p(k.valid / k.base * 100)}%`);
+  setText('kpiInvalid', fmt(k.invalid));
+  setText('kpiInvalidPct', `${p(k.invalid / k.base * 100)}%`);
+  setText('kpiWarning', fmt(k.warning));
+  setText('kpiWarningPct', `${p(k.warning / k.base * 100)}%`);
+  setText('kpiDup', fmt(k.duplikat));
+  setText('kpiDupPct', `${p(k.duplikat / k.total * 100)}% dari total`);
+}
+
+function renderGauge() {
+  const v = D.kpis.valid / D.kpis.base * 100;
+  setText('gaugeValue', `${v.toFixed(1).replace('.', ',')}%`);
+  const deg = v / 100 * 180 - 90;
+  const pointer = document.getElementById('gaugePointer');
+  const arc = document.getElementById('gaugeArc');
+  if (pointer) pointer.style.transform = `rotate(${deg.toFixed(1)}deg)`;
+  if (arc) arc.style.transform = `rotate(${deg.toFixed(1)}deg)`;
+}
+
+function renderScoreRows() {
+  document.querySelectorAll('.score-row').forEach(row => {
+    const v = D.metrics[row.dataset.metric];
+    if (v === undefined) return;
+    const bar = row.querySelector('.score-line i');
+    const b = row.querySelector('b');
+    if (bar) bar.style.width = `${Math.max(2, Math.min(100, v))}%`;
+    if (b) b.textContent = String(v).replace('.', ',');
+  });
+}
+
+function isEmptyChart(canvas) {
+  return !canvas || !D;
+}
+
+function renderCharts() {
+  const labels = D.daily.map(r => {
+    const d = new Date(r.tanggal + 'T00:00:00');
+    return `${d.getDate()} ${BULAN_SINGKAT[d.getMonth() + 1]}`;
+  });
+  const validPct = D.daily.map(r => r.total ? +(r.valid / r.total * 100).toFixed(1) : 0);
+  const lengkapPct = D.daily.map(r => r.kelengkapan);
+  const konsistPct = D.daily.map(r => r.konsistensi);
+
+  new Chart(document.getElementById('qualityTrend'), {
+    type: 'line',
+    data: {
+      labels,
+      datasets: [
+        { label: 'Akurasi Data', data: validPct, borderColor: '#39737a', tension: .35, pointRadius: 0, borderWidth: 3 },
+        { label: 'Kelengkapan Data', data: lengkapPct, borderColor: '#cf8c48', tension: .35, pointRadius: 0, borderWidth: 3 },
+        { label: 'Konsistensi Data', data: konsistPct, borderColor: '#4f83b6', tension: .35, pointRadius: 0, borderWidth: 3 }
+      ]
+    },
+    options: {
+      responsive: true,
+      plugins: { legend: { display: false } },
+      scales: {
+        x: { grid: { display: false }, ticks: { color: '#52657a', font: chartFont, maxTicksLimit: 8 } },
+        y: { suggestedMin: 40, suggestedMax: 100, ticks: { callback: v => v + '%', color: '#52657a', font: chartFont }, grid: commonGrid }
       }
-    ]
-  },
-  options: {
-    responsive: true,
-    plugins: { legend: { display:false } },
-    scales: {
-      x: { grid: { display:false }, ticks: { color:'#52657a', font:chartFont } },
-      y: { min:20, max:100, ticks:{ stepSize:20, callback:v => v+'%', color:'#52657a', font:chartFont }, grid:commonGrid }
     }
-  }
-});
+  });
 
-// Daily quality
-new Chart(document.getElementById('dailyTrend'), {
-  type: 'line',
-  data: {
-    labels: ['01 Mar','03','05','07','09','11','13','15','17','19','21','23','25','27','29','31 Mar'],
-    datasets: [{
-      data: [94,95,94,93,92,94,93,89,91,92,94,95,94,94,94,94],
-      borderColor:'#4f83b6',
-      backgroundColor:'rgba(79,131,182,.08)',
-      fill:true,
-      tension:.25,
-      pointRadius:0,
-      borderWidth:3
-    }]
-  },
-  options: {
-    responsive:true,
-    plugins:{legend:{display:false}},
-    scales:{
-      x:{grid:{display:false}, ticks:{maxTicksLimit:3,color:'#64748b',font:chartFont}},
-      y:{min:88,max:96,ticks:{stepSize:4,color:'#64748b',font:chartFont},grid:commonGrid}
+  new Chart(document.getElementById('dailyTrend'), {
+    type: 'line',
+    data: {
+      labels,
+      datasets: [{
+        data: validPct,
+        borderColor: '#4f83b6',
+        backgroundColor: 'rgba(79,131,182,.08)',
+        fill: true,
+        tension: .25,
+        pointRadius: 0,
+        borderWidth: 3
+      }]
+    },
+    options: {
+      responsive: true,
+      plugins: { legend: { display: false } },
+      scales: {
+        x: { grid: { display: false }, ticks: { maxTicksLimit: 5, color: '#64748b', font: chartFont } },
+        y: { suggestedMin: 40, suggestedMax: 70, ticks: { callback: v => v + '%', color: '#64748b', font: chartFont }, grid: commonGrid }
+      }
     }
-  }
-});
+  });
 
-// Airline volume
-new Chart(document.getElementById('airlineVolume'), {
-  type: 'bar',
-  data: {
-    labels: ['Garuda Indonesia (GA)','Emirates (EK)','Batik Air (ID)','Lion Air (JT)','Qatar Airways (QR)'],
-    datasets: [{
-      data:[1080,950,780,720,680],
-      backgroundColor:['#1b2032','#0876bf','#4289b4','#d8ae2f','#655bd5'],
-      borderRadius:5,
-      borderSkipped:false
-    }]
-  },
-  options: {
-    responsive:true,
-    plugins:{legend:{display:false}},
-    scales:{
-      x:{grid:{display:false},ticks:{color:'#64748b',font:{family:'Poppins',size:8},maxRotation:15,minRotation:15}},
-      y:{beginAtZero:true,max:1200,ticks:{stepSize:200,color:'#64748b',font:chartFont},grid:commonGrid}
+  const top5 = D.scorecard.slice(0, 5);
+  new Chart(document.getElementById('airlineVolume'), {
+    type: 'bar',
+    data: {
+      labels: top5.map(a => a.airline),
+      datasets: [{
+        data: top5.map(a => a.pax),
+        backgroundColor: ['#1b2032', '#0876bf', '#4289b4', '#d8ae2f', '#655bd5'],
+        borderRadius: 5,
+        borderSkipped: false
+      }]
+    },
+    options: {
+      responsive: true,
+      plugins: {
+        legend: { display: false },
+        tooltip: { callbacks: { label: (c) => fmt(c.parsed.y) + ' pax' } }
+      },
+      scales: {
+        x: { grid: { display: false }, ticks: { color: '#64748b', font: { family: 'Poppins', size: 10 }, maxRotation: 15, minRotation: 15 } },
+        y: {
+          beginAtZero: true,
+          ticks: {
+            color: '#64748b', font: chartFont,
+            callback: (v) => v >= 1e6 ? (v / 1e6).toFixed(1).replace('.', ',') + 'jt' : Math.round(v / 1e3) + 'k'
+          },
+          grid: commonGrid
+        }
+      }
     }
+  });
+}
+
+function renderFindings() {
+  const wrap = document.getElementById('findings');
+  if (!wrap || !D) return;
+  wrap.innerHTML = D.findings.map(f => `
+    <div class="finding-row" data-status="${f.status.toLowerCase()}">
+      <div>
+        <p class="text-base font-medium text-navy">${f.title} (${f.airline})</p>
+        <p class="text-[11px] text-slate-500">${f.detail}</p>
+      </div>
+      <span class="status-pill ${f.status.toLowerCase()}">${f.status}</span>
+    </div>`).join('');
+  setText('findingCount', `Menampilkan ${fmt(D.findings.length)} dari ${fmt(D.total_findings)} temuan`);
+}
+
+function renderInsights() {
+  setText('insightText', D.insights.slice(0, 3).join(' '));
+  setText('analysisText', D.insights.slice(3).join(' ') || D.insights[D.insights.length - 1] || '');
+}
+
+function renderSelects() {
+  const sel = document.getElementById('airlineSelect');
+  if (!sel) return;
+  D.scorecard.forEach(a => {
+    const o = document.createElement('option');
+    o.value = a.airline;
+    o.textContent = a.airline;
+    sel.appendChild(o);
+  });
+  const start = document.getElementById('startDate');
+  const end = document.getElementById('endDate');
+  const dates = D.daily.map(r => r.tanggal).sort();
+  if (dates.length && start && end) {
+    start.value = dates[0];
+    end.value = dates[dates.length - 1];
   }
-});
+}
+
+if (D) {
+  renderKpis();
+  renderGauge();
+  renderScoreRows();
+  renderCharts();
+  renderFindings();
+  renderInsights();
+  renderSelects();
+}
 
 // Filter period
 document.querySelectorAll('.filter-tab').forEach(btn => {
   btn.addEventListener('click', () => {
     document.querySelectorAll('.filter-tab').forEach(x => {
-      x.classList.remove('active','bg-navy','text-white');
-      x.classList.add('bg-white','text-navy');
+      x.classList.remove('active', 'bg-navy', 'text-white');
+      x.classList.add('bg-white', 'text-navy');
     });
-    btn.classList.add('active','bg-navy','text-white');
-    btn.classList.remove('bg-white','text-navy');
+    btn.classList.add('active', 'bg-navy', 'text-white');
+    btn.classList.remove('bg-white', 'text-navy');
   });
 });
 
@@ -143,49 +237,44 @@ document.getElementById('runCheck').addEventListener('click', () => {
   }, 250);
 });
 
+const filterTabs = document.querySelectorAll('.filter-tab');
 
- const filterTabs = document.querySelectorAll('.filter-tab');
+const startDateWrapper = document.getElementById('startDateWrapper');
+const endDateWrapper = document.getElementById('endDateWrapper');
 
-  const startDateWrapper = document.getElementById('startDateWrapper');
-  const endDateWrapper = document.getElementById('endDateWrapper');
+filterTabs.forEach(tab => {
+  tab.addEventListener('click', () => {
 
-  const startDate = document.getElementById('startDate');
-  const endDate = document.getElementById('endDate');
+    const period = tab.dataset.period;
 
-  filterTabs.forEach(tab => {
-    tab.addEventListener('click', () => {
-
-      const period = tab.dataset.period;
-
-      // Atur tombol aktif
-      filterTabs.forEach(btn => {
-        btn.classList.remove('active', 'bg-navy', 'text-white');
-        btn.classList.add('bg-white', 'text-navy');
-      });
-
-      tab.classList.add('active', 'bg-navy', 'text-white');
-      tab.classList.remove('bg-white', 'text-navy');
-
-
-      // Jika pilih HARI
-      if (period === 'Hari') {
-        startDateWrapper.classList.remove('md:col-span-2');
-        endDateWrapper.classList.add('hidden');
-
-        startDateWrapper.classList.add('md:col-span-2');
-      }
-
-      // Jika pilih MINGGUAN
-      else if (period === 'Mingguan') {
-        startDateWrapper.classList.remove('md:col-span-2');
-        endDateWrapper.classList.remove('hidden');
-      }
-
-      // Jika pilih BULAN
-      else if (period === 'Bulan') {
-        startDateWrapper.classList.remove('md:col-span-2');
-        endDateWrapper.classList.remove('hidden');
-      }
-
+    // Atur tombol aktif
+    filterTabs.forEach(btn => {
+      btn.classList.remove('active', 'bg-navy', 'text-white');
+      btn.classList.add('bg-white', 'text-navy');
     });
+
+    tab.classList.add('active', 'bg-navy', 'text-white');
+    tab.classList.remove('bg-white', 'text-navy');
+
+    // Jika pilih HARI
+    if (period === 'Hari') {
+      startDateWrapper.classList.remove('md:col-span-2');
+      endDateWrapper.classList.add('hidden');
+
+      startDateWrapper.classList.add('md:col-span-2');
+    }
+
+    // Jika pilih MINGGUAN
+    else if (period === 'Mingguan') {
+      startDateWrapper.classList.remove('md:col-span-2');
+      endDateWrapper.classList.remove('hidden');
+    }
+
+    // Jika pilih BULAN
+    else if (period === 'Bulan') {
+      startDateWrapper.classList.remove('md:col-span-2');
+      endDateWrapper.classList.remove('hidden');
+    }
+
   });
+});

@@ -1,0 +1,55 @@
+from datetime import datetime
+
+import config
+import storage
+from domain import findings as findings_mod
+from domain import insights as insights_mod
+from domain import labels
+from domain import scorecard as scorecard_mod
+from domain import spec_rules
+from ingest import file_loader
+
+
+def run_check(data_path=None, df=None, source="file", findings_limit=60):
+    started = datetime.now().isoformat(timespec="seconds")
+    if df is None:
+        df = file_loader.load(data_path or config.DATA_FILE)
+
+    F, _nat = spec_rules.evaluate(df)
+    F = labels.classify(F)
+    F["DUP"] = labels.duplicate_mask(df)
+
+    sc = scorecard_mod.build(df, F)
+    metrics = scorecard_mod.global_metrics(df, F)
+    daily = scorecard_mod.daily(df, F)
+    finds = findings_mod.build(df, F, limit=findings_limit)
+    insights = insights_mod.build(df, F, metrics, sc)
+
+    base = ~F["DUP"]
+    kpis = {
+        "total": int(len(df)),
+        "base": int(base.sum()),
+        "valid": int((F["VALID"] & base).sum()),
+        "warning": int((F["HAS_WARNING"] & ~F["HAS_INVALID"] & base).sum()),
+        "warning_incl_invalid": int((F["HAS_WARNING"] & base).sum()),
+        "invalid": int((F["HAS_INVALID"] & base).sum()),
+        "duplikat": int(F["DUP"].sum()),
+        "pax": int(df["PASSENGER_N"].sum()),
+        "periode": f"{df['FLT_DATE'].min():%Y-%m}",
+        "total_findings": int(((F["HAS_INVALID"] | F["HAS_WARNING"]) & base).sum()),
+    }
+
+    result = {
+        "run_id": datetime.now().strftime("run-%Y%m%dT%H%M%S"),
+        "started": started,
+        "source": source,
+        "kpis": kpis,
+        "metrics": metrics,
+        "daily": daily,
+        "scorecard": sc.to_dict("records"),
+        "findings": finds,
+        "insights": insights,
+    }
+    path = storage.save_result(result)
+    result["results_file"] = str(path)
+    return result

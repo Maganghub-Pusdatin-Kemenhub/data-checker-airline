@@ -74,7 +74,7 @@
           <input
             type="date"
             id="startDate"
-            value="2026-03-01"
+            value="2026-08-01"
             class="w-full rounded-full border border-navy bg-white px-5 py-1 text-sm font-medium text-navy outline-none"
           />
         </label>
@@ -85,7 +85,7 @@
           <input
             type="date"
             id="endDate"
-            value="2026-03-31"
+            value="2026-08-31"
             class="w-full rounded-full border border-navy bg-white px-5 py-1 text-sm font-medium text-navy outline-none"
           />
         </label>
@@ -93,11 +93,8 @@
       </div>
 
         <div class="mt-2 grid gap-2 md:grid-cols-2">
-          <select class="rounded-full border border-navy bg-white px-4 py-1 text-sm font-medium text-navy">
+          <select id="airlineSelect" class="rounded-full border border-navy bg-white px-4 py-1 text-sm font-medium text-navy">
             <option>Semua Maskapai</option>
-            <option>Garuda Indonesia (GA)</option>
-            <option>Emirates (EK)</option>
-            <option>Batik Air (ID)</option>
           </select>
           <select class="rounded-full border border-navy bg-white px-4 py-1 text-sm font-medium text-navy">
             <option>Semua Sumber</option>
@@ -125,27 +122,27 @@
       <section class="mt-5 grid grid-cols-2 gap-4 md:grid-cols-5">
         <div class="kpi-card">
           <span>Total Data</span>
-          <strong>2.014.382</strong>
+          <strong id="kpiTotal">2.014.382</strong>
         </div>
         <div class="kpi-card">
           <span>Valid</span>
-          <strong>1.912.640</strong>
-          <small class="text-green-600">94,9%</small>
+          <strong id="kpiValid">1.912.640</strong>
+          <small id="kpiValidPct" class="text-green-600">94,9%</small>
         </div>
         <div class="kpi-card">
           <span>Invalid</span>
-          <strong>22.841</strong>
-          <small class="text-red-600">5,1%</small>
+          <strong id="kpiInvalid">22.841</strong>
+          <small id="kpiInvalidPct" class="text-red-600">5,1%</small>
         </div>
         <div class="kpi-card">
           <span>Warning</span>
-          <strong>78.901</strong>
-          <small class="text-red-600">3,9%</small>
+          <strong id="kpiWarning">78.901</strong>
+          <small id="kpiWarningPct" class="text-red-600">3,9%</small>
         </div>
         <div class="kpi-card">
-          <span>Anomali</span>
-          <strong>1.206</strong>
-          <small>pola & nilai</small>
+          <span>Duplikat</span>
+          <strong id="kpiDup">1.206</strong>
+          <small id="kpiDupPct">penerbangan tercatat ganda</small>
         </div>
       </section>
 
@@ -161,11 +158,11 @@
           <div class="mx-auto mt-2 max-w-[270px]">
             <div class="gauge">
               <div class="gauge-track"></div>
-              <div class="gauge-value"></div>
-              <div class="gauge-pointer"></div>
+              <div class="gauge-value" id="gaugeArc"></div>
+              <div class="gauge-pointer" id="gaugePointer"></div>
               <div class="gauge-center">
-                <span>52%</span>
-                <small>Sedang</small>
+                <span id="gaugeValue">52%</span>
+                <small id="gaugeLabel">Sedang</small>
               </div>
             </div>
           </div>
@@ -205,7 +202,7 @@
     <section class="dashboard-card mt-6">
       <h2 class="section-title">Rincian Skor</h2>
       <div class="mt-2 space-y-2">
-        <div class="score-row">
+        <div class="score-row" data-metric="kelengkapan">
           <span>Kelengkapan</span>
           <div class="score-line">
             <i style="width:95%"></i>
@@ -213,28 +210,28 @@
           <b>95</b>
         </div>
 
-        <div class="score-row">
+        <div class="score-row" data-metric="validitas">
           <span>Validitas</span>
           <div class="score-line">
             <i style="width:100%"></i>
           </div>
           <b>100</b>
         </div>
-        <div class="score-row">
+        <div class="score-row" data-metric="konsistensi">
           <span>Konsistensi</span>
           <div class="score-line">
             <i style="width:73%"></i>
           </div>
           <b>73</b>
         </div>
-        <div class="score-row">
+        <div class="score-row" data-metric="keunikan">
           <span>Keunikan</span>
           <div class="score-line">
             <i style="width:80%"></i>
           </div>
           <b>80</b>
         </div>
-        <div class="score-row">
+        <div class="score-row" data-metric="ketepatan_waktu">
           <span>Ketepatan Waktu</span>
           <div class="score-line">
             <i style="width:95%"></i>
@@ -261,7 +258,7 @@
       <!-- Insight -->
       <section class="dashboard-card mt-3">
         <h2 class="section-title">Insight Otomatis</h2>
-        <p class="mt-1 text-sm leading-relaxed text-slate-600">
+        <p id="insightText" class="mt-1 text-sm leading-relaxed text-slate-600">
           Kualitas rata-rata berada pada 93–95. Penurunan terendah terjadi pada pertengahan Maret, dengan skor 89 yang dipengaruhi oleh banyaknya data nationality kosong.
         </p>
       </section>
@@ -269,7 +266,7 @@
       <!-- Analysis -->
       <section class="dashboard-card mt-3">
         <h2 class="section-title">Analisis</h2>
-        <p class="mt-1 text-sm leading-relaxed text-slate-600">
+        <p id="analysisText" class="mt-1 text-sm leading-relaxed text-slate-600">
           Ditemukan beberapa data yang perlu diperiksa lebih lanjut berdasarkan aspek validitas, konsistensi, dan kelengkapan informasi. Beberapa temuan menunjukkan adanya ketidaksesuaian antara jumlah penumpang, kapasitas penerbangan, serta data identitas yang tercatat.
         </p>
       </section>
@@ -313,7 +310,7 @@
           </div>
         </div>
 
-        <p class="mt-1 text-[11px] text-slate-400">Menampilkan 3 dari 199 temuan</p>
+        <p id="findingCount" class="mt-1 text-[11px] text-slate-400">Menampilkan 3 dari 199 temuan</p>
       </section>
     </main>
 
@@ -357,6 +354,7 @@
     </footer>
   </div>
 
+  <script src="assets/js/dashboard-data.js"></script>
   <script src="assets/js/app.js"></script>
 </body>
 </html>
