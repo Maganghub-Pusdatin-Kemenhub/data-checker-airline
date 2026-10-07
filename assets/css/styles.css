@@ -1,0 +1,179 @@
+/* Custom CSS only. Layout and components primarily use Tailwind utility classes. */
+html { scroll-behavior: smooth; }
+body { overflow-x: hidden; }
+
+.page-shell {
+  position: relative;
+  min-height: 100vh;
+  background: #fff;
+}
+
+.decor {
+  position: absolute;
+  pointer-events: none;
+  opacity: .58;
+  background-repeat: no-repeat;
+  background-size: contain;
+}
+.decor-left {
+  left: -80px;
+  top: 0;
+  width: 320px;
+  height: 760px;
+  background-image:
+    repeating-radial-gradient(ellipse at 15% 25%, transparent 0 16px, rgba(67,151,226,.10) 17px 18px, transparent 19px 29px);
+  transform: rotate(-8deg);
+}
+.decor-right {
+  right: -80px;
+  top: 470px;
+  width: 300px;
+  height: 880px;
+  background-image:
+    repeating-radial-gradient(ellipse at 80% 50%, transparent 0 18px, rgba(67,151,226,.09) 19px 20px, transparent 21px 34px);
+  transform: rotate(8deg);
+}
+
+.section-title {
+  color: #183b68;
+  font-size: 17px;
+  font-weight: 600;
+}
+
+.dashboard-card {
+  border: 1px solid #d7dee8;
+  border-radius: 22px;
+  background: rgba(255,255,255,.96);
+  padding: 14px 18px;
+  box-shadow: 0 2px 8px rgba(24,59,104,.04);
+}
+
+.kpi-card {
+  min-height: 94px;
+  border-radius: 22px;
+  background: #cbd3df;
+  padding: 12px 15px;
+  color: #183b68;
+}
+.kpi-card span { display:block; font-size: 13px; }
+.kpi-card strong { display:block; font-size: 25px; line-height: 1.15; color:#3e444d; }
+.kpi-card small { display:block; font-size: 11px; font-weight:600; }
+
+.filter-tab.active { box-shadow: inset 0 0 0 1px rgba(255,255,255,.15); }
+
+.gauge {
+  position: relative;
+  width: 300px;
+  height: 170px;
+  margin: 0 auto;
+  overflow: hidden;
+}
+.gauge-track,
+.gauge-value {
+  position: absolute;
+  width: 280px;
+  height: 140px;
+  left: 10px;
+  top: 20px;
+  border-radius: 280px 280px 0 0;
+  border: 10px solid transparent;
+  border-bottom: 0;
+  transform-origin: 50% 100%;
+}
+.gauge-track {
+  border-top-color: #d7dce1;
+  border-left-color: #b42f36;
+  border-right-color: #5ebc68;
+  transform: rotate(0deg);
+  clip-path: polygon(0 0,100% 0,100% 100%,0 100%);
+}
+.gauge-value {
+  border-top-color: #f4ce3d;
+  border-left-color: #d26c4a;
+  border-right-color: #8bcb73;
+  transform: rotate(-18deg);
+}
+.gauge-pointer {
+  position: absolute;
+  left: 144px;
+  top: 24px;
+  width: 0;
+  height: 0;
+  border-left: 8px solid transparent;
+  border-right: 8px solid transparent;
+  border-bottom: 25px solid #f2c936;
+  transform-origin: 8px 118px;
+  transform: rotate(-3deg);
+  filter: drop-shadow(0 1px 1px rgba(0,0,0,.1));
+}
+.gauge-center {
+  position:absolute;
+  inset: 78px 0 auto;
+  text-align:center;
+}
+.gauge-center span { display:block; color:#183b68; font-size:53px; font-weight:600; line-height:1; }
+.gauge-center small { color:#f0c92c; font-size:16px; font-weight:600; }
+
+.legend-dot {
+  display:inline-block;
+  width: 27px;
+  height: 7px;
+  margin-right: 5px;
+  vertical-align: middle;
+}
+
+.score-row {
+  display:grid;
+  grid-template-columns: 120px 1fr 35px;
+  gap:10px;
+  align-items:center;
+  color:#60636a;
+  font-size:14px;
+}
+.score-row b { font-weight:400; text-align:right; }
+.score-line { height:3px; background:#f2f2f2; }
+.score-line i { display:block; height:100%; background:#5b5c60; }
+
+.finding-row {
+  display:flex;
+  justify-content:space-between;
+  align-items:center;
+  gap:12px;
+  padding: 5px 0;
+}
+.finding-tab {
+  color:#183b68;
+  border-radius:6px;
+  padding:2px 7px;
+}
+.finding-tab.active {
+  background:#49617e;
+  color:#fff;
+}
+.status-pill {
+  flex:0 0 auto;
+  border-radius:7px;
+  padding:2px 9px;
+  font-size:10px;
+  font-weight:600;
+}
+.status-pill.invalid { background:#ed6666; color:#7f2525; }
+.status-pill.warning { background:#f5cf52; color:#8b6911; }
+
+.social {
+  display:flex;
+  width:25px;
+  height:25px;
+  align-items:center;
+  justify-content:center;
+  border-radius:50%;
+  background:#3286e9;
+  color:#fff;
+  font-size:11px;
+  font-weight:700;
+}
+
+@media (max-width: 767px) {
+  .gauge { transform: scale(.85); transform-origin: center top; margin-bottom:-22px; }
+  .score-row { grid-template-columns: 100px 1fr 28px; font-size:12px; }
+}

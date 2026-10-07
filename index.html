@@ -1,0 +1,362 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Data Checker Airline</title>
+
+  <!-- Tailwind CSS via CDN: this keeps the frontend directly runnable without a build step. -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            navy: '#183B68',
+            navyDark: '#0E1A3A',
+            soft: '#D7DDE7',
+            line: '#D7DEE8'
+          },
+          fontFamily: {
+            poppins: ['Poppins', 'sans-serif']
+          },
+          boxShadow: {
+            soft: '0 2px 8px rgba(24,59,104,.08)'
+          }
+        }
+      }
+    }
+  </script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
+  <link rel="stylesheet" href="assets/css/styles.css" />
+</head>
+
+<body class="font-poppins bg-white text-slate-700">
+  <div class="page-shell">
+
+    <!-- Decorative background -->
+    <div class="decor decor-left"></div>
+    <div class="decor decor-right"></div>
+
+    <main class="relative z-10 mx-auto max-w-[1100px] px-5 py-8 md:px-10">
+
+     <!-- Header -->
+    <header class="mb-8 flex items-center justify-center md:justify-start">
+      <img
+        src="assets/images/pudatin-logo.png"
+        class="absolute left-3 top-3 h-[120px] w-auto object-contain md:left-2 md:top-0"
+        alt="Logo Pusdatin"
+      >
+      <div class="mx-auto rounded-[18px] border-b-4 border-slate-300 bg-navy px-14 py-3 text-center text-xl font-semibold text-white shadow-sm md:min-w-[455px]">
+        Data Checker Airline
+      </div>
+    </header>
+
+      <!-- Filter -->
+      <section class="rounded-[24px] bg-slate-300/90 p-5 shadow-soft md:px-9 md:py-6">
+        <h2 class="mb-2 text-lg font-semibold text-navy">Filter Waktu</h2>
+
+        <div class="grid gap-2 md:grid-cols-3">
+          <button class="filter-tab rounded-full border border-navy bg-white px-5 py-1 text-sm font-semibold text-navy" data-period="Hari">Hari</button>
+          <button class="filter-tab rounded-full border border-navy bg-white px-5 py-1 text-sm font-semibold text-navy" data-period="Mingguan">Mingguan</button>
+          <button class="filter-tab active rounded-full border border-navy bg-navy px-5 py-1 text-sm font-semibold text-white" data-period="Bulan">Bulan</button>
+        </div>
+
+    <!-- Rentang Tanggal -->
+      <div id="dateFilter" class="mt-2 grid gap-2 md:grid-cols-2">
+
+        <!-- Tanggal Mulai -->
+        <label id="startDateWrapper" class="relative">
+          <span class="sr-only">Tanggal mulai</span>
+          <input
+            type="date"
+            id="startDate"
+            value="2026-03-01"
+            class="w-full rounded-full border border-navy bg-white px-5 py-1 text-sm font-medium text-navy outline-none"
+          />
+        </label>
+
+        <!-- Tanggal Selesai -->
+        <label id="endDateWrapper" class="relative">
+          <span class="sr-only">Tanggal selesai</span>
+          <input
+            type="date"
+            id="endDate"
+            value="2026-03-31"
+            class="w-full rounded-full border border-navy bg-white px-5 py-1 text-sm font-medium text-navy outline-none"
+          />
+        </label>
+
+      </div>
+
+        <div class="mt-2 grid gap-2 md:grid-cols-2">
+          <select class="rounded-full border border-navy bg-white px-4 py-1 text-sm font-medium text-navy">
+            <option>Semua Maskapai</option>
+            <option>Garuda Indonesia (GA)</option>
+            <option>Emirates (EK)</option>
+            <option>Batik Air (ID)</option>
+          </select>
+          <select class="rounded-full border border-navy bg-white px-4 py-1 text-sm font-medium text-navy">
+            <option>Semua Sumber</option>
+            <option>API</option>
+            <option>Database</option>
+          </select>
+        </div>
+
+        <button id="runCheck" class="mt-2 w-full rounded-full bg-navy py-1.5 text-sm font-semibold text-white transition hover:bg-[#123154]">
+          Jalankan Pengecekan
+        </button>
+
+        <div class="mt-2">
+          <div class="flex items-center justify-between text-[11px] font-medium text-navy">
+            <span id="processText">Memproses</span>
+            <span id="processValue">48%</span>
+          </div>
+          <div class="mt-1 h-1 overflow-hidden rounded-full bg-white">
+            <div id="progressBar" class="h-full w-[48%] bg-navy transition-all duration-500"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- KPI -->
+      <section class="mt-5 grid grid-cols-2 gap-4 md:grid-cols-5">
+        <div class="kpi-card">
+          <span>Total Data</span>
+          <strong>2.014.382</strong>
+        </div>
+        <div class="kpi-card">
+          <span>Valid</span>
+          <strong>1.912.640</strong>
+          <small class="text-green-600">94,9%</small>
+        </div>
+        <div class="kpi-card">
+          <span>Invalid</span>
+          <strong>22.841</strong>
+          <small class="text-red-600">5,1%</small>
+        </div>
+        <div class="kpi-card">
+          <span>Warning</span>
+          <strong>78.901</strong>
+          <small class="text-red-600">3,9%</small>
+        </div>
+        <div class="kpi-card">
+          <span>Anomali</span>
+          <strong>1.206</strong>
+          <small>pola & nilai</small>
+        </div>
+      </section>
+
+    <!-- Score + Trend -->
+    <section class="dashboard-card mt-6 px-5 py-5 md:px-7 md:py-6">
+      <div class="grid items-center gap-6 md:grid-cols-2 md:gap-0">
+
+        <!-- Score Kualitas Data -->
+        <div class="md:border-r md:border-slate-200 md:pr-7">
+          <h2 class="section-title text-center">
+            Skor Kualitas Data
+          </h2>
+          <div class="mx-auto mt-2 max-w-[270px]">
+            <div class="gauge">
+              <div class="gauge-track"></div>
+              <div class="gauge-value"></div>
+              <div class="gauge-pointer"></div>
+              <div class="gauge-center">
+                <span>52%</span>
+                <small>Sedang</small>
+              </div>
+            </div>
+          </div>
+        </div>
+
+
+        <!-- Trend Kualitas Data -->
+        <div class="md:pl-7">
+          <h2 class="section-title text-center">
+            Tren Kualitas Data
+          </h2>
+          <div class="mt-2 w-full">
+            <canvas id="qualityTrend" height="160"></canvas>
+          </div>
+
+          <!-- Legend -->
+          <div class="mt-2 items-center flex flex-wrap justify-center gap-x-4 gap-y-1 text-[11px] text-slate-600">
+            <span class="flex items-center gap-1">
+              <i class="legend-dot bg-[#39737a]"></i>
+              Akurasi Data
+            </span>
+            <span class="flex items-center gap-1">
+              <i class="legend-dot bg-[#cf8c48]"></i>
+              Kelengkapan Data
+            </span>
+            <span class="flex items-center gap-1">
+              <i class="legend-dot bg-[#4f83b6]"></i>
+              Konsistensi Data
+            </span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+
+    <!-- Score details -->
+    <section class="dashboard-card mt-6">
+      <h2 class="section-title">Rincian Skor</h2>
+      <div class="mt-2 space-y-2">
+        <div class="score-row">
+          <span>Kelengkapan</span>
+          <div class="score-line">
+            <i style="width:95%"></i>
+          </div>
+          <b>95</b>
+        </div>
+
+        <div class="score-row">
+          <span>Validitas</span>
+          <div class="score-line">
+            <i style="width:100%"></i>
+          </div>
+          <b>100</b>
+        </div>
+        <div class="score-row">
+          <span>Konsistensi</span>
+          <div class="score-line">
+            <i style="width:73%"></i>
+          </div>
+          <b>73</b>
+        </div>
+        <div class="score-row">
+          <span>Keunikan</span>
+          <div class="score-line">
+            <i style="width:80%"></i>
+          </div>
+          <b>80</b>
+        </div>
+        <div class="score-row">
+          <span>Ketepatan Waktu</span>
+          <div class="score-line">
+            <i style="width:95%"></i>
+          </div>
+          <b>95</b>
+        </div>
+      </div>
+    </section>
+
+         <!-- Lower charts -->
+      <section class="mt-3 grid gap-3 md:grid-cols-2">
+        <div class="dashboard-card">
+          <h2 class="section-title">Tren Kualitas per Hari</h2>
+          <div class="mt-2"><canvas id="dailyTrend" height="160"></canvas></div>
+        </div>
+
+        <div class="dashboard-card">
+          <h2 class="section-title">Volume Penumpang per Maskapai</h2>
+          <p class="text-[10px] text-slate-500">Peringkat 5 tertinggi berdasarkan jumlah pax</p>
+          <div class="mt-1"><canvas id="airlineVolume" height="160"></canvas></div>
+        </div>
+      </section>
+
+      <!-- Insight -->
+      <section class="dashboard-card mt-3">
+        <h2 class="section-title">Insight Otomatis</h2>
+        <p class="mt-1 text-sm leading-relaxed text-slate-600">
+          Kualitas rata-rata berada pada 93–95. Penurunan terendah terjadi pada pertengahan Maret, dengan skor 89 yang dipengaruhi oleh banyaknya data nationality kosong.
+        </p>
+      </section>
+
+      <!-- Analysis -->
+      <section class="dashboard-card mt-3">
+        <h2 class="section-title">Analisis</h2>
+        <p class="mt-1 text-sm leading-relaxed text-slate-600">
+          Ditemukan beberapa data yang perlu diperiksa lebih lanjut berdasarkan aspek validitas, konsistensi, dan kelengkapan informasi. Beberapa temuan menunjukkan adanya ketidaksesuaian antara jumlah penumpang, kapasitas penerbangan, serta data identitas yang tercatat.
+        </p>
+      </section>
+
+      <!-- Findings -->
+      <section class="dashboard-card mt-3">
+        <div class="flex flex-wrap items-center gap-4">
+          <h2 class="section-title">Detail Temuan</h2>
+          <div class="flex gap-1 text-[11px]">
+            <button class="finding-tab active" data-filter="all">Semua</button>
+            <button class="finding-tab" data-filter="invalid">Invalid</button>
+            <button class="finding-tab" data-filter="warning">Warning</button>
+          </div>
+        </div>
+
+        <div class="mt-1 border-t border-slate-300"></div>
+
+        <div id="findings" class="divide-y divide-slate-200">
+          <div class="finding-row" data-status="invalid">
+            <div>
+              <p class="text-base font-medium text-navy">EY473 – 31 Agustus</p>
+              <p class="text-[11px] text-slate-500">Total penumpang sebanyak 311, melebihi kapasitas kursi 299</p>
+            </div>
+            <span class="status-pill invalid">Invalid</span>
+          </div>
+
+          <div class="finding-row" data-status="warning">
+            <div>
+              <p class="text-base font-medium text-navy">JQ128– 31 Agustus</p>
+              <p class="text-[11px] text-slate-500">Total nationality 209, penumpang 207</p>
+            </div>
+            <span class="status-pill warning">Warning</span>
+          </div>
+
+          <div class="finding-row" data-status="warning">
+            <div>
+              <p class="text-base font-medium text-navy">A2145 – 01 Agustus</p>
+              <p class="text-[11px] text-slate-500">9 penumpang tanpa kode negara</p>
+            </div>
+            <span class="status-pill warning">Warning</span>
+          </div>
+        </div>
+
+        <p class="mt-1 text-[11px] text-slate-400">Menampilkan 3 dari 199 temuan</p>
+      </section>
+    </main>
+
+    <!-- Footer -->
+    <footer class="relative z-10 mt-8 bg-navyDark text-white">
+      <div class="mx-auto grid max-w-[1100px] gap-8 px-8 py-10 md:grid-cols-[1.25fr_.7fr_1fr]">
+        <div class="text-center md:text-left">
+        <img 
+          src="assets/images/pusdatin-footer.png" class="relative left-10 mb-2 h-[80px] w-auto object-contain" alt="Pusdatin">
+          <p class="md:right-14 text-center text-sm font-semibold leading-relaxed relative top-1">
+            Pusat Data dan Teknologi Informasi<br>
+            KEMENTERIAN PERHUBUNGAN
+          </p>        
+        </div>
+        <div>
+          <h3 class="text-lg font-semibold">Statistik Pengunjung</h3>
+          <div class="mt-3 space-y-1 text-sm text-slate-300">
+            <p>Hari ini <span class="ml-8">:</span></p>
+            <p>Bulan ini <span class="ml-4">:</span></p>
+            <p>Total <span class="ml-10">:</span></p>
+          </div>
+        </div>
+
+        <div>
+          <h3 class="text-lg font-semibold">Hubungi Kami</h3>
+          <div class="mt-3 space-y-2 text-sm text-slate-300">
+            <p>▥ &nbsp; Jl. Medan Merdeka Barat No. 8, Jakarta</p>
+            <p>▯ &nbsp; 151</p>
+            <p>✉ &nbsp; pusdatin@kemenhub.go.id</p>
+          </div>
+          <div class="mt-4 flex gap-2">
+            <span class="social">f</span><span class="social">𝕏</span><span class="social">in</span><span class="social">◎</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="mx-auto flex max-w-[1000px] flex-col justify-between gap-2 border-t border-white/20 px-8 py-4 text-[10px] text-slate-400 md:flex-row">
+        <div><p>Terms and conditions</p><p>Privacy</p></div>
+        <p>2026 © Pusat Data dan Teknologi Informasi Kementerian Perhubungan</p>
+      </div>
+    </footer>
+  </div>
+
+  <script src="assets/js/app.js"></script>
+</body>
+</html>
