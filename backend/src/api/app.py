@@ -1,6 +1,8 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 
+import config
 from services import report_service
 
 app = FastAPI(title="Data Checker Airline API", version="1.0")
@@ -56,3 +58,7 @@ def create_run(source: str = "file"):
         return {"error": "Sumber selain 'file' membutuhkan kredensial HUBNET dan belum diaktifkan."}
     result = run_check(source=source)
     return {"run_id": result["run_id"], "kpis": result["kpis"]}
+
+
+# Frontend dilayani dari URL yang sama (taruh terakhir agar /api menang)
+app.mount("/", StaticFiles(directory=str(config.FRONTEND_DIR), html=True), name="frontend")

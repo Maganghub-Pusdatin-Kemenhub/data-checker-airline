@@ -55,8 +55,9 @@ def findings(status=None, airline=None, limit=200):
             continue
         parts = f["title"].split(" - ")
         out.append({
+            "title": f.get("title", ""),
             "flight_number": parts[0],
-            "flt_date": parts[1] if len(parts) > 1 else "",
+            "flt_date": f.get("flt_date", ""),
             "airline": f["airline"],
             "route": f["route"],
             "status": f["status"],
