@@ -24,7 +24,7 @@ disertakan di repositori, jadi untuk sekadar melihat dasbor cukup buka
    `pip install -r backend/requirements.txt`
 1. Pastikan berkas ekspor JSON sudah ada di folder `backend/data/`.
 2. Jalankan server:
-   `uvicorn api.app:app --app-dir backend/src --port 8000`
+   `uvicorn api.app:app --app-dir backend/src --port 8000` atau `python -m uvicorn api.app:app --app-dir backend/src --port 8000`
 3. Buka `http://localhost:8000` di peramban.
 
 Server menyatukan dasbor dan API dalam satu alamat. Tombol Jalankan Pengecekan
