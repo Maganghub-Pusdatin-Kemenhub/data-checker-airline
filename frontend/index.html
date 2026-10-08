@@ -269,26 +269,27 @@
         <div class="flex flex-wrap items-center gap-4">
           <h2 class="section-title">Detail Temuan</h2>
           <div class="flex gap-1 text-[11px]">
-            <button class="finding-tab active" data-filter="all">Semua</button>
-            <button class="finding-tab" data-filter="invalid">Invalid</button>
-            <button class="finding-tab" data-filter="warning">Warning</button>
+            <button type="button" class="finding-tab active" data-filter="all"> Semua </button>
+            <button type="button" class="finding-tab" data-filter="invalid">  Invalid </button>
+            <button  type="button" class="finding-tab"  data-filter="warning">  Warning  </button>
           </div>
-      <div class="ml-auto">
-        <select
-          id="findingLimit"
-          class="h-[26px] min-w-[82px] rounded-md border border-slate-400
-                bg-white px-2 text-[11px] text-slate-700
-                outline-none focus:border-[#273c45] focus:ring-1
-                focus:ring-[#273c45]"
-        >
-          <option value="3" selected>3 Baris</option>
-          <option value="10">10 Baris</option>
-          <option value="20">20 Baris</option>
-          <option value="50">50 Baris</option>
-          <option value="100">100 Baris</option>
-          <option value="all">Semua</option>
-        </select>
-      </div>
+          
+        <div class="ml-auto">
+          <select
+            id="findingLimit"
+            class="h-[26px] min-w-[82px] rounded-md border border-slate-400
+                  bg-white px-2 text-[11px] text-slate-700
+                  outline-none focus:border-[#273c45] focus:ring-1
+                  focus:ring-[#273c45]"
+          >
+            <option value="3" selected>3 Baris</option>
+            <option value="10">10 Baris</option>
+            <option value="20">20 Baris</option>
+            <option value="50">50 Baris</option>
+            <option value="100">100 Baris</option>
+            <option value="all">Semua</option>
+          </select>
+        </div>
         </div>
 
         <div class="mt-1 border-t border-slate-300"></div>
