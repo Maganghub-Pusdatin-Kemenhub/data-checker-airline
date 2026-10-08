@@ -111,13 +111,13 @@ function renderCharts() {
     }
   });
 
-  const top5 = D.scorecard.slice(0, 5);
+  const top5 = [...D.scorecard].sort((a, b) => b.skor - a.skor).slice(0, 5);
   new Chart(document.getElementById('airlineVolume'), {
     type: 'bar',
     data: {
       labels: top5.map(a => a.airline),
       datasets: [{
-        data: top5.map(a => a.pax),
+        data: top5.map(a => a.skor),
         backgroundColor: ['#273c45', '#1c4a69', '#366b8b', '#6da1b2', '#95cae1'],
         borderRadius: 5,
         borderSkipped: false
@@ -127,16 +127,23 @@ function renderCharts() {
       responsive: true,
       plugins: {
         legend: { display: false },
-        tooltip: { callbacks: { label: (c) => fmt(c.parsed.y) + ' pax' } }
+        tooltip: { callbacks: { label: (c) => {
+          const a = top5[c.dataIndex];
+          return [
+            `Skor ${pct(a.skor)}`,
+            `Kelengkapan ${pct(a.lengkap_pct)}`,
+            `Validitas ${pct(100 - a.invalid_pct)}`,
+            `Konsistensi ${pct(a.konsisten_pct)}`,
+            `Keunikan ${pct(100 - a.dup_rows / a.flights * 100)}`
+          ];
+        } } }
       },
       scales: {
         x: { grid: { display: false }, ticks: { color: '#64748b', font: { family: 'Poppins', size: 10 }, maxRotation: 15, minRotation: 15 } },
         y: {
           beginAtZero: true,
-          ticks: {
-            color: '#64748b', font: chartFont,
-            callback: (v) => v >= 1e6 ? (v / 1e6).toFixed(1).replace('.', ',') + 'jt' : Math.round(v / 1e3) + 'k'
-          },
+          max: 100,
+          ticks: { color: '#64748b', font: chartFont, callback: (v) => v + '%' },
           grid: commonGrid
         }
       }

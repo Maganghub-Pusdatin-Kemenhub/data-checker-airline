@@ -10,7 +10,16 @@ def build(df, F):
         "warning_pct": F["HAS_WARNING"].groupby(g).mean() * 100,
         "invalid_pct": F["HAS_INVALID"].groupby(g).mean() * 100,
         "dup_rows": F["DUP"].groupby(g).sum().astype(int),
-    }).sort_values("pax", ascending=False).round(1)
+        "lengkap_pct": F["PASS_M"].groupby(g).mean() * 100,
+        "konsisten_pct": (1 - F["SUM_MISMATCH"].groupby(g).mean()) * 100,
+    })
+    sc["skor"] = (
+        sc["lengkap_pct"]
+        + (100 - sc["invalid_pct"])
+        + sc["konsisten_pct"]
+        + (100 - sc["dup_rows"] / sc["flights"] * 100)
+    ) / 4
+    sc = sc.sort_values("pax", ascending=False).round(1)
     sc.index.name = "airline"
     return sc.reset_index()
 
