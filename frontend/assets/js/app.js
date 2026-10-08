@@ -118,7 +118,7 @@ function renderCharts() {
       labels: top5.map(a => a.airline),
       datasets: [{
         data: top5.map(a => a.pax),
-        backgroundColor: ['#1b2032', '#0876bf', '#4289b4', '#d8ae2f', '#655bd5'],
+        backgroundColor: ['#273c45', '#1c4a69', '#366b8b', '#6da1b2', '#95cae1'],
         borderRadius: 5,
         borderSkipped: false
       }]
