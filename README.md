@@ -5,13 +5,13 @@ Data Checker merupakan aplikasi berbasis website yang berfungsi sebagai processi
 
 Prasyarat: Python dan pip.
 
-1. Pasang dependensi:
+0. Pasang dependensi:
    `pip install -r backend/requirements.txt`
-2. Letakkan berkas ekspor JSON dari HUBNET di folder `backend/data/`,
+1. Pastikan berkas ekspor JSON dari HUBNET di folder `backend/data/`,
    atau arahkan `DATA_FILE` di `backend/.env` ke lokasi berkas tersebut.
-3. Bangun hasil dan snapshot dasbor:
+2. Bangun hasil dan snapshot dasbor:
    `python backend/jobs/export_snapshot.py`
-4. Buka `frontend/index.html` di peramban.
+3. Buka `frontend/index.html` di peramban.
 
 Langkah 3 memeriksa data, menyimpan hasil ke `backend/results/`, dan memperbarui
 snapshot dasbor di `frontend/assets/js/dashboard-data.js`. Snapshot terbaru sudah
@@ -20,12 +20,12 @@ disertakan di repositori, jadi untuk sekadar melihat dasbor cukup buka
 
 ## Cara menjalankan server
 
-1. Pasang dependensi:
+0. Pasang dependensi:
    `pip install -r backend/requirements.txt`
-2. Pastikan berkas ekspor JSON sudah ada di folder `backend/data/`.
-3. Jalankan server:
+1. Pastikan berkas ekspor JSON sudah ada di folder `backend/data/`.
+2. Jalankan server:
    `uvicorn api.app:app --app-dir backend/src --port 8000`
-4. Buka `http://localhost:8000` di peramban.
+3. Buka `http://localhost:8000` di peramban.
 
 Server menyatukan dasbor dan API dalam satu alamat. Tombol Jalankan Pengecekan
 menjalankan pemeriksaan nyata melalui server dan teks Insight Otomatis serta
