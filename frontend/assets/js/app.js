@@ -143,7 +143,8 @@ function renderCharts() {
     }
   });
 }
-
+ 
+   
 function renderFindings() {
   const wrap = document.getElementById('findings');
   if (!wrap || !D) return;
