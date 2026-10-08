@@ -279,3 +279,71 @@ filterTabs.forEach(tab => {
 
   });
 });
+
+const findingContainer = document.getElementById('findings');
+const findingLimit = document.getElementById('findingLimit');
+const findingCount = document.getElementById('findingCount');
+
+const findingRows = Array.from(
+  findingContainer.querySelectorAll('.finding-row')
+);
+
+let currentFilter = 'all';
+let currentLimit = 3;
+// Render Findings
+function renderFindings() {
+
+  const filteredRows = findingRows.filter(row => {
+    if (currentFilter === 'all') {
+      return true;
+    }
+
+    return row.dataset.status === currentFilter;
+  });
+  const visibleRows =
+    currentLimit === 'all'
+      ? filteredRows
+      : filteredRows.slice(0, Number(currentLimit));
+  findingRows.forEach(row => {
+    row.classList.add('hidden');
+  });
+
+  visibleRows.forEach(row => {
+    row.classList.remove('hidden');
+  });
+
+  // Update informasi jumlah
+  const total = filteredRows.length;
+  const displayed = visibleRows.length;
+
+  if (currentLimit === 'all') {
+    findingCount.textContent =
+      `Menampilkan semua ${total} temuan`;
+  } else {
+    findingCount.textContent =
+      `Menampilkan ${displayed} dari ${total} temuan`;
+  }
+}
+
+// Dropdown jumlah baris
+findingLimit.addEventListener('change', function () {
+
+  currentLimit = this.value;
+
+  renderFindings();
+});
+
+// Filter tab
+document.querySelectorAll('.finding-tab').forEach(tab => {
+  tab.addEventListener('click', function () {
+    currentFilter = this.dataset.filter;
+    document
+      .querySelectorAll('.finding-tab')
+      .forEach(item => {
+        item.classList.remove('active');
+      });
+    this.classList.add('active');
+    renderFindings();
+  });
+});
+renderFindings();
