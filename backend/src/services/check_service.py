@@ -1,6 +1,7 @@
 from datetime import datetime
 
 import config
+import pandas as pd
 import storage
 from domain import findings as findings_mod
 from domain import insights as insights_mod
@@ -39,6 +40,7 @@ def run_check(data_path=None, df=None, source="file", findings_limit=60):
         "total_findings": int(((F["HAS_INVALID"] | F["HAS_WARNING"]) & base).sum()),
     }
 
+    sc_rows = [{k: (None if pd.isna(v) else v) for k, v in r.items()} for r in sc.to_dict("records")]
     result = {
         "run_id": datetime.now().strftime("run-%Y%m%dT%H%M%S"),
         "started": started,
@@ -46,7 +48,7 @@ def run_check(data_path=None, df=None, source="file", findings_limit=60):
         "kpis": kpis,
         "metrics": metrics,
         "daily": daily,
-        "scorecard": sc.to_dict("records"),
+        "scorecard": sc_rows,
         "findings": finds,
         "insights": insights,
     }

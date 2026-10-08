@@ -14,6 +14,26 @@ const fmt = (n) => Number(n).toLocaleString('id-ID');
 const pct = (n) => `${Number(n).toLocaleString('id-ID', { maximumFractionDigits: 1 })}%`;
 const BULAN_SINGKAT = ['', 'Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
 
+// Label nilai di atas batang (plugin kecil, tanpa pustaka tambahan)
+const barValueLabels = {
+  id: 'barValueLabels',
+  afterDatasetsDraw(chart) {
+    const { ctx } = chart;
+    chart.data.datasets.forEach((ds, di) => {
+      chart.getDatasetMeta(di).data.forEach((bar, i) => {
+        const v = ds.data[i];
+        if (v === null || v === undefined || Number.isNaN(v)) return;
+        ctx.save();
+        ctx.fillStyle = '#26364a';
+        ctx.font = 'bold 11px Poppins, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(pct(v), bar.x, bar.y - 6);
+        ctx.restore();
+      });
+    });
+  }
+};
+
 function setText(id, txt) {
   const el = document.getElementById(id);
   if (el) el.textContent = txt;
@@ -125,29 +145,32 @@ function renderCharts() {
     },
     options: {
       responsive: true,
+      layout: { padding: { top: 18 } },
       plugins: {
         legend: { display: false },
         tooltip: { callbacks: { label: (c) => {
           const a = top5[c.dataIndex];
+          const m = (v) => (v === null || v === undefined || Number.isNaN(v)) ? '-' : pct(v);
           return [
-            `Skor ${pct(a.skor)}`,
-            `Kelengkapan ${pct(a.lengkap_pct)}`,
-            `Validitas ${pct(100 - a.invalid_pct)}`,
-            `Konsistensi ${pct(a.konsisten_pct)}`,
-            `Keunikan ${pct(100 - a.dup_rows / a.flights * 100)}`
+            `Skor ${m(a.skor)}`,
+            `Kelengkapan ${m(a.lengkap_pct)}`,
+            `Validitas ${m(a.validitas_pct)}`,
+            `Konsistensi ${m(a.konsisten_pct)}`,
+            `Keunikan ${m(a.unik_pct)}`
           ];
         } } }
       },
       scales: {
-        x: { grid: { display: false }, ticks: { color: '#64748b', font: { family: 'Poppins', size: 10 }, maxRotation: 15, minRotation: 15 } },
+        x: { grid: { display: false }, ticks: { color: '#64748b', font: { family: 'Poppins', size: 9 }, maxRotation: 40, minRotation: 40 } },
         y: {
           beginAtZero: true,
           max: 100,
-          ticks: { color: '#64748b', font: chartFont, callback: (v) => v + '%' },
+          ticks: { stepSize: 20, color: '#64748b', font: chartFont, callback: (v) => v + '%' },
           grid: commonGrid
         }
       }
-    }
+    },
+    plugins: [barValueLabels]
   });
 }
  
