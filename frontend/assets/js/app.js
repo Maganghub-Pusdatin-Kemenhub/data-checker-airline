@@ -113,10 +113,20 @@ function renderKpis(k = D?.kpis) {
   setText('kpiDupPct', `${p(k.duplikat / k.total * 100)}% dari total`);
 }
 
-function renderGauge(k = D?.kpis) {
-  if (!k || !k.base) return;
-  const v = k.valid / k.base * 100;
+// Label tier gauge (sementara, bisa berubah): batas atas tidak termasuk;
+// nilai di batas masuk ke tier di atasnya
+function bandLabel(v) {
+  if (v < 10) return 'Sangat Rendah';
+  if (v < 30) return 'Rendah';
+  if (v < 85) return 'Sedang';
+  return 'Tinggi';
+}
+
+function renderGauge(m = D?.metrics) {
+  if (!m || m.skor === undefined || m.skor === null) return;
+  const v = m.skor;
   setText('gaugeValue', `${v.toFixed(1).replace('.', ',')}%`);
+  setText('gaugeLabel', bandLabel(v));
   const deg = v / 100 * 180 - 90;
   const pointer = document.getElementById('gaugePointer');
   const arc = document.getElementById('gaugeArc');
@@ -298,7 +308,7 @@ function applyFilter() {
   const v = windowView();
   if (!v) return;
   renderKpis(v.kpis);
-  renderGauge(v.kpis);
+  renderGauge(v.metrics);
   renderScoreRows(v.metrics);
   renderCharts(v.daily);
   renderFindings();
@@ -343,6 +353,7 @@ async function loadData() {
       fetchJson('/api/findings?limit=200'),
       fetchJson('/api/insights')
     ]);
+    if (!kpis || !kpis.total) throw new Error('belum ada hasil pemeriksaan');
     D = {
       meta: { periode: kpis.periode, sumber: 'API langsung' },
       kpis, metrics, daily: trends, scorecard,

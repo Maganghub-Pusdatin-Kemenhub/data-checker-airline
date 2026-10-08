@@ -1,3 +1,8 @@
+import logging
+from contextlib import asynccontextmanager
+from datetime import datetime
+from pathlib import Path
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
@@ -5,7 +10,37 @@ from fastapi.staticfiles import StaticFiles
 import config
 from services import report_service
 
-app = FastAPI(title="Data Checker Airline API", version="1.0")
+
+def _build_data_on_startup():
+    """Server selalu membangun data sebelum melayani: tanpa hasil ada = tanpa NaN."""
+    logger = logging.getLogger("uvicorn.error")
+    if not Path(config.DATA_FILE).exists():
+        raise SystemExit(
+            f"Berkas data tidak ditemukan: {config.DATA_FILE}\n"
+            "Letakkan berkas ekspor JSON di backend/data/ atau arahkan DATA_FILE di backend/.env,"
+            " lalu jalankan server lagi."
+        )
+    from services.check_service import run_check
+    from export.dashboard_data import build, write_snapshot
+
+    result = run_check(source="startup")
+    write_snapshot(
+        build(result, {"periode": result["kpis"]["periode"], "sumber": "berkas ekspor HUBNET",
+                       "digenerate": datetime.now().isoformat(timespec="seconds")}),
+        config.SNAPSHOT_PATH,
+    )
+    k = result["kpis"]
+    logger.info(f"Data dibangun saat startup (run {result['run_id']}): "
+                f"{k['total']:,} record, {k['valid']:,} valid, skor {result['metrics']['skor']}%.")
+
+
+@asynccontextmanager
+async def lifespan(app):
+    _build_data_on_startup()
+    yield
+
+
+app = FastAPI(title="Data Checker Airline API", version="1.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
