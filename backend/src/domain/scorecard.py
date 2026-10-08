@@ -3,6 +3,8 @@ import pandas as pd
 
 def build(df, F):
     g = df["airlines_id"]
+    kons = (1 - F.loc[F["DETAIL_PRESENT"], "SUM_MISMATCH"]
+            .groupby(df.loc[F["DETAIL_PRESENT"], "airlines_id"]).mean()) * 100
     sc = pd.DataFrame({
         "flights": g.value_counts(),
         "pax": df.groupby("airlines_id")["PASSENGER_N"].sum(),
@@ -10,7 +12,13 @@ def build(df, F):
         "warning_pct": F["HAS_WARNING"].groupby(g).mean() * 100,
         "invalid_pct": F["HAS_INVALID"].groupby(g).mean() * 100,
         "dup_rows": F["DUP"].groupby(g).sum().astype(int),
-    }).sort_values("pax", ascending=False).round(1)
+        "lengkap_pct": (F["PASS_M"] & F["DETAIL_PRESENT"]).groupby(g).mean() * 100,
+        "validitas_pct": (~F["HAS_INVALID"] & F["NAT_ISO2"]).groupby(g).mean() * 100,
+        "unik_pct": 100 - F["DUP"].groupby(g).mean() * 100,
+    })
+    sc["konsisten_pct"] = kons
+    sc["skor"] = sc[["lengkap_pct", "validitas_pct", "konsisten_pct", "unik_pct"]].mean(axis=1)
+    sc = sc.sort_values("pax", ascending=False).round(1)
     sc.index.name = "airline"
     return sc.reset_index()
 
@@ -18,15 +26,14 @@ def build(df, F):
 def global_metrics(df, F):
     base = ~F["DUP"]
     det = base & F["DETAIL_PRESENT"]
-    rid = pd.to_datetime(pd.to_numeric(df["ref_id"], errors="coerce"), unit="ms", errors="coerce")
-    dep = pd.to_datetime(pd.to_numeric(df["id"].str.extract(r"\.(\d+)$", expand=False), errors="coerce"), unit="s", errors="coerce")
-    return {
-        "kelengkapan": float(round(F.loc[base, "PASS_M"].mean() * 100, 1)),
-        "validitas": float(round((1 - F.loc[base, "HAS_INVALID"].mean()) * 100, 1)),
+    m = {
+        "kelengkapan": float(round((F.loc[base, "PASS_M"] & F.loc[base, "DETAIL_PRESENT"]).mean() * 100, 1)),
+        "validitas": float(round((~F.loc[base, "HAS_INVALID"] & F.loc[base, "NAT_ISO2"]).mean() * 100, 1)),
         "konsistensi": float(round((1 - F.loc[det, "SUM_MISMATCH"].mean()) * 100, 1)),
         "keunikan": float(round((1 - F["DUP"].mean()) * 100, 1)),
-        "ketepatan_waktu": float(round((rid < dep).mean() * 100, 1)),
     }
+    m["skor"] = float(round(sum(m.values()) / len(m), 1))
+    return m
 
 
 def daily(df, F):

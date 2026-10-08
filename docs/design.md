@@ -30,7 +30,7 @@ Keluaran utama sistem ada dua:
 
 ### 2.2 Di Dalam Lingkup
 
-- Pipeline pengambilan data (*ingest*) dari API HUBNET maupun dari berkas ekspor JSON.
+- Pipeline pengambilan data (*ingest*): saat ini dari berkas ekspor JSON lokal. Penarikan langsung dari API HUBNET disiapkan sebagai mekanisme nanti: boleh dipakai atau tidak, keputusannya terpisah.
 - Mesin aturan pemeriksaan, pelabelan, pembentukan temuan, dan pembentukan insight.
 - Penyimpanan hasil pemeriksaan sebagai berkas JSON.
 - API baca (*read-only*) untuk konsumsi dasbor, dan pekerjaan berkala (*jobs*).
@@ -53,7 +53,7 @@ Prinsip utama: satu monorepo, backend Python untuk seluruh pemrosesan, frontend 
 Maskapai
    |
    v
-HUBNET API  /  berkas ekspor JSON
+HUBNET API (nanti, opsional)  /  berkas ekspor JSON (sumber saat ini)
    |
    v
 Ingest  (hubnet_client.py / file_loader.py)
@@ -101,7 +101,7 @@ Catatan arsitektur:
 | Bahasa | Python 3.12 | Sudah terpasang dan terbukti pada analisis awal |
 | Kerangka API | FastAPI + uvicorn | Ringan, dokumentasi otomatis, ekosistem Python |
 | Pengolahan data | pandas | Seluruh logika pemeriksaan awal sudah memakai pandas |
-| Klien HTTP | httpx | Pemanggilan API HUBNET dengan Basic Auth dan paginasi |
+| Klien HTTP | httpx | Pemanggilan API HUBNET dengan Basic Auth dan paginasi; dipakai hanya bila mekanisme penarikan API diaktifkan nanti |
 | Pemetaan kewarganegaraan | pycountry | Pemetaan ISO2/ISO3/nama negara |
 | Penyimpanan hasil | Berkas JSON di `backend/results/` | Tanpa server dan tanpa skema; satu berkas per run |
 | Validasi model | pydantic | Skema record, temuan, dan hasil run |
@@ -224,8 +224,8 @@ Catatan struktur:
 
 ### 6.2 `ingest/` (pengambilan data)
 
-- **`hubnet_client.py`**: memanggil endpoint `get-data-pax-airlines` sesuai spesifikasi, memakai Basic Auth dan paginasi per tanggal penerbangan. Kredensial dibaca dari `.env`.
-- **`file_loader.py`**: membaca berkas ekspor JSON. Melakukan penamaan ulang field dari ejaan lama ke ejaan spesifikasi: `PASSANGER` menjadi `PASSENGER`, `PASSANGER_SEAT` menjadi `PASSENGER_SEAT`, `details` menjadi `PASSENGER_DETAIL`. Melakukan konversi tipe dan penguraian tanggal.
+- **`hubnet_client.py`**: memanggil endpoint `get-data-pax-airlines` sesuai spesifikasi, memakai Basic Auth dan paginasi per tanggal penerbangan. Kredensial dibaca dari `.env`. Status: disiapkan untuk nanti; diaktifkan hanya bila nanti diputuskan memakai API dan kredensial tersedia. Sumber data saat ini adalah berkas ekspor JSON.
+- **`file_loader.py`**: sumber data saat ini; membaca berkas ekspor JSON. Melakukan penamaan ulang field dari ejaan lama ke ejaan spesifikasi: `PASSANGER` menjadi `PASSENGER`, `PASSANGER_SEAT` menjadi `PASSENGER_SEAT`, `details` menjadi `PASSENGER_DETAIL`. Melakukan konversi tipe dan penguraian tanggal.
 
 ### 6.3 `services/`
 
@@ -396,6 +396,26 @@ Pemetaan bagian dasbor ke sumber data:
 | Detail Temuan | `/api/findings` |
 | Insight Otomatis dan Analisis | `/api/insights` |
 
+### 11.1 Definisi Metrik: Rincian Skor dan Skor Kualitas Data
+
+Rincian Skor terdiri atas 4 metrik:
+
+| Metrik | Definisi |
+|---|---|
+| Kelengkapan | % record dengan seluruh 9 field wajib terisi dan numerik SEKALIGUS rincian kebangsaan (PASSENGER_DETAIL) dikirim |
+| Validitas | % record tanpa nilai mustahil dan dengan isi sesuai domain (seluruh baris NATIONALITY pada rincian adalah kode ISO 3166-1 Alpha-2) |
+| Konsistensi | % record dengan jumlah kebangsaan sama dengan total penumpang (dihitung pada record berdetail) |
+| Keunikan | % record yang bukan duplikat |
+
+Skor Kualitas Data (angka pada gauge) = rata-rata keempat metrik dengan bobot sama:
+
+```
+Skor = (Kelengkapan + Validitas + Konsistensi + Keunikan) / 4
+```
+
+Contoh dari ekspor Agustus 2026: (79,9 + 57,9 + 98,1 + 97,3) / 4 = **83,3**.
+Catatan: pada skor per maskapai, Konsistensi tidak dapat dihitung bila maskapai tidak mengirim rincian sama sekali; nilai itu tidak ikut dirata-rata (contoh: GA dan IP 33,3 dari tiga metrik yang terukur).
+
 ---
 
 ## 12. Siklus Pengembangan (SDLC)
@@ -426,7 +446,7 @@ Alur kerja harian: perubahan kode, lint dan uji lokal, commit, push, CI memverif
 ## 14. Operasional
 
 - **Menjalankan API**: `uvicorn checker.api.app:app` melalui `backend/scripts/dev.ps1` untuk pengembangan.
-- **Pemeriksaan berkala**: `jobs/daily_ingest.py` dijadwalkan lewat Windows Task Scheduler.
+- **Pemeriksaan berkala**: jalankan ulang `jobs/export_snapshot.py` atas berkas data. `jobs/daily_ingest.py` (penarikan API HUBNET) hanya dipakai bila nanti diputuskan memakai API; dijadwalkan lewat Windows Task Scheduler pada saat itu.
 - **Pemeriksaan ulang rentang waktu**: `jobs/backfill.py`.
 - **Cadangan**: salin folder `backend/results/` (berkas JSON hasil pemeriksaan).
 - **Log**: ditulis ke `backend/logs/`, berisi ringkasan tiap run.
@@ -451,6 +471,7 @@ Repositori yang dipakai adalah repositori `data-checker-airline` yang sudah ada.
 ## 16. Keputusan yang Masih Terbuka
 
 1. Manajemen dependensi: `requirements.txt` (usulan awal) atau `pyproject.toml`.
-2. Definisi resmi isi bagian Skor Kualitas Data pada dasbor.
+2. Ambang batas label kategori gauge (misalnya Baik, Cukup, Sedang, Rendah); rumus Skor sudah tetap: rata-rata 4 metrik (bagian 11.1).
 3. Penjadwalan: di dalam aplikasi atau lewat Task Scheduler (usulan awal: Task Scheduler).
 4. Kebijakan penanganan temuan yang tidak dapat diperbaiki sendiri, misalnya kasus penumpang melebihi kursi: dibahas dengan Pusdatin.
+5. Sumber data jangka lanjut: tetap berkas ekspor JSON atau menarik langsung dari API HUBNET (menunggu keputusan dan kredensial; boleh dipakai atau tidak).

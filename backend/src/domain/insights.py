@@ -31,6 +31,5 @@ def build(df, F, metrics, scorecard):
             out.append(f"Jarak 0 km dilaporkan pada {int(zero_dist.sum()):,} penerbangan, terbanyak {top.index[0]} ({top.iloc[0]:,}).")
 
     out.append(f"Metrik kualitas: kelengkapan {metrics['kelengkapan']}%, validitas {metrics['validitas']}%, "
-               f"konsistensi {metrics['konsistensi']}%, keunikan {metrics['keunikan']}%, "
-               f"ketepatan waktu {metrics['ketepatan_waktu']}%.")
+               f"konsistensi {metrics['konsistensi']}%, keunikan {metrics['keunikan']}%; skor {metrics['skor']}%.")
     return out
