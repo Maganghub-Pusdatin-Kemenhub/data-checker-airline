@@ -1,9 +1,6 @@
 # data (never commit)
 backend/data/
 
-# generated frontend snapshot
-frontend/assets/js/dashboard-data.js
-
 # python
 __pycache__/
 *.pyc
