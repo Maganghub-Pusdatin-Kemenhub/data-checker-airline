@@ -38,6 +38,8 @@ def global_metrics(df, F):
 
 def daily(df, F):
     day = df["FLT_DATE"].dt.date
+    det_idx = F.index[F["DETAIL_PRESENT"]]
+    kons_day = (1 - F.loc[det_idx, "SUM_MISMATCH"].groupby(day.loc[det_idx]).mean()) * 100
     out = pd.DataFrame({
         "total": F.groupby(day).size(),
         "pax": df.groupby(day)["PASSENGER_N"].sum(),
@@ -45,8 +47,10 @@ def daily(df, F):
         "warning": (F["HAS_WARNING"] & ~F["HAS_INVALID"]).groupby(day).sum(),
         "invalid": F["HAS_INVALID"].groupby(day).sum(),
         "duplikat": F["DUP"].groupby(day).sum(),
-        "kelengkapan": F["PASS_M"].groupby(day).mean() * 100,
-        "konsistensi": (1 - F["SUM_MISMATCH"].groupby(day).mean()) * 100,
+        "kelengkapan": (F["PASS_M"] & F["DETAIL_PRESENT"]).groupby(day).mean() * 100,
+        "validitas": (~F["HAS_INVALID"] & F["NAT_ISO2"]).groupby(day).mean() * 100,
+        "keunikan": 100 - F["DUP"].groupby(day).mean() * 100,
+        "konsistensi": kons_day,
     }).reset_index().rename(columns={"FLT_DATE": "tanggal"})
     out["tanggal"] = out["tanggal"].astype(str)
     return out.round(1).to_dict("records")

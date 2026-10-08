@@ -17,3 +17,17 @@ Langkah 3 memeriksa data, menyimpan hasil ke `backend/results/`, dan memperbarui
 snapshot dasbor di `frontend/assets/js/dashboard-data.js`. Snapshot terbaru sudah
 disertakan di repositori, jadi untuk sekadar melihat dasbor cukup buka
 `frontend/index.html` tanpa menjalankan Python.
+
+## Cara menjalankan server
+
+1. Pasang dependensi:
+   `pip install -r backend/requirements.txt`
+2. Pastikan berkas ekspor JSON sudah ada di folder `backend/data/`.
+3. Jalankan server:
+   `uvicorn api.app:app --app-dir backend/src --port 8000`
+4. Buka `http://localhost:8000` di peramban.
+
+Server menyatukan dasbor dan API dalam satu alamat. Tombol Jalankan Pengecekan
+menjalankan pemeriksaan nyata melalui server dan teks Insight Otomatis serta
+Analisis diperbarui setiap kali dijalankan. Jika server tidak berjalan, dasbor
+tetap tampil memakai snapshot terakhir yang tersimpan di repositori.

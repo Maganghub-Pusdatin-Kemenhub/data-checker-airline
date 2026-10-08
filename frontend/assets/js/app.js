@@ -1,4 +1,6 @@
-const D = window.DASHBOARD_DATA || null;
+// Data: API langsung bila hidup, fallback snapshot (window.DASHBOARD_DATA)
+const API_BASE = location.protocol.startsWith('http') ? '' : 'http://localhost:8000';
+let D = window.DASHBOARD_DATA || null;
 
 const chartFont = {
   family: 'Poppins',
@@ -39,8 +41,66 @@ function setText(id, txt) {
   if (el) el.textContent = txt;
 }
 
-function renderKpis() {
-  const k = D.kpis;
+function getGrain() {
+  const t = document.querySelector('.filter-tab.active');
+  return t ? t.dataset.period : 'Bulan';
+}
+
+// Rentang tanggal sesuai grain: Hari = tanggal mulai saja,
+// Mingguan = mulai..min(akhir, mulai+6), Bulan = mulai..akhir
+function windowRange() {
+  const grain = getGrain();
+  const start = document.getElementById('startDate')?.value || null;
+  let end = document.getElementById('endDate')?.value || null;
+  if (grain === 'Hari') {
+    end = start;
+  } else if (grain === 'Mingguan' && start) {
+    const d = new Date(start + 'T00:00:00');
+    d.setDate(d.getDate() + 6);
+    const hi = d.toISOString().slice(0, 10);
+    end = end && end < hi ? end : hi;
+  }
+  return { start, end };
+}
+
+function windowRows() {
+  if (!D) return [];
+  const { start, end } = windowRange();
+  return [...D.daily]
+    .sort((a, b) => a.tanggal.localeCompare(b.tanggal))
+    .filter(r => (!start || r.tanggal >= start) && (!end || r.tanggal <= end));
+}
+
+// Tampilan terfilter: KPI/metrik dari ringkasan harian pada rentang terpilih.
+// Rentang penuh = data utuh apa adanya.
+function windowView() {
+  const rows = windowRows();
+  if (!rows.length) return null;
+  if (rows.length === D.daily.length) return D;
+  const sum = (k) => rows.reduce((s, r) => s + (Number(r[k]) || 0), 0);
+  const total = sum('total'), pax = sum('pax');
+  const valid = sum('valid'), warning = sum('warning'), invalid = sum('invalid');
+  const dup = sum('duplikat');
+  const base = Math.max(0, total - dup);
+  const wavg = (k) => rows.reduce((s, r) => s + (Number(r[k]) || 0) * r.total, 0) / (total || 1);
+  const kelengkapan = +wavg('kelengkapan').toFixed(1);
+  const validitas = +wavg('validitas').toFixed(1);
+  const konsistensi = +wavg('konsistensi').toFixed(1);
+  const keunikan = +wavg('keunikan').toFixed(1);
+  const skor = +((kelengkapan + validitas + konsistensi + keunikan) / 4).toFixed(1);
+  return {
+    kpis: {
+      total, base, pax, valid, warning, invalid, duplikat: dup,
+      periode: `${rows[0].tanggal} s.d. ${rows[rows.length - 1].tanggal}`,
+      total_findings: D.total_findings
+    },
+    metrics: { kelengkapan, validitas, konsistensi, keunikan, skor },
+    daily: rows
+  };
+}
+
+function renderKpis(k = D?.kpis) {
+  if (!k) return;
   const p = (v) => Number(v).toLocaleString('id-ID', { maximumFractionDigits: 1 });
   setText('kpiTotal', fmt(k.total));
   setText('kpiValid', fmt(k.valid));
@@ -53,8 +113,9 @@ function renderKpis() {
   setText('kpiDupPct', `${p(k.duplikat / k.total * 100)}% dari total`);
 }
 
-function renderGauge() {
-  const v = D.kpis.valid / D.kpis.base * 100;
+function renderGauge(k = D?.kpis) {
+  if (!k || !k.base) return;
+  const v = k.valid / k.base * 100;
   setText('gaugeValue', `${v.toFixed(1).replace('.', ',')}%`);
   const deg = v / 100 * 180 - 90;
   const pointer = document.getElementById('gaugePointer');
@@ -63,10 +124,11 @@ function renderGauge() {
   if (arc) arc.style.transform = `rotate(${deg.toFixed(1)}deg)`;
 }
 
-function renderScoreRows() {
+function renderScoreRows(m = D?.metrics) {
+  if (!m) return;
   document.querySelectorAll('.score-row').forEach(row => {
-    const v = D.metrics[row.dataset.metric];
-    if (v === undefined) return;
+    const v = m[row.dataset.metric];
+    if (v === undefined || v === null) return;
     const bar = row.querySelector('.score-line i');
     const b = row.querySelector('b');
     if (bar) bar.style.width = `${Math.max(2, Math.min(100, v))}%`;
@@ -74,20 +136,23 @@ function renderScoreRows() {
   });
 }
 
-function isEmptyChart(canvas) {
-  return !canvas || !D;
-}
+let charts = {};
 
-function renderCharts() {
-  const labels = D.daily.map(r => {
+function renderCharts(rows = D?.daily || []) {
+  ['quality', 'harian', 'maskapai'].forEach(k => {
+    if (charts[k]) { charts[k].destroy(); delete charts[k]; }
+  });
+  if (!rows.length || !D) return;
+
+  const labels = rows.map(r => {
     const d = new Date(r.tanggal + 'T00:00:00');
     return `${d.getDate()} ${BULAN_SINGKAT[d.getMonth() + 1]}`;
   });
-  const validPct = D.daily.map(r => r.total ? +(r.valid / r.total * 100).toFixed(1) : 0);
-  const lengkapPct = D.daily.map(r => r.kelengkapan);
-  const konsistPct = D.daily.map(r => r.konsistensi);
+  const validPct = rows.map(r => r.total ? +(r.valid / r.total * 100).toFixed(1) : 0);
+  const lengkapPct = rows.map(r => r.kelengkapan);
+  const konsistPct = rows.map(r => r.konsistensi);
 
-  new Chart(document.getElementById('qualityTrend'), {
+  charts.quality = new Chart(document.getElementById('qualityTrend'), {
     type: 'line',
     data: {
       labels,
@@ -107,7 +172,7 @@ function renderCharts() {
     }
   });
 
-  new Chart(document.getElementById('dailyTrend'), {
+  charts.harian = new Chart(document.getElementById('dailyTrend'), {
     type: 'line',
     data: {
       labels,
@@ -131,8 +196,9 @@ function renderCharts() {
     }
   });
 
+  // Peringkat maskapai: selalu dari run penuh terakhir, bukan irisan rentang
   const top5 = [...D.scorecard].sort((a, b) => b.skor - a.skor).slice(0, 5);
-  new Chart(document.getElementById('airlineVolume'), {
+  charts.maskapai = new Chart(document.getElementById('airlineVolume'), {
     type: 'bar',
     data: {
       labels: top5.map(a => a.airline),
@@ -173,12 +239,23 @@ function renderCharts() {
     plugins: [barValueLabels]
   });
 }
- 
-   
+
 function renderFindings() {
   const wrap = document.getElementById('findings');
   if (!wrap || !D) return;
-  wrap.innerHTML = D.findings.map(f => `
+  const { start, end } = windowRange();
+  const airline = document.getElementById('airlineSelect')?.value || 'Semua Maskapai';
+  const statusTab = document.querySelector('.finding-tab.active')?.dataset.filter || 'all';
+  const rows = D.findings.filter(f => {
+    if (airline !== 'Semua Maskapai' && f.airline !== airline) return false;
+    if (f.flt_date && start && f.flt_date < start) return false;
+    if (f.flt_date && end && f.flt_date > end) return false;
+    if (statusTab !== 'all' && f.status.toLowerCase() !== statusTab) return false;
+    return true;
+  });
+  const limitRaw = document.getElementById('findingLimit')?.value || '3';
+  const visible = limitRaw === 'all' ? rows : rows.slice(0, Number(limitRaw));
+  wrap.innerHTML = visible.map(f => `
     <div class="finding-row" data-status="${f.status.toLowerCase()}">
       <div>
         <p class="text-base font-medium text-navy">${f.title} (${f.airline})</p>
@@ -186,23 +263,28 @@ function renderFindings() {
       </div>
       <span class="status-pill ${f.status.toLowerCase()}">${f.status}</span>
     </div>`).join('');
-  setText('findingCount', `Menampilkan ${fmt(D.findings.length)} dari ${fmt(D.total_findings)} temuan`);
+  setText('findingCount', limitRaw === 'all'
+    ? `Menampilkan semua ${fmt(rows.length)} temuan (dari ${fmt(D.total_findings)} record)`
+    : `Menampilkan ${fmt(visible.length)} dari ${fmt(rows.length)} temuan (dari ${fmt(D.total_findings)} record)`);
 }
 
+// Insight dan analisis tetap level-run: tergantikan setiap pemeriksaan, bukan per filter
 function renderInsights() {
+  if (!D) return;
   setText('insightText', D.insights.slice(0, 3).join(' '));
   setText('analysisText', D.insights.slice(3).join(' ') || D.insights[D.insights.length - 1] || '');
 }
 
 function renderSelects() {
   const sel = document.getElementById('airlineSelect');
-  if (!sel) return;
-  D.scorecard.forEach(a => {
-    const o = document.createElement('option');
-    o.value = a.airline;
-    o.textContent = a.airline;
-    sel.appendChild(o);
-  });
+  if (sel) {
+    D.scorecard.forEach(a => {
+      const o = document.createElement('option');
+      o.value = a.airline;
+      o.textContent = a.airline;
+      sel.appendChild(o);
+    });
+  }
   const start = document.getElementById('startDate');
   const end = document.getElementById('endDate');
   const dates = D.daily.map(r => r.tanggal).sort();
@@ -212,17 +294,69 @@ function renderSelects() {
   }
 }
 
-if (D) {
+function applyFilter() {
+  const v = windowView();
+  if (!v) return;
+  renderKpis(v.kpis);
+  renderGauge(v.kpis);
+  renderScoreRows(v.metrics);
+  renderCharts(v.daily);
+  renderFindings();
+}
+
+function renderAll() {
   renderKpis();
   renderGauge();
   renderScoreRows();
   renderCharts();
   renderFindings();
   renderInsights();
-  renderSelects();
 }
 
-// Filter period
+// --- Lapisan API: coba hidupkan data live, gagal = snapshot ---
+async function fetchJson(path) {
+  const r = await fetch(`${API_BASE}${path}`);
+  if (!r.ok) throw new Error(r.status);
+  return r.json();
+}
+
+function normalizeFinding(f) {
+  if (f.title) return f;
+  return {
+    title: `${f.flight_number || ''} - ${f.flt_date || ''}`,
+    flt_date: f.flt_date || '',
+    detail: f.detail,
+    status: f.status,
+    airline: f.airline,
+    route: f.route,
+    flag: ''
+  };
+}
+
+async function loadData() {
+  try {
+    const [kpis, metrics, trends, scorecard, findings, insights] = await Promise.all([
+      fetchJson('/api/kpis'),
+      fetchJson('/api/metrics'),
+      fetchJson('/api/trends'),
+      fetchJson('/api/scorecard'),
+      fetchJson('/api/findings?limit=200'),
+      fetchJson('/api/insights')
+    ]);
+    D = {
+      meta: { periode: kpis.periode, sumber: 'API langsung' },
+      kpis, metrics, daily: trends, scorecard,
+      findings: findings.map(normalizeFinding),
+      insights,
+      total_findings: kpis.total_findings
+    };
+    return true;
+  } catch (e) {
+    return false; // API tidak hidup: tetap memakai snapshot
+  }
+}
+
+// --- Filter period (tampilan tombol + irisan rentang) ---
 document.querySelectorAll('.filter-tab').forEach(btn => {
   btn.addEventListener('click', () => {
     document.querySelectorAll('.filter-tab').forEach(x => {
@@ -231,23 +365,39 @@ document.querySelectorAll('.filter-tab').forEach(btn => {
     });
     btn.classList.add('active', 'bg-navy', 'text-white');
     btn.classList.remove('bg-white', 'text-navy');
+
+    const startDateWrapper = document.getElementById('startDateWrapper');
+    const endDateWrapper = document.getElementById('endDateWrapper');
+    if (btn.dataset.period === 'Hari') {
+      startDateWrapper.classList.remove('md:col-span-2');
+      endDateWrapper.classList.add('hidden');
+      startDateWrapper.classList.add('md:col-span-2');
+    } else {
+      startDateWrapper.classList.remove('md:col-span-2');
+      endDateWrapper.classList.remove('hidden');
+    }
+    applyFilter();
   });
 });
 
-// Findings filter
-// document.querySelectorAll('.finding-tab').forEach(btn => {
-//   btn.addEventListener('click', () => {
-//     document.querySelectorAll('.finding-tab').forEach(x => x.classList.remove('active'));
-//     btn.classList.add('active');
-//     const filter = btn.dataset.filter;
-//     document.querySelectorAll('.finding-row').forEach(row => {
-//       row.style.display = filter === 'all' || row.dataset.status === filter ? 'flex' : 'none';
-//     });
-//   });
-// });
+// --- Filter tanggal & maskapai ---
+['startDate', 'endDate'].forEach(id => {
+  document.getElementById(id)?.addEventListener('change', applyFilter);
+});
+document.getElementById('airlineSelect')?.addEventListener('change', renderFindings);
+document.getElementById('findingLimit')?.addEventListener('change', renderFindings);
 
-// Simulated checker progress
-document.getElementById('runCheck').addEventListener('click', () => {
+// --- Tab temuan ---
+document.querySelectorAll('.finding-tab').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.finding-tab').forEach(x => x.classList.remove('active'));
+    btn.classList.add('active');
+    renderFindings();
+  });
+});
+
+// --- Tombol Jalankan Pengecekan: pemeriksaan nyata lewat API, gagal = simulasi ---
+document.getElementById('runCheck').addEventListener('click', async () => {
   const bar = document.getElementById('progressBar');
   const value = document.getElementById('processValue');
   const text = document.getElementById('processText');
@@ -257,182 +407,41 @@ document.getElementById('runCheck').addEventListener('click', () => {
   bar.style.width = '0%';
 
   const timer = setInterval(() => {
-    p += Math.floor(Math.random() * 12) + 8;
-    if (p >= 100) {
-      p = 100;
-      clearInterval(timer);
-      text.textContent = 'Selesai';
-    }
+    p = Math.min(95, p + Math.floor(Math.random() * 12) + 8);
     value.textContent = p + '%';
     bar.style.width = p + '%';
   }, 250);
-});
 
-const filterTabs = document.querySelectorAll('.filter-tab');
-
-const startDateWrapper = document.getElementById('startDateWrapper');
-const endDateWrapper = document.getElementById('endDateWrapper');
-
-filterTabs.forEach(tab => {
-  tab.addEventListener('click', () => {
-
-    const period = tab.dataset.period;
-
-    // Atur tombol aktif
-    filterTabs.forEach(btn => {
-      btn.classList.remove('active', 'bg-navy', 'text-white');
-      btn.classList.add('bg-white', 'text-navy');
-    });
-
-    tab.classList.add('active', 'bg-navy', 'text-white');
-    tab.classList.remove('bg-white', 'text-navy');
-
-    // Jika pilih HARI
-    if (period === 'Hari') {
-      startDateWrapper.classList.remove('md:col-span-2');
-      endDateWrapper.classList.add('hidden');
-
-      startDateWrapper.classList.add('md:col-span-2');
-    }
-
-    // Jika pilih MINGGUAN
-    else if (period === 'Mingguan') {
-      startDateWrapper.classList.remove('md:col-span-2');
-      endDateWrapper.classList.remove('hidden');
-    }
-
-    // Jika pilih BULAN
-    else if (period === 'Bulan') {
-      startDateWrapper.classList.remove('md:col-span-2');
-      endDateWrapper.classList.remove('hidden');
-    }
-
-  });
-});
-
-document.addEventListener('DOMContentLoaded', function () {
-
-  const findingContainer = document.getElementById('findings');
-  const findingCount = document.getElementById('findingCount');
-  const findingLimit = document.getElementById('findingLimit');
-
-  // Ambil semua baris temuan
-  const findingRows = Array.from(
-    findingContainer.querySelectorAll('.finding-row')
-  );
-
-  // State
-  let currentFilter = 'all';
-  let currentLimit = 3;
-
-
-  // =========================
-  // RENDER FINDINGS
-  // =========================
-  function renderFindings() {
-
-    // Filter berdasarkan status
-    const filteredRows = findingRows.filter(row => {
-
-      if (currentFilter === 'all') {
-        return true;
-      }
-
-      return row.dataset.status === currentFilter;
-    });
-
-
-    // Tentukan jumlah yang ditampilkan
-    let visibleRows;
-
-    if (currentLimit === 'all') {
-      visibleRows = filteredRows;
-    } else {
-      visibleRows = filteredRows.slice(0, Number(currentLimit));
-    }
-
-
-    // Sembunyikan semua baris
-    findingRows.forEach(row => {
-      row.classList.add('hidden');
-    });
-
-
-    // Tampilkan baris yang sesuai
-    visibleRows.forEach(row => {
-      row.classList.remove('hidden');
-    });
-
-
-    // Update jumlah temuan
-    const total = filteredRows.length;
-    const displayed = visibleRows.length;
-
-    if (currentLimit === 'all') {
-
-      findingCount.textContent =
-        `Menampilkan semua ${total} temuan`;
-
-    } else {
-
-      findingCount.textContent =
-        `Menampilkan ${displayed} dari ${total} temuan`;
-
-    }
+  let ok = false;
+  try {
+    const r = await fetch(`${API_BASE}/api/runs`, { method: 'POST' });
+    if (!r.ok) throw new Error(r.status);
+    await r.json();
+    await loadData();
+    ok = true;
+  } catch (e) {
+    ok = false; // server mati atau gagal: fallback snapshot tetap tayang
   }
-
-
-  // =========================
-  // FILTER BUTTON
-  // =========================
-  const findingTabs = document.querySelectorAll('.finding-tab');
-
-  findingTabs.forEach(tab => {
-
-    tab.addEventListener('click', function (event) {
-
-      // Mencegah button melakukan submit jika berada dalam form
-      event.preventDefault();
-
-      // Ambil filter
-      currentFilter = this.dataset.filter;
-
-      // Hapus active dari semua button
-      findingTabs.forEach(item => {
-        item.classList.remove('active');
-      });
-
-      // Tambahkan active ke button yang diklik
-      this.classList.add('active');
-
-      // Render ulang
-      renderFindings();
-    });
-
-  });
-
-
-  // =========================
-  // DROPDOWN JUMLAH BARIS
-  // =========================
-  if (findingLimit) {
-
-    findingLimit.addEventListener('change', function () {
-
-      currentLimit = this.value === 'all'
-        ? 'all'
-        : Number(this.value);
-
-      renderFindings();
-
-    });
-
+  clearInterval(timer);
+  p = 100;
+  value.textContent = '100%';
+  bar.style.width = '100%';
+  text.textContent = ok ? 'Selesai' : 'Selesai (memakai snapshot)';
+  if (ok) {
+    renderAll();
+    applyFilter();
   }
-
-
-  // =========================
-  // INITIAL RENDER
-  // =========================
-  renderFindings();
-
 });
+
+// --- Start: render instan dari snapshot, lalu tarik data live bila API hidup ---
+(async () => {
+  if (D) {
+    renderAll();
+    renderSelects();
+  }
+  await loadData();
+  if (D) {
+    renderAll();
+    applyFilter();
+  }
+})();

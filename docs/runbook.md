@@ -14,7 +14,7 @@ Sumber data diatur lewat `DATA_FILE` di `backend/.env` (contoh ada di `backend/.
 ## Menjalankan API
 
 ```
-uvicorn app:app --app-dir backend/src --port 8000
+uvicorn api.app:app --app-dir backend/src --port 8000
 ```
 
 Endpoint: `/api/kpis`, `/api/trends`, `/api/findings`, `/api/scorecard`, `/api/insights`, `POST /api/runs`, `GET /api/runs/{id}`.

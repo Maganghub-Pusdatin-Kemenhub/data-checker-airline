@@ -38,6 +38,7 @@ def build(df, F, limit=60):
         tgl = f"{d.day:02d} {BULAN[d.month]}" if pd.notna(d) else "-"
         out.append({
             "title": f"{row['FLT_NUMBER']} - {tgl}",
+            "flt_date": d.strftime("%Y-%m-%d") if pd.notna(d) else "",
             "detail": reason,
             "status": status,
             "airline": row["airlines_id"],
