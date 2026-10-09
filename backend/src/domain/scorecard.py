@@ -54,3 +54,51 @@ def daily(df, F):
     }).reset_index().rename(columns={"FLT_DATE": "tanggal"})
     out["tanggal"] = out["tanggal"].astype(str)
     return out.round(1).to_dict("records")
+
+
+def _sanitize(rows):
+    return [{k: (None if pd.isna(v) else v) for k, v in r.items()} for r in rows]
+
+
+GRID_INT = ["total", "pax", "valid", "warning", "invalid", "duplikat"]
+
+
+def daily_by_airline(df, F):
+    """Deret harian per maskapai: kolom sama seperti daily() plus kolom airline.
+
+    Sengaja memakai grid penuh (maskapai x tanggal): hari tanpa penerbangan
+    ikut tercatat dengan total 0 supaya klien bisa memotong rentang langsung.
+    Metrik persen sengaja dibiarkan NaN (bukan 0) pada hari kosong supaya tidak
+    membuat grafik tiruan turun ke nol. Konsistensi tetap NaN untuk maskapai yang
+    tidak pernah mengirim rincian kebangsaan (GA dan kawan-kawan), bukan 0.
+    """
+    day = df["FLT_DATE"].dt.date
+    grp = df["airlines_id"]
+    det_idx = F.index[F["DETAIL_PRESENT"]]
+    kons = (1 - F.loc[det_idx, "SUM_MISMATCH"].groupby(
+        [df.loc[det_idx, "airlines_id"], day.loc[det_idx]]).mean()) * 100
+
+    airlines = sorted(df["airlines_id"].dropna().unique())
+    grid = pd.MultiIndex.from_product(
+        [pd.Index(airlines, name="airlines_id"), pd.Index(sorted(pd.unique(day)), name="tanggal")]
+    )
+    out = pd.DataFrame({
+        "total": F.groupby([grp, day]).size(),
+        "pax": df.groupby([grp, day])["PASSENGER_N"].sum(),
+        "valid": F["VALID"].groupby([grp, day]).sum(),
+        "warning": (F["HAS_WARNING"] & ~F["HAS_INVALID"]).groupby([grp, day]).sum(),
+        "invalid": F["HAS_INVALID"].groupby([grp, day]).sum(),
+        "duplikat": F["DUP"].groupby([grp, day]).sum(),
+        "kelengkapan": (F["PASS_M"] & F["DETAIL_PRESENT"]).groupby([grp, day]).mean() * 100,
+        "validitas": (~F["HAS_INVALID"] & F["NAT_ISO2"]).groupby([grp, day]).mean() * 100,
+        "keunikan": 100 - F["DUP"].groupby([grp, day]).mean() * 100,
+        "konsistensi": kons,
+    }).reindex(grid)
+    out[GRID_INT] = out[GRID_INT].fillna(0).astype(int)
+
+    out = out.reset_index()
+    out["tanggal"] = out["tanggal"].astype(str)
+    out = out.rename(columns={"airlines_id": "airline"})
+    out = out[["airline", "tanggal"] + GRID_INT +
+            ["kelengkapan", "validitas", "keunikan", "konsistensi"]]
+    return _sanitize(out.round(1).to_dict("records"))

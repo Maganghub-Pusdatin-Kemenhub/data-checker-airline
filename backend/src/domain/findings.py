@@ -16,7 +16,13 @@ PRIORITY = [
 ]
 
 
-def build(df, F, limit=60):
+def build(df, F):
+    """Semua temuan, terurut: invalid dulu, lalu tanggal menaik.
+
+    Daftar lengkap dibutuhkan supaya Detail Temuan bisa dihalaman lembar per
+    lembar dengan jumlah yang tepat (QG saja 7.926 baris). Basis simpannya cukup
+    daftar lengkap; snapshot dan berkas riwayat cukup memakai sample().
+    """
     mask = (F["HAS_INVALID"] | F["HAS_WARNING"]) & ~F["DUP"]
     sub = df[mask]
     Fsub = F.loc[sub.index]
@@ -25,8 +31,10 @@ def build(df, F, limit=60):
     sub = sub.loc[order]
     Fsub = Fsub.loc[order]
 
+    totals = sub["airlines_id"].value_counts().to_dict()
     out = []
-    for idx, row in sub.head(limit).iterrows():
+    for idx, row in sub.iterrows():
+        code = row["airlines_id"]
         hits = [p for p in PRIORITY if Fsub.at[idx, p[0]]]
         if not hits:
             continue
@@ -41,8 +49,24 @@ def build(df, F, limit=60):
             "flt_date": d.strftime("%Y-%m-%d") if pd.notna(d) else "",
             "detail": reason,
             "status": status,
-            "airline": row["airlines_id"],
+            "airline": code,
             "route": f"{row['ORI']}-{row['DEST']}",
             "flag": flag,
         })
+    return out, {str(k): int(v) for k, v in totals.items()}
+
+
+def sample(rows, per_airline=20):
+    """Maksimal N baris pertama per maskapai, untuk snapshot dan berkas riwayat.
+
+    Dipisah dari build() supaya tampilan utama bisa memakai daftar lengkap
+    sedangkan berkas besar (snapshot yang di-commit, riwayat run) tetap ringan.
+    """
+    out, taken = [], {}
+    for r in rows:
+        code = r["airline"]
+        if taken.get(code, 0) >= per_airline:
+            continue
+        taken[code] = taken.get(code, 0) + 1
+        out.append(r)
     return out

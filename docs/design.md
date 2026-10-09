@@ -216,7 +216,7 @@ Catatan struktur:
 |---|---|
 | `spec_rules.py` | Memeriksa setiap field terhadap aturan spesifikasi v7.1 bagian 3.2. Menghasilkan flag seperti `INV_PCF_ZERO`, `WARN_MISS_DIST`, `WARN_NAT`, `HOUR_NEGATIVE`. |
 | `labels.py` | Menggabungkan flag menjadi satu label kelas record memakai taksonomi 3,5 kelas (bagian 7). |
-| `findings.py` | Mengubah record berlabel menjadi baris temuan siap tampil: judul, keterangan berbahasa Indonesia, dan status (Invalid atau Warning). |
+| `findings.py` | Mengubah record berlabel menjadi baris temuan siap tampil: judul, keterangan berbahasa Indonesia, dan status (Invalid atau Warning). `build()` mengembalikan daftar lengkap terurut (invalid dulu, lalu tanggal); `sample()` mengambil maksimal N baris per maskapai untuk snapshot dan berkas riwayat. |
 | `insights.py` | Mengubah metrik agregat menjadi kalimat insight berbahasa Indonesia (bagian 8). |
 | `nationalities.py` | Pemetaan kode dan nama negara ke ISO 3166-1 Alpha-2 memakai pycountry ditambah tabel koreksi manual. |
 | `scorecard.py` | Menghitung mutu per maskapai: jumlah penerbangan, persentase tiap label, dan indikator khusus. |
@@ -342,7 +342,7 @@ Prinsip: tidak ada data penumpang mentah yang disimpan. Temuan menyimpan referen
 |---|---|---|
 | `/api/kpis` | GET | Angka KPI untuk kartu ringkasan: total data, jumlah tiap label, total penumpang |
 | `/api/trends?period=day\|week\|month` | GET | Deret waktu mutu data |
-| `/api/findings?status=&airline=&from=&to=` | GET | Daftar temuan dengan filter, termasuk filter per status label |
+| `/api/findings?status=&airline=&from=&to=&offset=&limit=` | GET | Satu halaman temuan. Filter dijalankan atas daftar lengkap supaya `total` adalah angka sebenarnya (QG: 7.926), bukan jumlah sampel. Bentuk respons: `{rows, total, offset, limit, pages}` |
 | `/api/scorecard` | GET | Tabel mutu per maskapai |
 | `/api/insights` | GET | Daftar insight otomatis |
 | `/api/runs` | POST | Memicu pemeriksaan baru (sumber dan periode sebagai parameter) |
@@ -471,7 +471,7 @@ Repositori yang dipakai adalah repositori `data-checker-airline` yang sudah ada.
 ## 16. Keputusan yang Masih Terbuka
 
 1. Manajemen dependensi: `requirements.txt` (usulan awal) atau `pyproject.toml`.
-2. Ambang batas label kategori gauge (misalnya Baik, Cukup, Sedang, Rendah); rumus Skor sudah tetap: rata-rata 4 metrik (bagian 11.1).
+2. Ambang batas label kategori gauge (misalnya Baik, Cukup, Sedang, Rendah); rumus Skor sudah tetap: rata-rata 4 metrik (bagian 11.1). Ambang yang sudah dipakai: 0-10 Sangat Rendah, 10-30 Rendah, 30-85 Sedang, 85-100 Tinggi (batas atas tidak termasuk), dan zona warna busur gauge memakai ambang yang sama: merah 0-30, amber 30-85, hijau 85-100.
 3. Penjadwalan: di dalam aplikasi atau lewat Task Scheduler (usulan awal: Task Scheduler).
 4. Kebijakan penanganan temuan yang tidak dapat diperbaiki sendiri, misalnya kasus penumpang melebihi kursi: dibahas dengan Pusdatin.
 5. Sumber data jangka lanjut: tetap berkas ekspor JSON atau menarik langsung dari API HUBNET (menunggu keputusan dan kredensial; boleh dipakai atau tidak).

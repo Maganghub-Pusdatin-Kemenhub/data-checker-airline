@@ -1,19 +1,28 @@
 """Penyimpanan hasil pemeriksaan: berkas JSON di backend/results/, tanpa basis data."""
 
 import json
-import shutil
 from pathlib import Path
 
 import config
 
 
 def save_result(result):
-    """Simpan satu hasil pemeriksaan penuh; perbarui latest.json. Kembalikan path berkas."""
+    """Simpan hasil pemeriksaan.
+
+    latest.json menyimpan daftar temuan LENGKAP karena itu yang dipakai API untuk
+    menghalaman Detail Temuan. Berkas riwayat per run cukup menyimpan sampel:
+    riwayat hanya untuk audit, dan 27.119 baris temuan (~5 MB) per run hanya
+    menggumpal disk di backend/results/runs/ (yang memang gitignore).
+    """
     run_dir = Path(config.RESULTS_DIR) / "runs"
     run_dir.mkdir(parents=True, exist_ok=True)
     path = run_dir / f"{result['run_id']}.json"
-    path.write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
-    shutil.copyfile(path, Path(config.RESULTS_DIR) / "latest.json")
+    history = dict(result)
+    history["findings"] = result.get("findings_sample", result.get("findings", []))
+    path.write_text(json.dumps(history, ensure_ascii=False, indent=1), encoding="utf-8")
+    (Path(config.RESULTS_DIR) / "latest.json").write_text(
+        json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8"
+    )
     return path
 
 

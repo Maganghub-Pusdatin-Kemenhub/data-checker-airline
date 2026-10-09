@@ -67,31 +67,31 @@ body { overflow-x: hidden; }
   height: 170px;
   margin: 0 auto;
   overflow: hidden;
+  /* Zona warna gauge, sejajar dengan ambang label tier:
+     0-30% merah (Sangat Rendah + Rendah), 30-85% amber (Sedang), 85-100% hijau (Tinggi). */
+  --gauge-bad: #b42f36;
+  --gauge-mid: #f0a72e;
+  --gauge-good: #5ebc68;
 }
-.gauge-track,
-.gauge-value {
+  /* Busur setengah lingkaran penuh dengan tiga zona statis. Penunjuk yang bergerak,
+     bukan warnanya: sebelumnya ada cincin kedua (gauge-value) yang ikut berputar ke
+     nilai skor sehingga zona warna ikut bergeser dan warna hijau hilang dari layar. */
+.gauge-track {
   position: absolute;
   width: 280px;
   height: 140px;
   left: 10px;
   top: 20px;
   border-radius: 280px 280px 0 0;
-  border: 10px solid transparent;
-  border-bottom: 0;
-  transform-origin: 50% 100%;
-}
-.gauge-track {
-  border-top-color: #d7dce1;
-  border-left-color: #b42f36;
-  border-right-color: #5ebc68;
-  transform: rotate(0deg);
-  clip-path: polygon(0 0,100% 0,100% 100%,0 100%);
-}
-.gauge-value {
-  border-top-color: #f4ce3d;
-  border-left-color: #d26c4a;
-  border-right-color: #8bcb73;
-  transform: rotate(-18deg);
+  /* Arah jam CSS: 0 = puncak, jadi tepi KIRI busur ada di 270deg, bukan 180deg.
+     Pusat gradien harus sama dengan pusat busur (50% 100% = tengah bawah elemen),
+     kalau tidak zona warnanya jadi miring. */
+  background: conic-gradient(from 270deg at 50% 100%,
+    var(--gauge-bad) 0deg 54deg,
+    var(--gauge-mid) 54deg 153deg,
+    var(--gauge-good) 153deg 180deg);
+  -webkit-mask: radial-gradient(circle at 50% 100%, transparent 130px, #000 131px);
+  mask: radial-gradient(circle at 50% 100%, transparent 130px, #000 131px);
 }
 .gauge-pointer {
   position: absolute;
@@ -110,9 +110,11 @@ body { overflow-x: hidden; }
   position:absolute;
   inset: 78px 0 auto;
   text-align:center;
+  /* diisi lewat JS mengikuti zona tempat penunjuk berhenti */
+  color:#f0c92c;
 }
 .gauge-center span { display:block; color:#183b68; font-size:53px; font-weight:600; line-height:1; }
-.gauge-center small { color:#f0c92c; font-size:16px; font-weight:600; }
+.gauge-center small { font-size:16px; font-weight:600; }
 
 .legend-dot {
   display:inline-block;

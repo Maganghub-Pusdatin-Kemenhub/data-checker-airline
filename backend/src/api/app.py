@@ -1,6 +1,5 @@
 import logging
 from contextlib import asynccontextmanager
-from datetime import datetime
 from pathlib import Path
 
 from fastapi import FastAPI
@@ -21,14 +20,10 @@ def _build_data_on_startup():
             " lalu jalankan server lagi."
         )
     from services.check_service import run_check
-    from export.dashboard_data import build, write_snapshot
+    from export.dashboard_data import build, snapshot_meta, write_snapshot
 
     result = run_check(source="startup")
-    write_snapshot(
-        build(result, {"periode": result["kpis"]["periode"], "sumber": "berkas ekspor HUBNET",
-                       "digenerate": datetime.now().isoformat(timespec="seconds")}),
-        config.SNAPSHOT_PATH,
-    )
+    write_snapshot(build(result, snapshot_meta(result)), config.SNAPSHOT_PATH)
     k = result["kpis"]
     logger.info(f"Data dibangun saat startup (run {result['run_id']}): "
                 f"{k['total']:,} record, {k['valid']:,} valid, skor {result['metrics']['skor']}%.")
@@ -65,9 +60,24 @@ def trends(period: str = "day"):
     return report_service.trends(period)
 
 
+@app.get("/api/daily")
+def daily(airline: str | None = None):
+    return report_service.daily_by_airline(airline)
+
+
 @app.get("/api/findings")
-def findings(status: str | None = None, airline: str | None = None, limit: int = 200):
-    return report_service.findings(status=status, airline=airline, limit=limit)
+def findings(
+    status: str | None = None,
+    airline: str | None = None,
+    from_date: str | None = None,
+    to_date: str | None = None,
+    offset: int = 0,
+    limit: int = 25,
+):
+    return report_service.findings(
+        status=status, airline=airline, from_date=from_date,
+        to_date=to_date, offset=offset, limit=limit,
+    )
 
 
 @app.get("/api/scorecard")

@@ -43,29 +43,63 @@ def trends(period="day"):
     return agg.to_dict("records")
 
 
-def findings(status=None, airline=None, limit=200):
+ALL_AIRLINES = ("", "Semua Maskapai")
+
+
+def daily_by_airline(airline=None):
+    """Deret harian satu maskapai (dipakai gauge, rincian skor, KPI, dan tren
+    saat maskapai terpilih). Tanpa maskapai = deret harian gabungan."""
     run = _latest()
     if not run:
         return []
+    if not airline or airline in ALL_AIRLINES:
+        return run.get("daily", [])
+    return [r for r in run.get("daily_by_airline", []) if r.get("airline") == airline]
+
+
+def findings(status=None, airline=None, from_date=None, to_date=None, offset=0, limit=25):
+    """Satu halaman temuan: filter lebih dulu, potong belakangan.
+
+    Filter (status, maskapai, rentang tanggal) dijalankan atas daftar lengkap,
+    jadi `total` adalah angka sebenarnya, bukan jumlah potongan sampel. Paging
+    murni server-side; klien hanya menerima baris halaman yang diminta.
+    """
+    run = _latest()
+    if not run:
+        return {"rows": [], "total": 0, "offset": 0, "limit": limit, "pages": 0}
+    limit = max(1, min(int(limit or 25), 200))
+    offset = max(0, int(offset or 0))
     out = []
     for f in run.get("findings", []):
         if status and status not in ("all", "") and f["status"].lower() != status.lower():
             continue
-        if airline and airline not in ("", "Semua Maskapai") and f["airline"] != airline:
+        if airline and airline not in ALL_AIRLINES and f["airline"] != airline:
+            continue
+        tgl = f.get("flt_date", "")
+        if from_date and tgl and tgl < from_date:
+            continue
+        if to_date and tgl and tgl > to_date:
             continue
         parts = f["title"].split(" - ")
         out.append({
             "title": f.get("title", ""),
             "flight_number": parts[0],
-            "flt_date": f.get("flt_date", ""),
+            "flt_date": tgl,
             "airline": f["airline"],
             "route": f["route"],
             "status": f["status"],
             "detail": f["detail"],
         })
-        if len(out) >= limit:
-            break
-    return out
+    total = len(out)
+    if total and offset >= total:
+        offset = max(0, total - limit)  # offset lewat batas: pakai halaman terakhir
+    return {
+        "rows": out[offset:offset + limit],
+        "total": total,
+        "offset": min(offset, total),
+        "limit": limit,
+        "pages": (total + limit - 1) // limit if total else 0,
+    }
 
 
 def scorecard():

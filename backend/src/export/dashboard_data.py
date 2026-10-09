@@ -1,5 +1,20 @@
 import json
+from datetime import datetime
 from pathlib import Path
+
+import config
+
+
+def snapshot_meta(result):
+    """Meta snapshot. digenerate = mtime berkas data, bukan now(), supaya snapshot
+    tidak berubah setiap kali dibangun ulang dengan data yang sama."""
+    return {
+        "periode": result["kpis"]["periode"],
+        "sumber": "berkas ekspor HUBNET",
+        "digenerate": datetime.fromtimestamp(
+            Path(config.DATA_FILE).stat().st_mtime
+        ).isoformat(timespec="seconds"),
+    }
 
 
 def build(result, meta):
@@ -9,7 +24,8 @@ def build(result, meta):
         "metrics": result["metrics"],
         "daily": result["daily"],
         "scorecard": result["scorecard"],
-        "findings": result["findings"],
+        "findings": result["findings_sample"],
+        "findings_total_by_airline": result.get("findings_total_by_airline", {}),
         "insights": result["insights"],
         "total_findings": result["kpis"]["total_findings"],
     }

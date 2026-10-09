@@ -11,7 +11,7 @@ from domain import spec_rules
 from ingest import file_loader
 
 
-def run_check(data_path=None, df=None, source="file", findings_limit=60):
+def run_check(data_path=None, df=None, source="file", sample_per_airline=20):
     started = datetime.now().isoformat(timespec="seconds")
     if df is None:
         df = file_loader.load(data_path or config.DATA_FILE)
@@ -23,7 +23,8 @@ def run_check(data_path=None, df=None, source="file", findings_limit=60):
     sc = scorecard_mod.build(df, F)
     metrics = scorecard_mod.global_metrics(df, F)
     daily = scorecard_mod.daily(df, F)
-    finds = findings_mod.build(df, F, limit=findings_limit)
+    daily_by_airline = scorecard_mod.daily_by_airline(df, F)
+    finds, finds_by_airline = findings_mod.build(df, F)
     insights = insights_mod.build(df, F, metrics, sc)
 
     base = ~F["DUP"]
@@ -48,8 +49,13 @@ def run_check(data_path=None, df=None, source="file", findings_limit=60):
         "kpis": kpis,
         "metrics": metrics,
         "daily": daily,
+        "daily_by_airline": daily_by_airline,
         "scorecard": sc_rows,
+        # Daftar lengkap (latest.json + halaman API) dan sampel ringan
+        # (berkas riwayat + snapshot yang di-commit) disimpan terpisah.
         "findings": finds,
+        "findings_sample": findings_mod.sample(finds, per_airline=sample_per_airline),
+        "findings_total_by_airline": finds_by_airline,
         "insights": insights,
     }
     path = storage.save_result(result)

@@ -64,35 +64,77 @@ function windowRange() {
 }
 
 function windowRows() {
-  if (!D) return [];
+  const { rows: pool } = scopedDaily();
+  if (!pool.length) return [];
   const { start, end } = windowRange();
-  return [...D.daily]
+  return [...pool]
     .sort((a, b) => a.tanggal.localeCompare(b.tanggal))
     .filter(r => (!start || r.tanggal >= start) && (!end || r.tanggal <= end));
 }
 
-// Tampilan terfilter: KPI/metrik dari ringkasan harian pada rentang terpilih.
-// Rentang penuh = data utuh apa adanya.
+// Tampilan terfilter: KPI/metrik dari ringkasan harian pada rentang terpilih,
+// untuk seluruh maskapai atau satu maskapai (maskapai terpilih menang atas
+// rentang penuh seperti dulu). Rentang penuh gabungan = data utuh apa adanya.
 function windowView() {
+  const scope = scopedDaily();
   const rows = windowRows();
   if (!rows.length) return null;
-  if (rows.length === D.daily.length) return D;
+  // Rentang penuh: angka maskapai diambil dari scorecard apa adanya. Deret harian
+  // menyimpan metrik yang sudah dibulatkan, jadi men-rata-ratakannya lagi bisa
+  // bergeser satu angka desimal (JT 99,9 jadi 100,0) dan berbeda dari run penuh.
+  const flightDays = scope.rows.filter(r => Number(r.total) > 0).length;
+  const fullRange = rows.length === flightDays;
+  if (!scope.scoped && fullRange) return D;
+  if (scope.scoped && fullRange) {
+    const row = D.scorecard.find(a => a.airline === currentAirline());
+    const sum = (k) => rows.reduce((s, r) => s + (Number(r[k]) || 0), 0);
+    const total = sum('total'), dup = sum('duplikat');
+    return {
+      kpis: {
+        total, base: Math.max(0, total - dup), pax: sum('pax'),
+        valid: sum('valid'), warning: sum('warning'), invalid: sum('invalid'), duplikat: dup,
+        periode: 'seluruh periode',
+        total_findings: D?.findings_total_by_airline?.[currentAirline()] ?? null
+      },
+      metrics: row
+        ? {
+            kelengkapan: row.lengkap_pct, validitas: row.validitas_pct,
+            konsistensi: row.konsisten_pct, keunikan: row.unik_pct, skor: row.skor
+          }
+        : null,
+      daily: rows
+    };
+  }
   const sum = (k) => rows.reduce((s, r) => s + (Number(r[k]) || 0), 0);
   const total = sum('total'), pax = sum('pax');
   const valid = sum('valid'), warning = sum('warning'), invalid = sum('invalid');
   const dup = sum('duplikat');
   const base = Math.max(0, total - dup);
-  const wavg = (k) => rows.reduce((s, r) => s + (Number(r[k]) || 0) * r.total, 0) / (total || 1);
-  const kelengkapan = +wavg('kelengkapan').toFixed(1);
-  const validitas = +wavg('validitas').toFixed(1);
-  const konsistensi = +wavg('konsistensi').toFixed(1);
-  const keunikan = +wavg('keunikan').toFixed(1);
-  const skor = +((kelengkapan + validitas + konsistensi + keunikan) / 4).toFixed(1);
+  // Rata-rata berbobot per record; metrik null (maskapai tanpa rincian
+  // kebangsaan) dilewati, jadi Konsistensi tetap "-", bukan 0.
+  const wavg = (k) => {
+    let ws = 0, wt = 0;
+    for (const r of rows) {
+      const v = r[k];
+      if (v === null || v === undefined || Number.isNaN(v)) continue;
+      ws += Number(v) * (Number(r.total) || 0);
+      wt += Number(r.total) || 0;
+    }
+    return wt ? +(ws / wt).toFixed(1) : null;
+  };
+  const kelengkapan = wavg('kelengkapan'), validitas = wavg('validitas');
+  const konsistensi = wavg('konsistensi'), keunikan = wavg('keunikan');
+  const parts = [kelengkapan, validitas, konsistensi, keunikan].filter(v => v !== null);
+  const skor = parts.length ? +(parts.reduce((a, b) => a + b, 0) / parts.length).toFixed(1) : null;
+  const totals = D?.findings_total_by_airline || {};
+  const totalFindings = scope.scoped
+    ? (totals[currentAirline()] ?? null)
+    : (D?.total_findings ?? null);
   return {
     kpis: {
       total, base, pax, valid, warning, invalid, duplikat: dup,
       periode: `${rows[0].tanggal} s.d. ${rows[rows.length - 1].tanggal}`,
-      total_findings: D.total_findings
+      total_findings: totalFindings
     },
     metrics: { kelengkapan, validitas, konsistensi, keunikan, skor },
     daily: rows
@@ -114,7 +156,8 @@ function renderKpis(k = D?.kpis) {
 }
 
 // Label tier gauge (sementara, bisa berubah): batas atas tidak termasuk;
-// nilai di batas masuk ke tier di atasnya
+// nilai di batas masuk ke tier di atasnya. Zona warna gauge memakai ambang yang
+// sama, jadi warna dan teks tidak bisa berbeda pendapat.
 function bandLabel(v) {
   if (v < 10) return 'Sangat Rendah';
   if (v < 30) return 'Rendah';
@@ -122,25 +165,39 @@ function bandLabel(v) {
   return 'Tinggi';
 }
 
+function bandColor(v) {
+  if (v < 30) return 'var(--gauge-bad)';
+  if (v < 85) return 'var(--gauge-mid)';
+  return 'var(--gauge-good)';
+}
+
 function renderGauge(m = D?.metrics) {
   if (!m || m.skor === undefined || m.skor === null) return;
   const v = m.skor;
   setText('gaugeValue', `${v.toFixed(1).replace('.', ',')}%`);
-  setText('gaugeLabel', bandLabel(v));
+  const label = document.getElementById('gaugeLabel');
+  if (label) {
+    label.textContent = bandLabel(v);
+    label.style.color = bandColor(v);
+  }
   const deg = v / 100 * 180 - 90;
   const pointer = document.getElementById('gaugePointer');
-  const arc = document.getElementById('gaugeArc');
   if (pointer) pointer.style.transform = `rotate(${deg.toFixed(1)}deg)`;
-  if (arc) arc.style.transform = `rotate(${deg.toFixed(1)}deg)`;
 }
 
 function renderScoreRows(m = D?.metrics) {
   if (!m) return;
   document.querySelectorAll('.score-row').forEach(row => {
     const v = m[row.dataset.metric];
-    if (v === undefined || v === null) return;
     const bar = row.querySelector('.score-line i');
     const b = row.querySelector('b');
+    // null = metrik tidak terdefinisi (mis. konsistensi tanpa rincian
+    // kebangsaan): tampilkan "-", bukan batang kosong dari nilai lama.
+    if (v === undefined || v === null) {
+      if (bar) bar.style.width = '0%';
+      if (b) b.textContent = '-';
+      return;
+    }
     if (bar) bar.style.width = `${Math.max(2, Math.min(100, v))}%`;
     if (b) b.textContent = String(v).replace('.', ',');
   });
@@ -148,19 +205,20 @@ function renderScoreRows(m = D?.metrics) {
 
 let charts = {};
 
-function renderCharts(rows = D?.daily || []) {
+function renderCharts(rows = null) {
+  const data = (rows ?? scopedDaily().rows).filter(r => Number(r.total) > 0);
   ['quality', 'harian', 'maskapai'].forEach(k => {
     if (charts[k]) { charts[k].destroy(); delete charts[k]; }
   });
-  if (!rows.length || !D) return;
+  if (!data.length || !D) return;
 
-  const labels = rows.map(r => {
+  const labels = data.map(r => {
     const d = new Date(r.tanggal + 'T00:00:00');
     return `${d.getDate()} ${BULAN_SINGKAT[d.getMonth() + 1]}`;
   });
-  const validPct = rows.map(r => r.total ? +(r.valid / r.total * 100).toFixed(1) : 0);
-  const lengkapPct = rows.map(r => r.kelengkapan);
-  const konsistPct = rows.map(r => r.konsistensi);
+  const validPct = data.map(r => r.total ? +(r.valid / r.total * 100).toFixed(1) : 0);
+  const lengkapPct = data.map(r => r.kelengkapan);
+  const konsistPct = data.map(r => r.konsistensi);
 
   charts.quality = new Chart(document.getElementById('qualityTrend'), {
     type: 'line',
@@ -250,32 +308,142 @@ function renderCharts(rows = D?.daily || []) {
   });
 }
 
-function renderFindings() {
+// Maskapai terpilih: gauge, rincian skor, KPI, dan tren ikut terpilih.
+// Tanggal tetap berlaku di atasnya, jadi bersifat gabungan (maskapai x rentang).
+function currentAirline() {
+  return document.getElementById('airlineSelect')?.value || 'Semua Maskapai';
+}
+
+// Baris harian sesuai maskapai terpilih. Data maskapai dimuat satu kali lalu
+// disimpan; kalau belum bisa dimuat (server mati), kembali ke baris gabungan
+// plus catatan supaya layar tidak berubah diam-diam.
+function scopedDaily() {
+  const code = currentAirline();
+  if (!D || code === 'Semua Maskapai') {
+    return { rows: D?.daily || [], scoped: false, fallback: false };
+  }
+  const rows = D.daily_by_airline?.[code];
+  if (rows && rows.length) return { rows, scoped: true, fallback: false };
+  return { rows: D.daily || [], scoped: false, fallback: true };
+}
+
+function renderScopeLabels() {
+  const { scoped, fallback } = scopedDaily();
+  const code = currentAirline();
+  setText('gaugeScope', scoped ? `Maskapai ${code}` : 'Semua maskapai');
+  setText('scoreScope', scoped ? `maskapai ${code}` : 'semua maskapai');
+  const note = document.getElementById('trendNote');
+  if (note) {
+    if (fallback) {
+      note.textContent = `Data maskapai ${code} belum bisa dimuat; grafik menampilkan gabungan seluruh maskapai.`;
+      note.classList.remove('hidden');
+    } else {
+      note.textContent = '';
+      note.classList.add('hidden');
+    }
+  }
+}
+
+// --- Detail Temuan: satu halaman per tampilan, filter dan halaman di server ---
+// Halaman diambil per permintaan, jadi daftar 7.926 temuan QG bisa dibaca
+// berurutan tanpa pernah memuat semuanya ke halaman.
+const findingsState = { offset: 0, limit: 20, total: 0, pages: 1, sampleOnly: false, filterKey: '', token: 0 };
+
+async function loadFindings() {
   const wrap = document.getElementById('findings');
   if (!wrap || !D) return;
+  const token = ++findingsState.token;
   const { start, end } = windowRange();
   const airline = document.getElementById('airlineSelect')?.value || 'Semua Maskapai';
   const statusTab = document.querySelector('.finding-tab.active')?.dataset.filter || 'all';
-  const rows = D.findings.filter(f => {
-    if (airline !== 'Semua Maskapai' && f.airline !== airline) return false;
-    if (f.flt_date && start && f.flt_date < start) return false;
-    if (f.flt_date && end && f.flt_date > end) return false;
-    if (statusTab !== 'all' && f.status.toLowerCase() !== statusTab) return false;
-    return true;
+
+  // Ganti filter = kembali ke halaman pertama, bukan lanjut dari halaman lama.
+  const key = `${airline}|${statusTab}|${start || ''}|${end || ''}`;
+  if (findingsState.filterKey !== key) {
+    findingsState.filterKey = key;
+    findingsState.offset = 0;
+  }
+
+  const params = new URLSearchParams({
+    offset: String(findingsState.offset),
+    limit: String(findingsState.limit)
   });
-  const limitRaw = document.getElementById('findingLimit')?.value || '3';
-  const visible = limitRaw === 'all' ? rows : rows.slice(0, Number(limitRaw));
-  wrap.innerHTML = visible.map(f => `
+  if (statusTab !== 'all') params.set('status', statusTab);
+  if (airline !== 'Semua Maskapai') params.set('airline', airline);
+  if (start) params.set('from_date', start);
+  if (end) params.set('to_date', end);
+
+  let page = null;
+  try {
+    page = await fetchJson(`/api/findings?${params.toString()}`);
+  } catch (e) {
+    page = null; // server mati: jatuh ke contoh dari snapshot
+  }
+  if (token !== findingsState.token) return; // permintaan lebih baru sudah jalan
+
+  let rows = [], total = 0, pages = 1, sampleOnly = false;
+  if (page && Array.isArray(page.rows)) {
+    rows = page.rows.map(normalizeFinding);
+    total = page.total;
+    pages = page.pages || 1;
+    // Server pemegang kebenaran offset: bila offset yang diminta sudah melewati
+    // akhir, server mengembalikan halaman terakhir dan kita ikut menyamakan.
+    findingsState.offset = page.offset || 0;
+  } else {
+    const all = D.findings.filter(f => {
+      if (airline !== 'Semua Maskapai' && f.airline !== airline) return false;
+      if (f.flt_date && start && f.flt_date < start) return false;
+      if (f.flt_date && end && f.flt_date > end) return false;
+      if (statusTab !== 'all' && f.status.toLowerCase() !== statusTab) return false;
+      return true;
+    });
+    total = all.length;
+    pages = Math.max(1, Math.ceil(total / findingsState.limit));
+    sampleOnly = true;
+    if (total && findingsState.offset >= total) {
+      findingsState.offset = Math.max(0, total - findingsState.limit);
+    }
+    rows = all.slice(findingsState.offset, findingsState.offset + findingsState.limit);
+  }
+  findingsState.total = total;
+  findingsState.pages = pages;
+  findingsState.sampleOnly = sampleOnly;
+
+  wrap.innerHTML = rows.map(f => `
     <div class="finding-row" data-status="${f.status.toLowerCase()}">
       <div>
         <p class="text-base font-medium text-navy">${f.title} (${f.airline})</p>
         <p class="text-[11px] text-slate-500">${f.detail}</p>
       </div>
       <span class="status-pill ${f.status.toLowerCase()}">${f.status}</span>
-    </div>`).join('');
-  setText('findingCount', limitRaw === 'all'
-    ? `Menampilkan semua ${fmt(rows.length)} temuan (dari ${fmt(D.total_findings)} record)`
-    : `Menampilkan ${fmt(visible.length)} dari ${fmt(rows.length)} temuan (dari ${fmt(D.total_findings)} record)`);
+    </div>`).join('') || (total
+      ? ''
+      : `<p class="py-4 text-center text-[11px] text-slate-500">Tidak ada temuan untuk filter ini.</p>`);
+  renderFindingsMeta(airline);
+  renderFindingsPager();
+}
+
+function renderFindingsMeta(airline) {
+  const { offset, limit, total, sampleOnly } = findingsState;
+  const scope = airline === 'Semua Maskapai' ? 'semua maskapai' : `maskapai ${airline}`;
+  if (!total) {
+    setText('findingCount', `Tidak ada temuan untuk ${scope}.`);
+    return;
+  }
+  const from = offset + 1, to = Math.min(offset + limit, total);
+  const note = sampleOnly ? ' (hanya contoh dari snapshot; daftar penuh perlu server)' : '';
+  setText('findingCount',
+    `Menampilkan baris ${fmt(from)}-${fmt(to)} dari ${fmt(total)} temuan untuk ${scope}${note}.`);
+}
+
+function renderFindingsPager() {
+  const { offset, limit, total, pages } = findingsState;
+  const page = total ? Math.floor(offset / limit) + 1 : 1;
+  setText('findPage', `${fmt(page)} / ${fmt(pages)}`);
+  const prev = document.getElementById('findPrev');
+  const next = document.getElementById('findNext');
+  if (prev) prev.disabled = offset <= 0;
+  if (next) next.disabled = offset + limit >= total;
 }
 
 // Insight dan analisis tetap level-run: tergantikan setiap pemeriksaan, bukan per filter
@@ -311,7 +479,8 @@ function applyFilter() {
   renderGauge(v.metrics);
   renderScoreRows(v.metrics);
   renderCharts(v.daily);
-  renderFindings();
+  renderScopeLabels();
+  loadFindings();
 }
 
 function renderAll() {
@@ -319,7 +488,8 @@ function renderAll() {
   renderGauge();
   renderScoreRows();
   renderCharts();
-  renderFindings();
+  findingsState.filterKey = ''; // data baru: mulai dari halaman pertama
+  loadFindings();
   renderInsights();
 }
 
@@ -350,14 +520,16 @@ async function loadData() {
       fetchJson('/api/metrics'),
       fetchJson('/api/trends'),
       fetchJson('/api/scorecard'),
-      fetchJson('/api/findings?limit=200'),
+      fetchJson('/api/findings?limit=2000'),
       fetchJson('/api/insights')
     ]);
     if (!kpis || !kpis.total) throw new Error('belum ada hasil pemeriksaan');
     D = {
       meta: { periode: kpis.periode, sumber: 'API langsung' },
       kpis, metrics, daily: trends, scorecard,
-      findings: findings.map(normalizeFinding),
+      findings: findings.rows.map(normalizeFinding),
+      findings_total_by_airline: findings.total_by_airline,
+      daily_by_airline: (D && D.daily_by_airline) || {},
       insights,
       total_findings: kpis.total_findings
     };
@@ -395,15 +567,46 @@ document.querySelectorAll('.filter-tab').forEach(btn => {
 ['startDate', 'endDate'].forEach(id => {
   document.getElementById(id)?.addEventListener('change', applyFilter);
 });
-document.getElementById('airlineSelect')?.addEventListener('change', renderFindings);
-document.getElementById('findingLimit')?.addEventListener('change', renderFindings);
+// Pilih maskapai: gauge, rincian skor, KPI, dan tren ikut berubah.
+// Baris harian maskapai dimuat sekali lalu disimpan; gagal dimuat = tetap
+// menampilkan gabungan dengan catatan.
+document.getElementById('airlineSelect')?.addEventListener('change', async () => {
+  const code = currentAirline();
+  if (code !== 'Semua Maskapai' && !D?.daily_by_airline?.[code]) {
+    try {
+      const rows = await fetchJson(`/api/daily?airline=${encodeURIComponent(code)}`);
+      if (D) D.daily_by_airline[code] = rows;
+    } catch (e) {
+      // server mati / endpoint gagal: tampilan kembali ke gabungan + catatan
+    }
+  }
+  applyFilter();
+});
+document.getElementById('findingLimit')?.addEventListener('change', (e) => {
+  findingsState.limit = Number(e.target.value) || 20;
+  findingsState.offset = 0;
+  loadFindings();
+});
+
+// --- Halaman temuan: sebelumnya / berikutnya ---
+document.getElementById('findPrev')?.addEventListener('click', () => {
+  findingsState.offset = Math.max(0, findingsState.offset - findingsState.limit);
+  loadFindings();
+});
+document.getElementById('findNext')?.addEventListener('click', () => {
+  if (findingsState.offset + findingsState.limit < findingsState.total) {
+    findingsState.offset += findingsState.limit;
+    loadFindings();
+  }
+});
 
 // --- Tab temuan ---
 document.querySelectorAll('.finding-tab').forEach(btn => {
   btn.addEventListener('click', () => {
     document.querySelectorAll('.finding-tab').forEach(x => x.classList.remove('active'));
     btn.classList.add('active');
-    renderFindings();
+    findingsState.offset = 0;
+    loadFindings();
   });
 });
 
