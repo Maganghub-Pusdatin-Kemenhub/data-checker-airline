@@ -17,7 +17,12 @@ Sumber data diatur lewat `DATA_FILE` di `backend/.env` (contoh ada di `backend/.
 uvicorn api.app:app --app-dir backend/src --port 8000
 ```
 
-Endpoint: `/api/kpis`, `/api/trends`, `/api/findings`, `/api/scorecard`, `/api/insights`, `POST /api/runs`, `GET /api/runs/{id}`.
+Endpoint: `/api/kpis`, `/api/trends`, `/api/findings`, `/api/daily`, `/api/scorecard`, `/api/insights`, `POST /api/runs`.
+
+Detail:
+- `/api/findings?status=&airline=&from=&to=&offset=&limit=` mengembalikan satu halaman temuan beserta jumlah sebenarnya: `{rows, total, offset, limit, pages}`. Filter dijalankan atas daftar lengkap, jadi `total` bukan jumlah potongan sampel (QG: 7.926), dan Detail Temuan bisa dibaca berhalaman dengan tombol Sebelumnya/Berikutnya.
+- `/api/daily?airline=` mengembalikan deret harian satu maskapai (dipakai gauge, Rincian Skor, KPI, dan kedua tren saat maskapai dipilih). Tanpa `airline` = deret gabungan seluruh maskapai.
+- `GET /api/runs/{id}` belum diimplementasikan.
 
 ## Frontend
 

@@ -11,7 +11,7 @@ from domain import spec_rules
 from ingest import file_loader
 
 
-def run_check(data_path=None, df=None, source="file", sample_per_airline=20):
+def run_check(data_path=None, df=None, source="file"):
     started = datetime.now().isoformat(timespec="seconds")
     if df is None:
         df = file_loader.load(data_path or config.DATA_FILE)
@@ -54,7 +54,7 @@ def run_check(data_path=None, df=None, source="file", sample_per_airline=20):
         # Daftar lengkap (latest.json + halaman API) dan sampel ringan
         # (berkas riwayat + snapshot yang di-commit) disimpan terpisah.
         "findings": finds,
-        "findings_sample": findings_mod.sample(finds, per_airline=sample_per_airline),
+        "findings_sample": findings_mod.sample(finds),
         "findings_total_by_airline": finds_by_airline,
         "insights": insights,
     }

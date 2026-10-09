@@ -80,10 +80,8 @@ def findings(status=None, airline=None, from_date=None, to_date=None, offset=0, 
             continue
         if to_date and tgl and tgl > to_date:
             continue
-        parts = f["title"].split(" - ")
         out.append({
             "title": f.get("title", ""),
-            "flight_number": parts[0],
             "flt_date": tgl,
             "airline": f["airline"],
             "route": f["route"],
