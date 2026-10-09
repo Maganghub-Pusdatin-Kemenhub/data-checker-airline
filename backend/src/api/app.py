@@ -90,11 +90,6 @@ def insights():
     return report_service.insights()
 
 
-@app.get("/api/runs/latest")
-def latest_run():
-    return report_service.latest_run() or {}
-
-
 @app.post("/api/runs")
 def create_run(source: str = "file"):
     from services.check_service import run_check

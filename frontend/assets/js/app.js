@@ -93,15 +93,12 @@ function windowView() {
       kpis: {
         total, base: Math.max(0, total - dup), pax: sum('pax'),
         valid: sum('valid'), warning: sum('warning'), invalid: sum('invalid'), duplikat: dup,
-        periode: 'seluruh periode',
-        total_findings: D?.findings_total_by_airline?.[currentAirline()] ?? null
+        periode: 'seluruh periode'
       },
-      metrics: row
-        ? {
-            kelengkapan: row.lengkap_pct, validitas: row.validitas_pct,
-            konsistensi: row.konsisten_pct, keunikan: row.unik_pct, skor: row.skor
-          }
-        : null,
+      metrics: row ? {
+        kelengkapan: row.lengkap_pct, validitas: row.validitas_pct,
+        konsistensi: row.konsisten_pct, keunikan: row.unik_pct, skor: row.skor
+      } : null,
       daily: rows
     };
   }
@@ -126,15 +123,10 @@ function windowView() {
   const konsistensi = wavg('konsistensi'), keunikan = wavg('keunikan');
   const parts = [kelengkapan, validitas, konsistensi, keunikan].filter(v => v !== null);
   const skor = parts.length ? +(parts.reduce((a, b) => a + b, 0) / parts.length).toFixed(1) : null;
-  const totals = D?.findings_total_by_airline || {};
-  const totalFindings = scope.scoped
-    ? (totals[currentAirline()] ?? null)
-    : (D?.total_findings ?? null);
   return {
     kpis: {
       total, base, pax, valid, warning, invalid, duplikat: dup,
-      periode: `${rows[0].tanggal} s.d. ${rows[rows.length - 1].tanggal}`,
-      total_findings: totalFindings
+      periode: `${rows[0].tanggal} s.d. ${rows[rows.length - 1].tanggal}`
     },
     metrics: { kelengkapan, validitas, konsistensi, keunikan, skor },
     daily: rows
@@ -383,7 +375,7 @@ async function loadFindings() {
 
   let rows = [], total = 0, pages = 1, sampleOnly = false;
   if (page && Array.isArray(page.rows)) {
-    rows = page.rows.map(normalizeFinding);
+    rows = page.rows;
     total = page.total;
     pages = page.pages || 1;
     // Server pemegang kebenaran offset: bila offset yang diminta sudah melewati
@@ -500,19 +492,6 @@ async function fetchJson(path) {
   return r.json();
 }
 
-function normalizeFinding(f) {
-  if (f.title) return f;
-  return {
-    title: `${f.flight_number || ''} - ${f.flt_date || ''}`,
-    flt_date: f.flt_date || '',
-    detail: f.detail,
-    status: f.status,
-    airline: f.airline,
-    route: f.route,
-    flag: ''
-  };
-}
-
 async function loadData() {
   try {
     const [kpis, metrics, trends, scorecard, findings, insights] = await Promise.all([
@@ -525,13 +504,10 @@ async function loadData() {
     ]);
     if (!kpis || !kpis.total) throw new Error('belum ada hasil pemeriksaan');
     D = {
-      meta: { periode: kpis.periode, sumber: 'API langsung' },
       kpis, metrics, daily: trends, scorecard,
-      findings: findings.rows.map(normalizeFinding),
-      findings_total_by_airline: findings.total_by_airline,
+      findings: findings.rows,
       daily_by_airline: (D && D.daily_by_airline) || {},
-      insights,
-      total_findings: kpis.total_findings
+      insights
     };
     return true;
   } catch (e) {
