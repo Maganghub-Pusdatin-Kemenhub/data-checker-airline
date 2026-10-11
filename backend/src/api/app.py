@@ -2,7 +2,7 @@ import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
@@ -92,12 +92,29 @@ def insights():
 
 @app.post("/api/runs")
 def create_run(source: str = "file"):
-    from services.check_service import run_check
+    from services import check_service
 
     if source != "file":
-        return {"error": "Sumber selain 'file' membutuhkan kredensial HUBNET dan belum diaktifkan."}
-    result = run_check(source=source)
+        raise HTTPException(
+            status_code=400,
+            detail="Sumber selain 'file' membutuhkan kredensial HUBNET dan belum diaktifkan.",
+        )
+    if not check_service.begin_run():
+        raise HTTPException(status_code=409, detail="Pemeriksaan sedang berjalan.")
+    try:
+        result = check_service.run_check(source=source)
+    except Exception as e:
+        check_service.end_run(error=str(e))
+        raise
+    check_service.end_run(run_id=result["run_id"])
     return {"run_id": result["run_id"], "kpis": result["kpis"]}
+
+
+@app.get("/api/runs/status")
+def run_status():
+    from services import check_service
+
+    return check_service.status()
 
 
 # Frontend dilayani dari URL yang sama (taruh terakhir agar /api menang)

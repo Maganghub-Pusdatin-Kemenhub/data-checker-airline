@@ -1,4 +1,5 @@
 from datetime import datetime
+import threading
 
 import config
 import pandas as pd
@@ -10,54 +11,98 @@ from domain import scorecard as scorecard_mod
 from domain import spec_rules
 from ingest import file_loader
 
+# Kemajuan pemeriksaan yang sedang berjalan, dibaca lewat GET /api/runs/status.
+# pct hanya bergerak saat satu tahap selesai; bobot tahap tetap dan dinyatakan
+# pada panggilan _progress (memuat 0, aturan 15, label 45, skor 55, temuan 70,
+# insight 85, simpan 90, selesai 100). Tidak ada persen buatan.
+RUN_STATE = {"running": False, "pct": 0, "fase": "", "run_id": None, "error": None}
+_LOCK = threading.Lock()
+
+
+def _progress(fase, pct):
+    with _LOCK:
+        RUN_STATE.update(fase=fase, pct=pct)
+
+
+def status():
+    """Salinan RUN_STATE untuk API (bebas balapan baca/tulis)."""
+    with _LOCK:
+        return dict(RUN_STATE)
+
+
+def begin_run():
+    """Tandai pemeriksaan mulai; False bila masih ada yang berjalan."""
+    with _LOCK:
+        if RUN_STATE["running"]:
+            return False
+        RUN_STATE.update(running=True, pct=0, fase="Memuat berkas ekspor",
+                         run_id=None, error=None)
+        return True
+
+
+def end_run(run_id=None, error=None):
+    with _LOCK:
+        RUN_STATE.update(running=False, run_id=run_id, error=error,
+                         fase="Selesai" if error is None else "Gagal",
+                         pct=100 if error is None else RUN_STATE["pct"])
+
 
 def run_check(data_path=None, df=None, source="file"):
     started = datetime.now().isoformat(timespec="seconds")
-    if df is None:
-        df = file_loader.load(data_path or config.DATA_FILE)
+    try:
+        if df is None:
+            _progress("Memuat berkas ekspor", 0)
+            df = file_loader.load(data_path or config.DATA_FILE)
+        _progress("Memeriksa aturan spesifikasi", 15)
+        F, _nat = spec_rules.evaluate(df)
+        _progress("Pelabelan record", 45)
+        F = labels.classify(F)
+        F["DUP"] = labels.duplicate_mask(df)
+        _progress("Menghitung skor dan tren", 55)
+        sc = scorecard_mod.build(df, F)
+        metrics = scorecard_mod.global_metrics(df, F)
+        daily = scorecard_mod.daily(df, F)
+        daily_by_airline = scorecard_mod.daily_by_airline(df, F)
+        _progress("Menyusun temuan", 70)
+        finds, finds_by_airline = findings_mod.build(df, F)
+        _progress("Menyusun insight", 85)
+        insights = insights_mod.build(df, F, metrics, sc)
 
-    F, _nat = spec_rules.evaluate(df)
-    F = labels.classify(F)
-    F["DUP"] = labels.duplicate_mask(df)
+        _progress("Menyimpan hasil", 90)
+        base = ~F["DUP"]
+        kpis = {
+            "total": int(len(df)),
+            "base": int(base.sum()),
+            "valid": int((F["VALID"] & base).sum()),
+            "warning": int((F["HAS_WARNING"] & ~F["HAS_INVALID"] & base).sum()),
+            "warning_incl_invalid": int((F["HAS_WARNING"] & base).sum()),
+            "invalid": int((F["HAS_INVALID"] & base).sum()),
+            "duplikat": int(F["DUP"].sum()),
+            "pax": int(df["PASSENGER_N"].sum()),
+            "periode": f"{df['FLT_DATE'].min():%Y-%m}",
+            "total_findings": int(((F["HAS_INVALID"] | F["HAS_WARNING"]) & base).sum()),
+        }
 
-    sc = scorecard_mod.build(df, F)
-    metrics = scorecard_mod.global_metrics(df, F)
-    daily = scorecard_mod.daily(df, F)
-    daily_by_airline = scorecard_mod.daily_by_airline(df, F)
-    finds, finds_by_airline = findings_mod.build(df, F)
-    insights = insights_mod.build(df, F, metrics, sc)
-
-    base = ~F["DUP"]
-    kpis = {
-        "total": int(len(df)),
-        "base": int(base.sum()),
-        "valid": int((F["VALID"] & base).sum()),
-        "warning": int((F["HAS_WARNING"] & ~F["HAS_INVALID"] & base).sum()),
-        "warning_incl_invalid": int((F["HAS_WARNING"] & base).sum()),
-        "invalid": int((F["HAS_INVALID"] & base).sum()),
-        "duplikat": int(F["DUP"].sum()),
-        "pax": int(df["PASSENGER_N"].sum()),
-        "periode": f"{df['FLT_DATE'].min():%Y-%m}",
-        "total_findings": int(((F["HAS_INVALID"] | F["HAS_WARNING"]) & base).sum()),
-    }
-
-    sc_rows = [{k: (None if pd.isna(v) else v) for k, v in r.items()} for r in sc.to_dict("records")]
-    result = {
-        "run_id": datetime.now().strftime("run-%Y%m%dT%H%M%S"),
-        "started": started,
-        "source": source,
-        "kpis": kpis,
-        "metrics": metrics,
-        "daily": daily,
-        "daily_by_airline": daily_by_airline,
-        "scorecard": sc_rows,
-        # Daftar lengkap (latest.json + halaman API) dan sampel ringan
-        # (berkas riwayat + snapshot yang di-commit) disimpan terpisah.
-        "findings": finds,
-        "findings_sample": findings_mod.sample(finds),
-        "findings_total_by_airline": finds_by_airline,
-        "insights": insights,
-    }
-    path = storage.save_result(result)
-    result["results_file"] = str(path)
-    return result
+        sc_rows = [{k: (None if pd.isna(v) else v) for k, v in r.items()} for r in sc.to_dict("records")]
+        result = {
+            "run_id": datetime.now().strftime("run-%Y%m%dT%H%M%S"),
+            "started": started,
+            "source": source,
+            "kpis": kpis,
+            "metrics": metrics,
+            "daily": daily,
+            "daily_by_airline": daily_by_airline,
+            "scorecard": sc_rows,
+            # Daftar lengkap (latest.json + halaman API) dan sampel ringan
+            # (berkas riwayat + snapshot yang di-commit) disimpan terpisah.
+            "findings": finds,
+            "findings_sample": findings_mod.sample(finds),
+            "findings_total_by_airline": finds_by_airline,
+            "insights": insights,
+        }
+        storage.save_result(result)
+        return result
+    except Exception as e:
+        with _LOCK:
+            RUN_STATE.update(fase="Gagal", error=str(e))
+        raise

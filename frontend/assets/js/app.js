@@ -57,7 +57,10 @@ function windowRange() {
   } else if (grain === 'Mingguan' && start) {
     const d = new Date(start + 'T00:00:00');
     d.setDate(d.getDate() + 6);
-    const hi = d.toISOString().slice(0, 10);
+    // Format dari komponen tanggal lokal: toISOString (UTC) menggeser tengah
+    // malam WIB mundur sehari, jadi jendela mingguan kurang 1 hari.
+    const p = (n) => String(n).padStart(2, '0');
+    const hi = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
     end = end && end < hi ? end : hi;
   }
   return { start, end };
@@ -366,10 +369,14 @@ async function loadFindings() {
   if (end) params.set('to_date', end);
 
   let page = null;
-  try {
-    page = await fetchJson(`/api/findings?${params.toString()}`);
-  } catch (e) {
-    page = null; // server mati: jatuh ke contoh dari snapshot
+  // Server yang sudah diketahui tidak merespons tidak dicoba lagi: langsung
+  // contoh dari snapshot supaya pindah halaman tetap instan.
+  if (API_HIDUP !== false) {
+    try {
+      page = await fetchJson(`/api/findings?${params.toString()}`);
+    } catch (e) {
+      page = null; // server mati: jatuh ke contoh dari snapshot
+    }
   }
   if (token !== findingsState.token) return; // permintaan lebih baru sudah jalan
 
@@ -486,20 +493,41 @@ function renderAll() {
 }
 
 // --- Lapisan API: coba hidupkan data live, gagal = snapshot ---
-async function fetchJson(path) {
-  const r = await fetch(`${API_BASE}${path}`);
-  if (!r.ok) throw new Error(r.status);
-  return r.json();
+// API_HIDUP: null = belum dicoba, false = server tidak merespons (langsung
+// snapshot, jangan mencoba ulang tiap klik), true = hidup. Timeout memotong
+// koneksi yang menggantung: tanpa ini, satu klik menunggu timeout TCP bawaan
+// (puluhan detik). 5 detik memberi headroom untuk server yang mengurai ulang
+// latest.json 7 MB per permintaan.
+let API_HIDUP = null;
+const API_TIMEOUT_MS = 5000;
+
+async function fetchJson(path, options = {}, timeoutMs = API_TIMEOUT_MS) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const r = await fetch(`${API_BASE}${path}`, { ...options, signal: ctrl.signal });
+    if (!r.ok) throw new Error(r.status);
+    API_HIDUP = true;
+    return r.json();
+  } catch (e) {
+    // Gagal jaringan atau timeout berarti server tidak merespons; error HTTP
+    // (4xx/5xx) justru bukti server hidup, jadi jangan menandai mati.
+    if (e instanceof TypeError || e.name === 'AbortError') API_HIDUP = false;
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function loadData() {
+  if (API_HIDUP === false) return false; // server diketahui tidak merespons: snapshot saja
   try {
     const [kpis, metrics, trends, scorecard, findings, insights] = await Promise.all([
       fetchJson('/api/kpis'),
       fetchJson('/api/metrics'),
       fetchJson('/api/trends'),
       fetchJson('/api/scorecard'),
-      fetchJson('/api/findings?limit=2000'),
+      fetchJson('/api/findings?limit=200'), // batas keras server findings()
       fetchJson('/api/insights')
     ]);
     if (!kpis || !kpis.total) throw new Error('belum ada hasil pemeriksaan');
@@ -548,7 +576,7 @@ document.querySelectorAll('.filter-tab').forEach(btn => {
 // menampilkan gabungan dengan catatan.
 document.getElementById('airlineSelect')?.addEventListener('change', async () => {
   const code = currentAirline();
-  if (code !== 'Semua Maskapai' && !D?.daily_by_airline?.[code]) {
+  if (code !== 'Semua Maskapai' && API_HIDUP !== false && !D?.daily_by_airline?.[code]) {
     try {
       const rows = await fetchJson(`/api/daily?airline=${encodeURIComponent(code)}`);
       if (D) D.daily_by_airline[code] = rows;
@@ -586,40 +614,62 @@ document.querySelectorAll('.finding-tab').forEach(btn => {
   });
 });
 
-// --- Tombol Jalankan Pengecekan: pemeriksaan nyata lewat API, gagal = simulasi ---
+// --- Tombol Jalankan Pengecekan: pemeriksaan nyata lewat API ---
+// Persen beneran: server melaporkan kemajuan per tahap lewat
+// GET /api/runs/status, angka hanya bergerak saat satu tahap selesai.
+// 100% hanya setelah data benar-benar dimuat ulang; gagal = bar ke 0%.
 document.getElementById('runCheck').addEventListener('click', async () => {
   const bar = document.getElementById('progressBar');
   const value = document.getElementById('processValue');
   const text = document.getElementById('processText');
-  let p = 0;
-  text.textContent = 'Memproses';
+  const btn = document.getElementById('runCheck');
+  btn.disabled = true;
+  API_HIDUP = null; // tombol ini usaha sengaja: coba ulang server apa pun status sebelumnya
   value.textContent = '0%';
   bar.style.width = '0%';
+  text.textContent = 'Memproses';
 
-  const timer = setInterval(() => {
-    p = Math.min(95, p + Math.floor(Math.random() * 12) + 8);
-    value.textContent = p + '%';
-    bar.style.width = p + '%';
-  }, 250);
+  let pollAktif = true;
+  const poll = setInterval(async () => {
+    if (!pollAktif) return; // run sendiri sudah selesai: tick in-flight tak boleh menulis lagi
+    try {
+      const s = await fetchJson('/api/runs/status');
+      if (s.running) {
+        value.textContent = s.pct + '%';
+        bar.style.width = s.pct + '%';
+        if (s.fase) text.textContent = s.fase;
+      }
+    } catch (e) {
+      // server sibuk sesaat: coba lagi pada tick berikutnya
+    }
+  }, 1000);
 
   let ok = false;
   try {
-    const r = await fetch(`${API_BASE}/api/runs`, { method: 'POST' });
-    if (!r.ok) throw new Error(r.status);
-    await r.json();
+    // Pemeriksaan penuh atas 63 ribu record: belasan sampai puluhan detik di
+    // server; 5 menit itu batas mati, bukan durasi tebakan.
+    await fetchJson('/api/runs', { method: 'POST' }, 300000);
+    pollAktif = false; // run sendiri selesai: berhenti menulis progres sebelum memuat ulang data
+    clearInterval(poll);
+    API_HIDUP = true; // POST selesai = bukti server hidup; timeout GET saat run tak boleh menandai mati
     await loadData();
+    if (D) D.daily_by_airline = {}; // cache deret per maskapai dari run lama tidak sah
     ok = true;
   } catch (e) {
     ok = false; // server mati atau gagal: fallback snapshot tetap tayang
   }
-  clearInterval(timer);
-  p = 100;
-  value.textContent = '100%';
-  bar.style.width = '100%';
-  text.textContent = ok ? 'Selesai' : 'Selesai (memakai snapshot)';
+  clearInterval(poll);
+  btn.disabled = false;
   if (ok) {
+    value.textContent = '100%';
+    bar.style.width = '100%';
+    text.textContent = 'Selesai';
     renderAll();
     applyFilter();
+  } else {
+    value.textContent = '0%';
+    bar.style.width = '0%';
+    text.textContent = 'Pemeriksaan gagal (server tidak merespons)';
   }
 });
 

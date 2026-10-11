@@ -13,6 +13,9 @@ PRIORITY = [
     ("WARN_MISS_PCF", "Warning", "Bobot penumpang (PCF) kosong"),
     ("WARN_HOUR_NULL", "Warning", "Durasi penerbangan kosong"),
     ("WARN_HOUR_MALF", "Warning", "Format durasi penerbangan tidak sesuai"),
+    # Sengaja paling akhir: hanya baris yang satu-satunya masalahnya PAXNAT
+    # yang jadi punya temuan; baris lain tidak berpindah label utama.
+    ("WARN_PAXNAT", "Warning", "Jumlah penumpang per kebangsaan kosong atau negatif"),
 ]
 
 

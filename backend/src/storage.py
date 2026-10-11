@@ -17,6 +17,8 @@ def save_result(result):
     run_dir = Path(config.RESULTS_DIR) / "runs"
     run_dir.mkdir(parents=True, exist_ok=True)
     path = run_dir / f"{result['run_id']}.json"
+    # results_file diisi sebelum serialisasi supaya ikut tersimpan di kedua berkas.
+    result["results_file"] = str(path)
     history = dict(result)
     history["findings"] = result.get("findings_sample", result.get("findings", []))
     path.write_text(json.dumps(history, ensure_ascii=False, indent=1), encoding="utf-8")
