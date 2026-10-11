@@ -61,9 +61,9 @@
         <h2 class="mb-2 text-lg font-semibold text-navy">Filter Waktu</h2>
 
         <div class="grid gap-2 md:grid-cols-3">
-          <button class="filter-tab rounded-full border border-navy bg-white px-5 py-1 text-sm font-semibold text-navy" data-period="Hari">Hari</button>
-          <button class="filter-tab rounded-full border border-navy bg-white px-5 py-1 text-sm font-semibold text-navy" data-period="Mingguan">Mingguan</button>
-          <button class="filter-tab active rounded-full border border-navy bg-navy px-5 py-1 text-sm font-semibold text-white" data-period="Bulan">Bulan</button>
+          <button class="filter-tab rounded-full border border-navy bg-white px-5 py-1 text-sm font-semibold text-navy" aria-pressed="false" data-period="Hari">Hari</button>
+          <button class="filter-tab rounded-full border border-navy bg-white px-5 py-1 text-sm font-semibold text-navy" aria-pressed="false" data-period="Mingguan">Mingguan</button>
+          <button class="filter-tab active rounded-full border border-navy bg-navy px-5 py-1 text-sm font-semibold text-white" aria-pressed="true" data-period="Bulan">Bulan</button>
         </div>
 
     <!-- Rentang Tanggal -->
@@ -117,7 +117,7 @@
             <span id="processValue">0%</span>
           </div>
           <div class="mt-1 h-1 overflow-hidden rounded-full bg-white">
-            <div id="progressBar" class="h-full w-0 bg-navy transition-all duration-500"></div>
+            <div id="progressBar" class="h-full w-full origin-left bg-navy transition-transform duration-300 ease-out" style="transform: scaleX(0)"></div>
           </div>
         </div>
       </section>
@@ -280,9 +280,9 @@
         <div class="flex flex-wrap items-center gap-4">
           <h2 class="section-title">Detail Temuan</h2>
           <div class="flex gap-1 text-[11px]">
-            <button type="button" class="finding-tab active" data-filter="all"> Semua </button>
-            <button type="button" class="finding-tab" data-filter="invalid">  Invalid </button>
-            <button  type="button" class="finding-tab"  data-filter="warning">  Warning  </button>
+            <button type="button" class="finding-tab active" aria-pressed="true" data-filter="all"> Semua </button>
+            <button type="button" class="finding-tab" aria-pressed="false" data-filter="invalid">  Invalid </button>
+            <button  type="button" class="finding-tab"  aria-pressed="false" data-filter="warning">  Warning  </button>
           </div>
           
         <div class="ml-auto">

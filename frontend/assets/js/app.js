@@ -199,6 +199,8 @@ function renderScoreRows(m = D?.metrics) {
 }
 
 let charts = {};
+const REDUCED_MOTION = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+const CHART_ANIM = REDUCED_MOTION ? { duration: 0 } : { duration: 200, easing: 'easeOutQuart' };
 
 function renderCharts(rows = null) {
   const data = (rows ?? scopedDaily().rows).filter(r => Number(r.total) > 0);
@@ -222,14 +224,21 @@ function renderCharts(rows = null) {
     data: {
       labels,
       datasets: [
-        { label: 'Kelengkapan Data', data: lengkapPct, borderColor: '#cf8c48', tension: .35, pointRadius: 0, borderWidth: 3 },
-        { label: 'Validitas Data', data: validitasPct, borderColor: '#39737a', tension: .35, pointRadius: 0, borderWidth: 3 },
-        { label: 'Konsistensi Data', data: konsistPct, borderColor: '#9c92a3', tension: .35, pointRadius: 0, borderWidth: 3 },
-        { label: 'Keunikan Data', data: unikPct, borderColor: '#1e152a', tension: .35, pointRadius: 0, borderWidth: 3 }
+        { label: 'Kelengkapan Data', data: lengkapPct, borderColor: '#cf8c48', tension: .35, pointRadius: 0, borderWidth: 3,
+          pointHitRadius: 48, pointHoverRadius: 4, pointHoverBorderWidth: 2, pointHoverBackgroundColor: '#fff', pointHoverBorderColor: '#cf8c48' },
+        { label: 'Validitas Data', data: validitasPct, borderColor: '#39737a', tension: .35, pointRadius: 0, borderWidth: 3,
+          pointHitRadius: 48, pointHoverRadius: 4, pointHoverBorderWidth: 2, pointHoverBackgroundColor: '#fff', pointHoverBorderColor: '#39737a' },
+        { label: 'Konsistensi Data', data: konsistPct, borderColor: '#9c92a3', tension: .35, pointRadius: 0, borderWidth: 3,
+          pointHitRadius: 48, pointHoverRadius: 4, pointHoverBorderWidth: 2, pointHoverBackgroundColor: '#fff', pointHoverBorderColor: '#9c92a3' },
+        { label: 'Keunikan Data', data: unikPct, borderColor: '#1e152a', tension: .35, pointRadius: 0, borderWidth: 3,
+          pointHitRadius: 48, pointHoverRadius: 4, pointHoverBorderWidth: 2, pointHoverBackgroundColor: '#fff', pointHoverBorderColor: '#1e152a' }
       ]
     },
     options: {
       responsive: true,
+      animation: CHART_ANIM,
+      interaction: { mode: 'index', intersect: false },
+      hover: { mode: 'index', intersect: false },
       plugins: { legend: { display: false } },
       scales: {
         x: { grid: { display: false }, ticks: { color: '#52657a', font: chartFont, maxTicksLimit: 8 } },
@@ -249,11 +258,17 @@ function renderCharts(rows = null) {
         fill: true,
         tension: .25,
         pointRadius: 0,
-        borderWidth: 3
+        borderWidth: 3,
+        pointHitRadius: 48,
+        pointHoverRadius: 4,
+        pointHoverBorderWidth: 2,
+        pointHoverBackgroundColor: '#fff',
+        pointHoverBorderColor: '#4f83b6'
       }]
     },
     options: {
       responsive: true,
+      animation: CHART_ANIM,
       plugins: { legend: { display: false } },
       scales: {
         x: { grid: { display: false }, ticks: { maxTicksLimit: 5, color: '#64748b', font: chartFont } },
@@ -277,6 +292,7 @@ function renderCharts(rows = null) {
     },
     options: {
       responsive: true,
+      animation: CHART_ANIM,
       layout: { padding: { top: 18 } },
       plugins: {
         legend: { display: false },
@@ -668,9 +684,11 @@ document.querySelectorAll('.filter-tab').forEach(btn => {
     document.querySelectorAll('.filter-tab').forEach(x => {
       x.classList.remove('active', 'bg-navy', 'text-white');
       x.classList.add('bg-white', 'text-navy');
+      x.setAttribute('aria-pressed', 'false');
     });
     btn.classList.add('active', 'bg-navy', 'text-white');
     btn.classList.remove('bg-white', 'text-navy');
+    btn.setAttribute('aria-pressed', 'true');
 
     const startDateWrapper = document.getElementById('startDateWrapper');
     const endDateWrapper = document.getElementById('endDateWrapper');
@@ -716,8 +734,12 @@ document.getElementById('findNext')?.addEventListener('click', () => {
 // --- Tab temuan ---
 document.querySelectorAll('.finding-tab').forEach(btn => {
   btn.addEventListener('click', () => {
-    document.querySelectorAll('.finding-tab').forEach(x => x.classList.remove('active'));
+    document.querySelectorAll('.finding-tab').forEach(x => {
+      x.classList.remove('active');
+      x.setAttribute('aria-pressed', 'false');
+    });
     btn.classList.add('active');
+    btn.setAttribute('aria-pressed', 'true');
     findingsState.offset = 0;
     loadFindings();
   });
@@ -735,7 +757,7 @@ document.getElementById('runCheck').addEventListener('click', async () => {
   btn.disabled = true;
   API_HIDUP = null; // tombol ini usaha sengaja: coba ulang server apa pun status sebelumnya
   value.textContent = '0%';
-  bar.style.width = '0%';
+  bar.style.transform = 'scaleX(0)';
   text.textContent = 'Memproses';
 
   let pollAktif = true;
@@ -745,7 +767,7 @@ document.getElementById('runCheck').addEventListener('click', async () => {
       const s = await fetchJson('/api/runs/status');
       if (s.running) {
         value.textContent = s.pct + '%';
-        bar.style.width = s.pct + '%';
+        bar.style.transform = 'scaleX(' + (Number(s.pct) / 100) + ')';
         if (s.fase) text.textContent = s.fase;
       }
     } catch (e) {
@@ -771,13 +793,13 @@ document.getElementById('runCheck').addEventListener('click', async () => {
   btn.disabled = false;
   if (ok) {
     value.textContent = '100%';
-    bar.style.width = '100%';
+    bar.style.transform = 'scaleX(1)';
     text.textContent = 'Selesai';
     renderAll();
     applyFilter();
   } else {
     value.textContent = '0%';
-    bar.style.width = '0%';
+    bar.style.transform = 'scaleX(0)';
     text.textContent = 'Pemeriksaan gagal (server tidak merespons)';
   }
 });
@@ -792,5 +814,12 @@ document.getElementById('runCheck').addEventListener('click', async () => {
   if (D) {
     renderAll();
     applyFilter();
+  }
+  // Data pertama "tiba", bukan tergantikan: cross-fade halus sekali di boot.
+  if (!REDUCED_MOTION) {
+    document.querySelectorAll('section').forEach((el, i) => {
+      el.animate([{ opacity: 0.4 }, { opacity: 1 }],
+        { duration: 180, easing: 'ease-out', delay: i * 30, fill: 'backwards' });
+    });
   }
 })();

@@ -104,6 +104,7 @@ body { overflow-x: hidden; }
   border-bottom: 25px solid #f2c936;
   transform-origin: 8px 118px;
   transform: rotate(-3deg);
+  transition: transform .35s cubic-bezier(0.22, 1, 0.36, 1);
   filter: drop-shadow(0 1px 1px rgba(0,0,0,.1));
 }
 .gauge-center {
@@ -178,4 +179,38 @@ body { overflow-x: hidden; }
 @media (max-width: 767px) {
   .gauge { transform: scale(.85); transform-origin: center top; margin-bottom:-22px; }
   .score-row { grid-template-columns: 100px 1fr 28px; font-size:12px; }
+}
+
+/* Umpan balik tekan instan: respons di pointer-down, bukan setelah lepas. */
+.filter-tab {
+  transition: transform 100ms ease-out, background-color 150ms ease, color 150ms ease;
+}
+.filter-tab:active {
+  transform: scale(0.97);
+}
+#runCheck:not(:disabled):active {
+  transform: scale(0.97);
+}
+#runCheck:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+#runCheck:disabled:hover {
+  background-color: #183b68;
+}
+
+/* Fokus keyboard selalu terlihat. */
+:focus-visible {
+  outline: 2px solid #183b68;
+  outline-offset: 2px;
+}
+
+/* Gerak mengikuti preferensi pengguna: perubahan tetap terjadi, cukup instan. */
+@media (prefers-reduced-motion: reduce) {
+  .gauge-pointer,
+  #progressBar,
+  #runCheck,
+  .filter-tab {
+    transition-duration: 0.01ms !important;
+  }
 }
