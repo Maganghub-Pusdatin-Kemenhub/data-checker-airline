@@ -213,16 +213,19 @@ function renderCharts(rows = null) {
   });
   const validPct = data.map(r => r.total ? +(r.valid / r.total * 100).toFixed(1) : 0);
   const lengkapPct = data.map(r => r.kelengkapan);
+  const validitasPct = data.map(r => r.validitas);
   const konsistPct = data.map(r => r.konsistensi);
+  const unikPct = data.map(r => r.keunikan);
 
   charts.quality = new Chart(document.getElementById('qualityTrend'), {
     type: 'line',
     data: {
       labels,
       datasets: [
-        { label: 'Akurasi Data', data: validPct, borderColor: '#39737a', tension: .35, pointRadius: 0, borderWidth: 3 },
         { label: 'Kelengkapan Data', data: lengkapPct, borderColor: '#cf8c48', tension: .35, pointRadius: 0, borderWidth: 3 },
-        { label: 'Konsistensi Data', data: konsistPct, borderColor: '#4f83b6', tension: .35, pointRadius: 0, borderWidth: 3 }
+        { label: 'Validitas Data', data: validitasPct, borderColor: '#39737a', tension: .35, pointRadius: 0, borderWidth: 3 },
+        { label: 'Konsistensi Data', data: konsistPct, borderColor: '#9c92a3', tension: .35, pointRadius: 0, borderWidth: 3 },
+        { label: 'Keunikan Data', data: unikPct, borderColor: '#1e152a', tension: .35, pointRadius: 0, borderWidth: 3 }
       ]
     },
     options: {
@@ -327,6 +330,8 @@ function renderScopeLabels() {
   const code = currentAirline();
   setText('gaugeScope', scoped ? `Maskapai ${code}` : 'Semua maskapai');
   setText('scoreScope', scoped ? `maskapai ${code}` : 'semua maskapai');
+  setText('kualitasScope', scoped ? `Maskapai ${code}` : 'Semua maskapai');
+  setText('harianScope', scoped ? `Maskapai ${code}` : 'Semua maskapai');
   const note = document.getElementById('trendNote');
   if (note) {
     if (fallback) {
@@ -445,11 +450,89 @@ function renderFindingsPager() {
   if (next) next.disabled = offset + limit >= total;
 }
 
-// Insight dan analisis tetap level-run: tergantikan setiap pemeriksaan, bukan per filter
+// Insight dan analisis: kesimpulan pendek dari tampilan aktif (bukan pembacaan
+// angka). Dihitung ulang dari windowView() setiap filter berubah; tanpa LLM.
+const BULAN_PENUH = ["", "Januari", "Februari", "Maret", "April", "Mei", "Juni",
+  "Juli", "Agustus", "September", "Oktober", "November", "Desember"];
+const NAMA_METRIK = {
+  kelengkapan: 'kelengkapan data',
+  validitas: 'kesesuaian isi data',
+  konsistensi: 'kecocokan jumlah penumpang per kebangsaan',
+  keunikan: 'pencatatan ganda'
+};
+const METRIK_KOSONG = { kelengkapan: null, validitas: null, konsistensi: null, keunikan: null, skor: null };
+
+function skorHari(r) {
+  const parts = [r.kelengkapan, r.validitas, r.konsistensi, r.keunikan]
+    .filter(x => x !== null && x !== undefined && !Number.isNaN(x));
+  return parts.length ? parts.reduce((a, b) => a + b, 0) / parts.length : null;
+}
+
+function tingkatSkor(skor) {
+  // Ambang sama dengan gauge: batas atas eksklusif.
+  return skor < 10 ? 'Sangat Rendah' : skor < 30 ? 'Rendah' : skor < 85 ? 'Sedang' : 'Tinggi';
+}
+
 function renderInsights() {
   if (!D) return;
-  setText('insightText', D.insights.slice(0, 3).join(' '));
-  setText('analysisText', D.insights.slice(3).join(' ') || D.insights[D.insights.length - 1] || '');
+  const v = windowView();
+  if (!v || !v.kpis) {
+    setText('insightText', 'Tidak ada data pada rentang ini.');
+    setText('analysisText', '');
+    return;
+  }
+  const scoped = scopedDaily().scoped; // subjek dari data aktual, bukan dari dropdown
+  const subjek = scoped ? `maskapai ${currentAirline()}` : 'periode ini';
+  const skor = v.metrics ? v.metrics.skor : null;
+
+  let insight;
+  if (skor === null || skor === undefined) {
+    insight = `Kualitas data ${subjek} tidak dapat dinilai pada rentang ini.`;
+  } else {
+    const skorTeks = ` (skor ${skor.toFixed(1).replace('.', ',')})`;
+    insight = `Kualitas data ${subjek} tergolong ${tingkatSkor(skor)}${skorTeks}.`;
+  }
+  // Hambatan utama: metrik terendah dari 4 metrik jendela.
+  if (v.metrics) {
+    // Angka selalu disertakan; dilewati hanya bila metrik terendah sudah 100
+    // (sempurna, tidak ada yang perlu diperbaiki).
+    const terendah = Object.entries(NAMA_METRIK)
+      .map(([k, nama]) => ({ nama, nilai: v.metrics[k] }))
+      .filter(x => x.nilai !== null && x.nilai !== undefined && !Number.isNaN(x.nilai) && x.nilai < 100)
+      .sort((a, b) => a.nilai - b.nilai)[0];
+    if (terendah) insight += ` Hambatan utama: ${terendah.nama} (${terendah.nilai.toFixed(1).replace('.', ',')}%).`;
+  }
+  setText('insightText', insight);
+
+  // Analisis: tren paruh pertama vs paruh kedua, titik terendah, duplikat.
+  const kalimat = [];
+  const skors = (v.daily || []).map(skorHari).filter(x => x !== null);
+  if (skors.length >= 2) {
+    const mid = Math.ceil(skors.length / 2);
+    const rata = (arr) => arr.reduce((a, b) => a + b, 0) / arr.length;
+    const delta = rata(skors.slice(mid)) - rata(skors.slice(0, mid));
+    if (Math.abs(delta) < 1) kalimat.push('Kualitas cenderung stabil sepanjang periode.');
+    else if (delta > 0) kalimat.push('Kualitas cenderung membaik menjelang akhir periode.');
+    else kalimat.push('Kualitas cenderung menurun menjelang akhir periode.');
+  }
+  if (skors.length > 1) {
+    let terburuk = null;
+    for (const r of (v.daily || [])) {
+      const s = skorHari(r);
+      if (s !== null && (terburuk === null || s < terburuk.s)) terburuk = { s, r };
+    }
+    if (terburuk) {
+      const bagian = terburuk.r.tanggal.split('-').map(Number);
+      kalimat.push(`Titik terendah terjadi pada ${bagian[2]} ${BULAN_PENUH[bagian[1]]}.`);
+    }
+  }
+  const dup = v.kpis.duplikat || 0;
+  if (dup > 0) {
+    kalimat.push(scoped
+      ? 'Penerbangan ganda maskapai ini perlu dikonfirmasi.'
+      : 'Penerbangan ganda masih ditemukan dan perlu dikonfirmasi ke maskapai terkait.');
+  }
+  setText('analysisText', kalimat.join(' '));
 }
 
 function renderSelects() {
@@ -471,9 +554,45 @@ function renderSelects() {
   }
 }
 
-function applyFilter() {
+// Muat baris harian maskapai terpilih bila belum ada di cache. Setelah
+// "Jalankan Pengecekan" cache sengaja dikosongkan agar angka run lama tidak
+// tertinggal; tanpa muat ulang di sini, tampilan diam-diam kembali ke
+// gabungan padahal dropdown masih menunjukkan maskapai.
+async function ensureScopeRows() {
+  const code = currentAirline();
+  if (!D || code === 'Semua Maskapai' || API_HIDUP === false) return;
+  if (D.daily_by_airline && D.daily_by_airline[code]) return;
+  try {
+    const rows = await fetchJson(`/api/daily?airline=${encodeURIComponent(code)}`);
+    if (D) D.daily_by_airline[code] = rows;
+  } catch (e) {
+    // server mati / endpoint gagal: tampilan kembali ke gabungan + catatan
+  }
+}
+
+// Papan kosong untuk jendela tanpa data: semua angka dibersihkan, bukan
+// ditinggalkan dari filter sebelumnya.
+function renderEmptyBoard() {
+  ['kpiTotal', 'kpiValid', 'kpiInvalid', 'kpiWarning', 'kpiDup'].forEach(id => setText(id, '-'));
+  ['kpiValidPct', 'kpiInvalidPct', 'kpiWarningPct', 'kpiDupPct'].forEach(id => setText(id, ''));
+  setText('gaugeValue', '-');
+  setText('gaugeLabel', '');
+  const pointer = document.getElementById('gaugePointer');
+  if (pointer) pointer.style.transform = 'rotate(-90deg)';
+  renderScoreRows(METRIK_KOSONG);
+  renderCharts([]);
+  renderScopeLabels();
+}
+
+async function applyFilter() {
+  await ensureScopeRows();
+  renderInsights(); // kesimpulan ikut filter; jendela kosong diberi tahu
   const v = windowView();
-  if (!v) return;
+  if (!v) {
+    renderEmptyBoard();
+    loadFindings();
+    return;
+  }
   renderKpis(v.kpis);
   renderGauge(v.metrics);
   renderScoreRows(v.metrics);
@@ -572,18 +691,8 @@ document.querySelectorAll('.filter-tab').forEach(btn => {
   document.getElementById(id)?.addEventListener('change', applyFilter);
 });
 // Pilih maskapai: gauge, rincian skor, KPI, dan tren ikut berubah.
-// Baris harian maskapai dimuat sekali lalu disimpan; gagal dimuat = tetap
-// menampilkan gabungan dengan catatan.
-document.getElementById('airlineSelect')?.addEventListener('change', async () => {
-  const code = currentAirline();
-  if (code !== 'Semua Maskapai' && API_HIDUP !== false && !D?.daily_by_airline?.[code]) {
-    try {
-      const rows = await fetchJson(`/api/daily?airline=${encodeURIComponent(code)}`);
-      if (D) D.daily_by_airline[code] = rows;
-    } catch (e) {
-      // server mati / endpoint gagal: tampilan kembali ke gabungan + catatan
-    }
-  }
+// Baris harian maskapai dimuat otomatis oleh applyFilter (ensureScopeRows).
+document.getElementById('airlineSelect')?.addEventListener('change', () => {
   applyFilter();
 });
 document.getElementById('findingLimit')?.addEventListener('change', (e) => {

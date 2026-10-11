@@ -311,6 +311,8 @@ Contoh jenis insight yang dihasilkan:
 
 Setiap insight wajib menyertakan angka hasil hitungan agar dapat diverifikasi.
 
+Catatan implementasi tampilan: sejak 10 Oktober 2026 teks pada dasbor berupa kesimpulan pendek yang dihitung di sisi klien untuk tampilan aktif (ikut filter waktu dan maskapai); modul `insights.py` tetap menghasilkan kalimat tingkat run untuk API dan berkas hasil.
+
 ---
 
 ## 9. Penyimpanan Hasil (JSON)
@@ -381,11 +383,11 @@ Pemetaan bagian dasbor ke sumber data:
 |---|---|
 | Kartu KPI (Total, Valid, Invalid, Warning, Duplikat) | `/api/kpis` |
 | Skor Kualitas Data dan Rincian Skor | Metrik terukur dari hasil pemeriksaan |
-| Tren Kualitas Data (3 garis) | `/api/trends` |
+| Tren Kualitas Data (4 garis metrik) | `/api/trends` |
 | Tren Kualitas per Hari | `/api/trends?period=day` |
 | Volume Penumpang per Maskapai | `/api/scorecard` |
 | Detail Temuan | `/api/findings` |
-| Insight Otomatis dan Analisis | `/api/insights` |
+| Insight Otomatis dan Analisis | Dihitung di peramban dari tampilan aktif (KPI, metrik, dan deret harian jendela) |
 
 ### 11.1 Definisi Metrik: Rincian Skor dan Skor Kualitas Data
 
