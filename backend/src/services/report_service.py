@@ -38,8 +38,16 @@ def trends(period="day"):
     agg = df.groupby("kunci").agg(
         total=("total", "sum"), pax=("pax", "sum"), valid=("valid", "sum"),
         warning=("warning", "sum"), invalid=("invalid", "sum"), duplikat=("duplikat", "sum"),
-        kelengkapan=("kelengkapan", "mean"), konsistensi=("konsistensi", "mean"),
-    ).reset_index().rename(columns={"kunci": "tanggal"}).round(1)
+    )
+    # Metrik persen dirata-rata berbobot jumlah record per hari (cara hitung
+    # yang sama seperti frontend); hari tanpa nilai metrik (null) terabaikan,
+    # bukan dianggap 0.
+    for col in ("kelengkapan", "validitas", "keunikan", "konsistensi"):
+        w = df["total"].where(df[col].notna(), 0)
+        num = (df[col].fillna(0) * w).groupby(df["kunci"]).sum()
+        den = w.groupby(df["kunci"]).sum().replace(0, float("nan"))
+        agg[col] = num / den
+    agg = agg.reset_index().rename(columns={"kunci": "tanggal"}).round(1)
     return agg.to_dict("records")
 
 

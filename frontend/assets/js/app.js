@@ -57,7 +57,10 @@ function windowRange() {
   } else if (grain === 'Mingguan' && start) {
     const d = new Date(start + 'T00:00:00');
     d.setDate(d.getDate() + 6);
-    const hi = d.toISOString().slice(0, 10);
+    // Format dari komponen tanggal lokal: toISOString (UTC) menggeser tengah
+    // malam WIB mundur sehari, jadi jendela mingguan kurang 1 hari.
+    const p = (n) => String(n).padStart(2, '0');
+    const hi = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
     end = end && end < hi ? end : hi;
   }
   return { start, end };
@@ -196,6 +199,8 @@ function renderScoreRows(m = D?.metrics) {
 }
 
 let charts = {};
+const REDUCED_MOTION = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+const CHART_ANIM = REDUCED_MOTION ? { duration: 0 } : { duration: 200, easing: 'easeOutQuart' };
 
 function renderCharts(rows = null) {
   const data = (rows ?? scopedDaily().rows).filter(r => Number(r.total) > 0);
@@ -210,20 +215,30 @@ function renderCharts(rows = null) {
   });
   const validPct = data.map(r => r.total ? +(r.valid / r.total * 100).toFixed(1) : 0);
   const lengkapPct = data.map(r => r.kelengkapan);
+  const validitasPct = data.map(r => r.validitas);
   const konsistPct = data.map(r => r.konsistensi);
+  const unikPct = data.map(r => r.keunikan);
 
   charts.quality = new Chart(document.getElementById('qualityTrend'), {
     type: 'line',
     data: {
       labels,
       datasets: [
-        { label: 'Akurasi Data', data: validPct, borderColor: '#39737a', tension: .35, pointRadius: 0, borderWidth: 3 },
-        { label: 'Kelengkapan Data', data: lengkapPct, borderColor: '#cf8c48', tension: .35, pointRadius: 0, borderWidth: 3 },
-        { label: 'Konsistensi Data', data: konsistPct, borderColor: '#4f83b6', tension: .35, pointRadius: 0, borderWidth: 3 }
+        { label: 'Kelengkapan Data', data: lengkapPct, borderColor: '#cf8c48', tension: .35, pointRadius: 0, borderWidth: 3,
+          pointHitRadius: 48, pointHoverRadius: 4, pointHoverBorderWidth: 2, pointHoverBackgroundColor: '#fff', pointHoverBorderColor: '#cf8c48' },
+        { label: 'Validitas Data', data: validitasPct, borderColor: '#39737a', tension: .35, pointRadius: 0, borderWidth: 3,
+          pointHitRadius: 48, pointHoverRadius: 4, pointHoverBorderWidth: 2, pointHoverBackgroundColor: '#fff', pointHoverBorderColor: '#39737a' },
+        { label: 'Konsistensi Data', data: konsistPct, borderColor: '#9c92a3', tension: .35, pointRadius: 0, borderWidth: 3,
+          pointHitRadius: 48, pointHoverRadius: 4, pointHoverBorderWidth: 2, pointHoverBackgroundColor: '#fff', pointHoverBorderColor: '#9c92a3' },
+        { label: 'Keunikan Data', data: unikPct, borderColor: '#1e152a', tension: .35, pointRadius: 0, borderWidth: 3,
+          pointHitRadius: 48, pointHoverRadius: 4, pointHoverBorderWidth: 2, pointHoverBackgroundColor: '#fff', pointHoverBorderColor: '#1e152a' }
       ]
     },
     options: {
       responsive: true,
+      animation: CHART_ANIM,
+      interaction: { mode: 'index', intersect: false },
+      hover: { mode: 'index', intersect: false },
       plugins: { legend: { display: false } },
       scales: {
         x: { grid: { display: false }, ticks: { color: '#52657a', font: chartFont, maxTicksLimit: 8 } },
@@ -243,11 +258,17 @@ function renderCharts(rows = null) {
         fill: true,
         tension: .25,
         pointRadius: 0,
-        borderWidth: 3
+        borderWidth: 3,
+        pointHitRadius: 48,
+        pointHoverRadius: 4,
+        pointHoverBorderWidth: 2,
+        pointHoverBackgroundColor: '#fff',
+        pointHoverBorderColor: '#4f83b6'
       }]
     },
     options: {
       responsive: true,
+      animation: CHART_ANIM,
       plugins: { legend: { display: false } },
       scales: {
         x: { grid: { display: false }, ticks: { maxTicksLimit: 5, color: '#64748b', font: chartFont } },
@@ -271,6 +292,7 @@ function renderCharts(rows = null) {
     },
     options: {
       responsive: true,
+      animation: CHART_ANIM,
       layout: { padding: { top: 18 } },
       plugins: {
         legend: { display: false },
@@ -324,6 +346,8 @@ function renderScopeLabels() {
   const code = currentAirline();
   setText('gaugeScope', scoped ? `Maskapai ${code}` : 'Semua maskapai');
   setText('scoreScope', scoped ? `maskapai ${code}` : 'semua maskapai');
+  setText('kualitasScope', scoped ? `Maskapai ${code}` : 'Semua maskapai');
+  setText('harianScope', scoped ? `Maskapai ${code}` : 'Semua maskapai');
   const note = document.getElementById('trendNote');
   if (note) {
     if (fallback) {
@@ -366,10 +390,14 @@ async function loadFindings() {
   if (end) params.set('to_date', end);
 
   let page = null;
-  try {
-    page = await fetchJson(`/api/findings?${params.toString()}`);
-  } catch (e) {
-    page = null; // server mati: jatuh ke contoh dari snapshot
+  // Server yang sudah diketahui tidak merespons tidak dicoba lagi: langsung
+  // contoh dari snapshot supaya pindah halaman tetap instan.
+  if (API_HIDUP !== false) {
+    try {
+      page = await fetchJson(`/api/findings?${params.toString()}`);
+    } catch (e) {
+      page = null; // server mati: jatuh ke contoh dari snapshot
+    }
   }
   if (token !== findingsState.token) return; // permintaan lebih baru sudah jalan
 
@@ -438,11 +466,89 @@ function renderFindingsPager() {
   if (next) next.disabled = offset + limit >= total;
 }
 
-// Insight dan analisis tetap level-run: tergantikan setiap pemeriksaan, bukan per filter
+// Insight dan analisis: kesimpulan pendek dari tampilan aktif (bukan pembacaan
+// angka). Dihitung ulang dari windowView() setiap filter berubah; tanpa LLM.
+const BULAN_PENUH = ["", "Januari", "Februari", "Maret", "April", "Mei", "Juni",
+  "Juli", "Agustus", "September", "Oktober", "November", "Desember"];
+const NAMA_METRIK = {
+  kelengkapan: 'kelengkapan data',
+  validitas: 'kesesuaian isi data',
+  konsistensi: 'kecocokan jumlah penumpang per kebangsaan',
+  keunikan: 'pencatatan ganda'
+};
+const METRIK_KOSONG = { kelengkapan: null, validitas: null, konsistensi: null, keunikan: null, skor: null };
+
+function skorHari(r) {
+  const parts = [r.kelengkapan, r.validitas, r.konsistensi, r.keunikan]
+    .filter(x => x !== null && x !== undefined && !Number.isNaN(x));
+  return parts.length ? parts.reduce((a, b) => a + b, 0) / parts.length : null;
+}
+
+function tingkatSkor(skor) {
+  // Ambang sama dengan gauge: batas atas eksklusif.
+  return skor < 10 ? 'Sangat Rendah' : skor < 30 ? 'Rendah' : skor < 85 ? 'Sedang' : 'Tinggi';
+}
+
 function renderInsights() {
   if (!D) return;
-  setText('insightText', D.insights.slice(0, 3).join(' '));
-  setText('analysisText', D.insights.slice(3).join(' ') || D.insights[D.insights.length - 1] || '');
+  const v = windowView();
+  if (!v || !v.kpis) {
+    setText('insightText', 'Tidak ada data pada rentang ini.');
+    setText('analysisText', '');
+    return;
+  }
+  const scoped = scopedDaily().scoped; // subjek dari data aktual, bukan dari dropdown
+  const subjek = scoped ? `maskapai ${currentAirline()}` : 'periode ini';
+  const skor = v.metrics ? v.metrics.skor : null;
+
+  let insight;
+  if (skor === null || skor === undefined) {
+    insight = `Kualitas data ${subjek} tidak dapat dinilai pada rentang ini.`;
+  } else {
+    const skorTeks = ` (skor ${skor.toFixed(1).replace('.', ',')})`;
+    insight = `Kualitas data ${subjek} tergolong ${tingkatSkor(skor)}${skorTeks}.`;
+  }
+  // Hambatan utama: metrik terendah dari 4 metrik jendela.
+  if (v.metrics) {
+    // Angka selalu disertakan; dilewati hanya bila metrik terendah sudah 100
+    // (sempurna, tidak ada yang perlu diperbaiki).
+    const terendah = Object.entries(NAMA_METRIK)
+      .map(([k, nama]) => ({ nama, nilai: v.metrics[k] }))
+      .filter(x => x.nilai !== null && x.nilai !== undefined && !Number.isNaN(x.nilai) && x.nilai < 100)
+      .sort((a, b) => a.nilai - b.nilai)[0];
+    if (terendah) insight += ` Hambatan utama: ${terendah.nama} (${terendah.nilai.toFixed(1).replace('.', ',')}%).`;
+  }
+  setText('insightText', insight);
+
+  // Analisis: tren paruh pertama vs paruh kedua, titik terendah, duplikat.
+  const kalimat = [];
+  const skors = (v.daily || []).map(skorHari).filter(x => x !== null);
+  if (skors.length >= 2) {
+    const mid = Math.ceil(skors.length / 2);
+    const rata = (arr) => arr.reduce((a, b) => a + b, 0) / arr.length;
+    const delta = rata(skors.slice(mid)) - rata(skors.slice(0, mid));
+    if (Math.abs(delta) < 1) kalimat.push('Kualitas cenderung stabil sepanjang periode.');
+    else if (delta > 0) kalimat.push('Kualitas cenderung membaik menjelang akhir periode.');
+    else kalimat.push('Kualitas cenderung menurun menjelang akhir periode.');
+  }
+  if (skors.length > 1) {
+    let terburuk = null;
+    for (const r of (v.daily || [])) {
+      const s = skorHari(r);
+      if (s !== null && (terburuk === null || s < terburuk.s)) terburuk = { s, r };
+    }
+    if (terburuk) {
+      const bagian = terburuk.r.tanggal.split('-').map(Number);
+      kalimat.push(`Titik terendah terjadi pada ${bagian[2]} ${BULAN_PENUH[bagian[1]]}.`);
+    }
+  }
+  const dup = v.kpis.duplikat || 0;
+  if (dup > 0) {
+    kalimat.push(scoped
+      ? 'Penerbangan ganda maskapai ini perlu dikonfirmasi.'
+      : 'Penerbangan ganda masih ditemukan dan perlu dikonfirmasi ke maskapai terkait.');
+  }
+  setText('analysisText', kalimat.join(' '));
 }
 
 function renderSelects() {
@@ -464,9 +570,45 @@ function renderSelects() {
   }
 }
 
-function applyFilter() {
+// Muat baris harian maskapai terpilih bila belum ada di cache. Setelah
+// "Jalankan Pengecekan" cache sengaja dikosongkan agar angka run lama tidak
+// tertinggal; tanpa muat ulang di sini, tampilan diam-diam kembali ke
+// gabungan padahal dropdown masih menunjukkan maskapai.
+async function ensureScopeRows() {
+  const code = currentAirline();
+  if (!D || code === 'Semua Maskapai' || API_HIDUP === false) return;
+  if (D.daily_by_airline && D.daily_by_airline[code]) return;
+  try {
+    const rows = await fetchJson(`/api/daily?airline=${encodeURIComponent(code)}`);
+    if (D) D.daily_by_airline[code] = rows;
+  } catch (e) {
+    // server mati / endpoint gagal: tampilan kembali ke gabungan + catatan
+  }
+}
+
+// Papan kosong untuk jendela tanpa data: semua angka dibersihkan, bukan
+// ditinggalkan dari filter sebelumnya.
+function renderEmptyBoard() {
+  ['kpiTotal', 'kpiValid', 'kpiInvalid', 'kpiWarning', 'kpiDup'].forEach(id => setText(id, '-'));
+  ['kpiValidPct', 'kpiInvalidPct', 'kpiWarningPct', 'kpiDupPct'].forEach(id => setText(id, ''));
+  setText('gaugeValue', '-');
+  setText('gaugeLabel', '');
+  const pointer = document.getElementById('gaugePointer');
+  if (pointer) pointer.style.transform = 'rotate(-90deg)';
+  renderScoreRows(METRIK_KOSONG);
+  renderCharts([]);
+  renderScopeLabels();
+}
+
+async function applyFilter() {
+  await ensureScopeRows();
+  renderInsights(); // kesimpulan ikut filter; jendela kosong diberi tahu
   const v = windowView();
-  if (!v) return;
+  if (!v) {
+    renderEmptyBoard();
+    loadFindings();
+    return;
+  }
   renderKpis(v.kpis);
   renderGauge(v.metrics);
   renderScoreRows(v.metrics);
@@ -486,20 +628,41 @@ function renderAll() {
 }
 
 // --- Lapisan API: coba hidupkan data live, gagal = snapshot ---
-async function fetchJson(path) {
-  const r = await fetch(`${API_BASE}${path}`);
-  if (!r.ok) throw new Error(r.status);
-  return r.json();
+// API_HIDUP: null = belum dicoba, false = server tidak merespons (langsung
+// snapshot, jangan mencoba ulang tiap klik), true = hidup. Timeout memotong
+// koneksi yang menggantung: tanpa ini, satu klik menunggu timeout TCP bawaan
+// (puluhan detik). 5 detik memberi headroom untuk server yang mengurai ulang
+// latest.json 7 MB per permintaan.
+let API_HIDUP = null;
+const API_TIMEOUT_MS = 5000;
+
+async function fetchJson(path, options = {}, timeoutMs = API_TIMEOUT_MS) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const r = await fetch(`${API_BASE}${path}`, { ...options, signal: ctrl.signal });
+    if (!r.ok) throw new Error(r.status);
+    API_HIDUP = true;
+    return r.json();
+  } catch (e) {
+    // Gagal jaringan atau timeout berarti server tidak merespons; error HTTP
+    // (4xx/5xx) justru bukti server hidup, jadi jangan menandai mati.
+    if (e instanceof TypeError || e.name === 'AbortError') API_HIDUP = false;
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function loadData() {
+  if (API_HIDUP === false) return false; // server diketahui tidak merespons: snapshot saja
   try {
     const [kpis, metrics, trends, scorecard, findings, insights] = await Promise.all([
       fetchJson('/api/kpis'),
       fetchJson('/api/metrics'),
       fetchJson('/api/trends'),
       fetchJson('/api/scorecard'),
-      fetchJson('/api/findings?limit=2000'),
+      fetchJson('/api/findings?limit=200'), // batas keras server findings()
       fetchJson('/api/insights')
     ]);
     if (!kpis || !kpis.total) throw new Error('belum ada hasil pemeriksaan');
@@ -521,9 +684,11 @@ document.querySelectorAll('.filter-tab').forEach(btn => {
     document.querySelectorAll('.filter-tab').forEach(x => {
       x.classList.remove('active', 'bg-navy', 'text-white');
       x.classList.add('bg-white', 'text-navy');
+      x.setAttribute('aria-pressed', 'false');
     });
     btn.classList.add('active', 'bg-navy', 'text-white');
     btn.classList.remove('bg-white', 'text-navy');
+    btn.setAttribute('aria-pressed', 'true');
 
     const startDateWrapper = document.getElementById('startDateWrapper');
     const endDateWrapper = document.getElementById('endDateWrapper');
@@ -544,18 +709,8 @@ document.querySelectorAll('.filter-tab').forEach(btn => {
   document.getElementById(id)?.addEventListener('change', applyFilter);
 });
 // Pilih maskapai: gauge, rincian skor, KPI, dan tren ikut berubah.
-// Baris harian maskapai dimuat sekali lalu disimpan; gagal dimuat = tetap
-// menampilkan gabungan dengan catatan.
-document.getElementById('airlineSelect')?.addEventListener('change', async () => {
-  const code = currentAirline();
-  if (code !== 'Semua Maskapai' && !D?.daily_by_airline?.[code]) {
-    try {
-      const rows = await fetchJson(`/api/daily?airline=${encodeURIComponent(code)}`);
-      if (D) D.daily_by_airline[code] = rows;
-    } catch (e) {
-      // server mati / endpoint gagal: tampilan kembali ke gabungan + catatan
-    }
-  }
+// Baris harian maskapai dimuat otomatis oleh applyFilter (ensureScopeRows).
+document.getElementById('airlineSelect')?.addEventListener('change', () => {
   applyFilter();
 });
 document.getElementById('findingLimit')?.addEventListener('change', (e) => {
@@ -579,47 +734,73 @@ document.getElementById('findNext')?.addEventListener('click', () => {
 // --- Tab temuan ---
 document.querySelectorAll('.finding-tab').forEach(btn => {
   btn.addEventListener('click', () => {
-    document.querySelectorAll('.finding-tab').forEach(x => x.classList.remove('active'));
+    document.querySelectorAll('.finding-tab').forEach(x => {
+      x.classList.remove('active');
+      x.setAttribute('aria-pressed', 'false');
+    });
     btn.classList.add('active');
+    btn.setAttribute('aria-pressed', 'true');
     findingsState.offset = 0;
     loadFindings();
   });
 });
 
-// --- Tombol Jalankan Pengecekan: pemeriksaan nyata lewat API, gagal = simulasi ---
+// --- Tombol Jalankan Pengecekan: pemeriksaan nyata lewat API ---
+// Persen beneran: server melaporkan kemajuan per tahap lewat
+// GET /api/runs/status, angka hanya bergerak saat satu tahap selesai.
+// 100% hanya setelah data benar-benar dimuat ulang; gagal = bar ke 0%.
 document.getElementById('runCheck').addEventListener('click', async () => {
   const bar = document.getElementById('progressBar');
   const value = document.getElementById('processValue');
   const text = document.getElementById('processText');
-  let p = 0;
-  text.textContent = 'Memproses';
+  const btn = document.getElementById('runCheck');
+  btn.disabled = true;
+  API_HIDUP = null; // tombol ini usaha sengaja: coba ulang server apa pun status sebelumnya
   value.textContent = '0%';
-  bar.style.width = '0%';
+  bar.style.transform = 'scaleX(0)';
+  text.textContent = 'Memproses';
 
-  const timer = setInterval(() => {
-    p = Math.min(95, p + Math.floor(Math.random() * 12) + 8);
-    value.textContent = p + '%';
-    bar.style.width = p + '%';
-  }, 250);
+  let pollAktif = true;
+  const poll = setInterval(async () => {
+    if (!pollAktif) return; // run sendiri sudah selesai: tick in-flight tak boleh menulis lagi
+    try {
+      const s = await fetchJson('/api/runs/status');
+      if (s.running) {
+        value.textContent = s.pct + '%';
+        bar.style.transform = 'scaleX(' + (Number(s.pct) / 100) + ')';
+        if (s.fase) text.textContent = s.fase;
+      }
+    } catch (e) {
+      // server sibuk sesaat: coba lagi pada tick berikutnya
+    }
+  }, 1000);
 
   let ok = false;
   try {
-    const r = await fetch(`${API_BASE}/api/runs`, { method: 'POST' });
-    if (!r.ok) throw new Error(r.status);
-    await r.json();
+    // Pemeriksaan penuh atas 63 ribu record: belasan sampai puluhan detik di
+    // server; 5 menit itu batas mati, bukan durasi tebakan.
+    await fetchJson('/api/runs', { method: 'POST' }, 300000);
+    pollAktif = false; // run sendiri selesai: berhenti menulis progres sebelum memuat ulang data
+    clearInterval(poll);
+    API_HIDUP = true; // POST selesai = bukti server hidup; timeout GET saat run tak boleh menandai mati
     await loadData();
+    if (D) D.daily_by_airline = {}; // cache deret per maskapai dari run lama tidak sah
     ok = true;
   } catch (e) {
     ok = false; // server mati atau gagal: fallback snapshot tetap tayang
   }
-  clearInterval(timer);
-  p = 100;
-  value.textContent = '100%';
-  bar.style.width = '100%';
-  text.textContent = ok ? 'Selesai' : 'Selesai (memakai snapshot)';
+  clearInterval(poll);
+  btn.disabled = false;
   if (ok) {
+    value.textContent = '100%';
+    bar.style.transform = 'scaleX(1)';
+    text.textContent = 'Selesai';
     renderAll();
     applyFilter();
+  } else {
+    value.textContent = '0%';
+    bar.style.transform = 'scaleX(0)';
+    text.textContent = 'Pemeriksaan gagal (server tidak merespons)';
   }
 });
 
@@ -633,6 +814,13 @@ document.getElementById('runCheck').addEventListener('click', async () => {
   if (D) {
     renderAll();
     applyFilter();
+  }
+  // Data pertama "tiba", bukan tergantikan: cross-fade halus sekali di boot.
+  if (!REDUCED_MOTION) {
+    document.querySelectorAll('section').forEach((el, i) => {
+      el.animate([{ opacity: 0.4 }, { opacity: 1 }],
+        { duration: 180, easing: 'ease-out', delay: i * 30, fill: 'backwards' });
+    });
   }
 })();
 

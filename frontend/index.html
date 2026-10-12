@@ -61,9 +61,9 @@
         <h2 class="mb-2 text-lg font-semibold text-navy">Filter Waktu</h2>
 
         <div class="grid gap-2 md:grid-cols-3">
-          <button class="filter-tab rounded-full border border-navy bg-white px-5 py-1 text-sm font-semibold text-navy" data-period="Hari">Hari</button>
-          <button class="filter-tab rounded-full border border-navy bg-white px-5 py-1 text-sm font-semibold text-navy" data-period="Mingguan">Mingguan</button>
-          <button class="filter-tab active rounded-full border border-navy bg-navy px-5 py-1 text-sm font-semibold text-white" data-period="Bulan">Bulan</button>
+          <button class="filter-tab rounded-full border border-navy bg-white px-5 py-1 text-sm font-semibold text-navy" aria-pressed="false" data-period="Hari">Hari</button>
+          <button class="filter-tab rounded-full border border-navy bg-white px-5 py-1 text-sm font-semibold text-navy" aria-pressed="false" data-period="Mingguan">Mingguan</button>
+          <button class="filter-tab active rounded-full border border-navy bg-navy px-5 py-1 text-sm font-semibold text-white" aria-pressed="true" data-period="Bulan">Bulan</button>
         </div>
 
     <!-- Rentang Tanggal -->
@@ -99,7 +99,7 @@
           </select>
           <select class="rounded-full border border-navy bg-white px-4 py-1 text-sm font-medium text-navy">
             <option>Semua Sumber</option>
-            <option>API</option>
+            <option>API (masih placeholder)</option>
             <option>Database</option>
           </select>
         </div>
@@ -113,11 +113,11 @@
 
         <div class="mt-2">
           <div class="flex items-center justify-between text-[11px] font-medium text-navy">
-            <span id="processText">Memproses</span>
-            <span id="processValue">48%</span>
+            <span id="processText">Siap</span>
+            <span id="processValue">0%</span>
           </div>
           <div class="mt-1 h-1 overflow-hidden rounded-full bg-white">
-            <div id="progressBar" class="h-full w-[48%] bg-navy transition-all duration-500"></div>
+            <div id="progressBar" class="h-full w-full origin-left bg-navy transition-transform duration-300 ease-out" style="transform: scaleX(0)"></div>
           </div>
         </div>
       </section>
@@ -178,6 +178,7 @@
           <h2 class="section-title text-center">
             Tren Kualitas Data
           </h2>
+          <p id="kualitasScope" class="mt-0.5 text-center text-[11px] text-slate-500">Semua maskapai</p>
           <div class="mt-2 w-full">
             <canvas id="qualityTrend" height="160"></canvas>
           </div>
@@ -185,16 +186,20 @@
           <!-- Legend -->
           <div class="mt-2 items-center flex flex-wrap justify-center gap-x-4 gap-y-1 text-[11px] text-slate-600">
             <span class="flex items-center gap-1">
-              <i class="legend-dot bg-[#39737a]"></i>
-              Akurasi Data
-            </span>
-            <span class="flex items-center gap-1">
               <i class="legend-dot bg-[#cf8c48]"></i>
               Kelengkapan Data
             </span>
             <span class="flex items-center gap-1">
-              <i class="legend-dot bg-[#4f83b6]"></i>
+              <i class="legend-dot bg-[#39737a]"></i>
+              Validitas Data
+            </span>
+            <span class="flex items-center gap-1">
+              <i class="legend-dot bg-[#9c92a3]"></i>
               Konsistensi Data
+            </span>
+            <span class="flex items-center gap-1">
+              <i class="legend-dot bg-[#1e152a]"></i>
+              Keunikan Data
             </span>
           </div>
           <p id="trendNote" class="mt-1 hidden text-center text-[11px] text-slate-500"></p>
@@ -243,6 +248,7 @@
       <section class="mt-3 grid gap-3 md:grid-cols-2">
         <div class="dashboard-card">
           <h2 class="section-title">Tren Kualitas per Hari</h2>
+          <p id="harianScope" class="text-[10px] text-slate-500">Semua maskapai</p>
           <div class="mt-2"><canvas id="dailyTrend" height="160"></canvas></div>
         </div>
 
@@ -274,10 +280,9 @@
         <div class="flex flex-wrap items-center gap-4">
           <h2 class="section-title">Detail Temuan</h2>
           <div class="flex gap-1 text-[11px]">
-            <button type="button" class="finding-tab active" data-filter="all"> Semua </button>
-            <button type="button" class="finding-tab" data-filter="invalid">  Valid </button>
-            <button type="button" class="finding-tab" data-filter="invalid">  Invalid </button>
-            <button  type="button" class="finding-tab"  data-filter="warning">  Warning  </button>
+            <button type="button" class="finding-tab active" aria-pressed="true" data-filter="all"> Semua </button>
+            <button type="button" class="finding-tab" aria-pressed="false" data-filter="invalid">  Invalid </button>
+            <button  type="button" class="finding-tab"  aria-pressed="false" data-filter="warning">  Warning  </button>
           </div>
           
         <div class="ml-auto">

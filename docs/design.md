@@ -104,7 +104,7 @@ Catatan arsitektur:
 | Klien HTTP | httpx | Pemanggilan API HUBNET dengan Basic Auth dan paginasi; dipakai hanya bila mekanisme penarikan API diaktifkan nanti |
 | Pemetaan kewarganegaraan | pycountry | Pemetaan ISO2/ISO3/nama negara |
 | Penyimpanan hasil | Berkas JSON di `backend/results/` | Tanpa server dan tanpa skema; satu berkas per run |
-| Validasi model | pydantic | Skema record, temuan, dan hasil run |
+| Validasi model | pydantic | Ikut terpasang bersama FastAPI dan memvalidasi request/response API |
 | Pengujian | pytest | Uji unit dan integrasi |
 | Lint dan format | ruff | Cepat, satu alat untuk lint dan format |
 
@@ -129,9 +129,8 @@ Seluruh bagian sistem berada dalam satu repositori GitHub, yaitu repositori `dat
 
 ```text
 data-checker-airline/                 akar repositori (branch main)
-├── README.md                         gambaran proyek dan peta struktur
-├── AGENTS.md                         panduan kerja untuk agen/otomasi
-├── .gitignore                        data/, hasil generate, .env, cache
+├── README.md                         gambaran proyek dan cara menjalankan server
+├── .gitignore                        data/, hasil run, .env, cache
 │
 ├── docs/
 │   ├── requirements.md               definisi aturan dan label (sumber kebenaran)
@@ -140,10 +139,11 @@ data-checker-airline/                 akar repositori (branch main)
 │
 ├── backend/
 │   ├── requirements.txt              fastapi, uvicorn, pandas, httpx, pycountry, pytest, ruff
-│   ├── .env.example                  HUBNET_BASE_URL, HUBNET_USER, HUBNET_PASS, DB_PATH
+│   ├── .env.example                  HUBNET_BASE_URL, HUBNET_USER, HUBNET_PASS
 │   │
-│   ├── src/checker/
+│   ├── src/
 │   │   ├── config.py                 pembacaan env, path, konstanta
+│   │   ├── storage.py                penyimpanan hasil: berkas JSON di backend/results
 │   │   ├── domain/                   inti logika, tanpa ketergantungan framework
 │   │   │   ├── spec_rules.py         aturan bagian 3.2 menjadi flag per record
 │   │   │   ├── labels.py             flag menjadi label kelas record
@@ -151,60 +151,48 @@ data-checker-airline/                 akar repositori (branch main)
 │   │   │   ├── insights.py           metrik agregat menjadi kalimat insight
 │   │   │   ├── nationalities.py      pemetaan ISO2/ISO3/nama negara
 │   │   │   ├── scorecard.py          agregasi mutu per maskapai
-│   │   │   └── models.py             model Record, Finding, RunResult
+│   │   │   └── models.py             konstanta label dan dataclass Finding
 │   │   ├── ingest/
 │   │   │   ├── hubnet_client.py      panggilan API penerimaan data pax, paginasi, Basic Auth
 │   │   │   └── file_loader.py        pembacaan ekspor JSON dan penamaan ulang field
 │   │   ├── services/
-│   │   │   ├── check_service.py      alur: ingest, aturan, label, simpan
-│   │   │   └── report_service.py     kueri KPI, tren, temuan, scorecard
-│   │   ├── storage.py               penyimpanan hasil: berkas JSON di backend/results
+│   │   │   ├── check_service.py      alur: ingest, aturan, label, temuan, skor, simpan
+│   │   │   └── report_service.py     kueri KPI, metrik, tren, temuan berhalaman, scorecard
 │   │   ├── export/
 │   │   │   └── dashboard_data.py     hasil menjadi dashboard-data.js untuk frontend
 │   │   └── api/
-│   │       ├── app.py                pabrik aplikasi FastAPI dan CORS
-│   │       └── routers/              kpis, trends, findings, scorecard, runs, insights
+│   │       └── app.py                aplikasi FastAPI: endpoint, CORS, frontend statis di /
 │   │
 │   ├── jobs/
 │   │   ├── daily_ingest.py           ambil data satu tanggal, periksa, simpan
 │   │   ├── backfill.py               pemeriksaan ulang untuk rentang tanggal
-│   │   └── export_snapshot.py        tulis dashboard-data.js ke folder frontend
+│   │   └── export_snapshot.py        periksa penuh dan tulis dashboard-data.js
 │   │
-│   ├── tests/
-│   │   ├── conftest.py               fixture: record contoh, berkas kecil
-│   │   ├── fixtures/sample_records.json   sekitar 50 baris anonim untuk pengujian
-│   │   ├── unit/                     spec_rules, labels, nationalities
-│   │   └── integration/              alur penuh dan API TestClient
-│   │
-│   ├── scripts/
-│   │   ├── dev.ps1                   buat venv, pasang dependensi, jalankan uvicorn --reload
-│   │   └── backup_db.ps1             cadangan folder hasil (belum diisi)
-│   │
+│   ├── tests/                        kerangka kosong, belum ada uji (conftest.py, fixtures/)
+│   ├── scripts/                      kerangka kosong (dev.ps1, backup_db.ps1)
 │   ├── data/                         berkas ekspor HUBNET (diabaikan git)
-│   ├── results/                      hasil generate CSV dan snapshot (diabaikan git)
-│   └── logs/                         log proses (diabaikan git)
+│   └── results/                      hasil per run dan latest.json (diabaikan git)
 │
-├── frontend/                         dipindahkan dari akar repositori, isi tidak diubah
+├── frontend/
 │   ├── index.html                    dasbor
-│   ├── README.md
-│   ├── assets/css/styles.css
-│   ├── assets/js/app.js
-│   ├── assets/images/                logo Pusdatin
-│   ├── backend/test.php              dibiarkan dulu, belum diputuskan
-│   └── .php-preview-router.php       dibiarkan dulu, belum diputuskan
+│   └── assets/
+│       ├── css/styles.css
+│       ├── images/                   logo Pusdatin dan Kemenhub
+│       └── js/
+│           ├── app.js                logika dasbor: API-first, fallback snapshot
+│           └── dashboard-data.js     snapshot hasil generate (sengaja di-commit)
 │
-└── analysis/                         artefak analisis awal, dipindahkan ke dalam repo
+└── analysis/                         kerangka kosong; skrip analisis asli berada
+    │                                 di ruang kerja di luar repositori
     ├── analyze.py                    analisis lalu lintas penerbangan
     ├── validate.py                   validasi kepatuhan dan pelabelan versi awal
-    ├── analysis.ipynb                laporan analisis (output tertanam)
-    └── (berkas CSV dan PNG)          hasil generate, diabaikan git
-```
+    └── analysis.ipynb                laporan analisis (output tertanam)
 
 Catatan struktur:
 
 - Berkas data mentah berukuran besar (berkas ekspor, sekitar 54 MB) berada di `backend/data/` dan diabaikan oleh git.
-- Berkas PHP yang sudah ada tidak dihapus pada tahap ini. Keputusannya ditunda.
-- Seluruh hasil generate (CSV, PNG, snapshot) diabaikan git karena selalu dapat dibuat ulang dari skrip.
+- `frontend/assets/js/dashboard-data.js` adalah hasil generate yang sengaja di-commit supaya clone baru bisa menampilkan dasbor dengan data nyata tanpa menjalankan backend; dibuat ulang lewat `jobs/export_snapshot.py`.
+- Seluruh hasil generate lainnya (berkas run, CSV, PNG) diabaikan git karena selalu dapat dibuat ulang dari skrip.
 
 ---
 
@@ -220,7 +208,7 @@ Catatan struktur:
 | `insights.py` | Mengubah metrik agregat menjadi kalimat insight berbahasa Indonesia (bagian 8). |
 | `nationalities.py` | Pemetaan kode dan nama negara ke ISO 3166-1 Alpha-2 memakai pycountry ditambah tabel koreksi manual. |
 | `scorecard.py` | Menghitung mutu per maskapai: jumlah penerbangan, persentase tiap label, dan indikator khusus. |
-| `models.py` | Model data `Record`, `Finding`, dan `RunResult` (pydantic). |
+| `models.py` | Konstanta label kelas dan dataclass `Finding`. |
 
 ### 6.2 `ingest/` (pengambilan data)
 
@@ -323,6 +311,8 @@ Contoh jenis insight yang dihasilkan:
 
 Setiap insight wajib menyertakan angka hasil hitungan agar dapat diverifikasi.
 
+Catatan implementasi tampilan: sejak 10 Oktober 2026 teks pada dasbor berupa kesimpulan pendek yang dihitung di sisi klien untuk tampilan aktif (ikut filter waktu dan maskapai); modul `insights.py` tetap menghasilkan kalimat tingkat run untuk API dan berkas hasil.
+
 ---
 
 ## 9. Penyimpanan Hasil (JSON)
@@ -341,12 +331,15 @@ Prinsip: tidak ada data penumpang mentah yang disimpan. Temuan menyimpan referen
 | Endpoint | Metode | Fungsi |
 |---|---|---|
 | `/api/kpis` | GET | Angka KPI untuk kartu ringkasan: total data, jumlah tiap label, total penumpang |
-| `/api/trends?period=day\|week\|month` | GET | Deret waktu mutu data |
+| `/api/metrics` | GET | Nilai 4 metrik Rincian Skor dan Skor Kualitas Data |
+| `/api/trends?period=day\|week\|month` | GET | Deret waktu mutu data; agregasi mingguan/bulanan berbobot jumlah record |
+| `/api/daily?airline=` | GET | Deret harian gabungan atau satu maskapai (dipakai saat maskapai dipilih) |
 | `/api/findings?status=&airline=&from=&to=&offset=&limit=` | GET | Satu halaman temuan. Filter dijalankan atas daftar lengkap supaya `total` adalah angka sebenarnya (QG: 7.926), bukan jumlah sampel. Bentuk respons: `{rows, total, offset, limit, pages}` |
 | `/api/scorecard` | GET | Tabel mutu per maskapai |
 | `/api/insights` | GET | Daftar insight otomatis |
-| `/api/runs` | POST | Memicu pemeriksaan baru (sumber dan periode sebagai parameter) |
-| `/api/runs/{id}` | GET | Status dan ringkasan satu run |
+| `/api/runs` | POST | Memicu pemeriksaan baru; tanpa parameter `source` berarti berkas lokal. `source` selain `file` belum diaktifkan dan dijawab HTTP 400. Bila pemeriksaan sudah berjalan, dijawab HTTP 409 |
+| `/api/runs/status` | GET | Kemajuan pemeriksaan yang sedang berjalan: `{running, pct, fase, run_id, error}`; `pct` hanya bergerak saat satu tahap selesai |
+| `/api/runs/{id}` | GET | Status dan ringkasan satu run (belum diimplementasikan) |
 
 Contoh bentuk respons `/api/kpis`:
 
@@ -390,11 +383,11 @@ Pemetaan bagian dasbor ke sumber data:
 |---|---|
 | Kartu KPI (Total, Valid, Invalid, Warning, Duplikat) | `/api/kpis` |
 | Skor Kualitas Data dan Rincian Skor | Metrik terukur dari hasil pemeriksaan |
-| Tren Kualitas Data (3 garis) | `/api/trends` |
+| Tren Kualitas Data (4 garis metrik) | `/api/trends` |
 | Tren Kualitas per Hari | `/api/trends?period=day` |
 | Volume Penumpang per Maskapai | `/api/scorecard` |
 | Detail Temuan | `/api/findings` |
-| Insight Otomatis dan Analisis | `/api/insights` |
+| Insight Otomatis dan Analisis | Dihitung di peramban dari tampilan aktif (KPI, metrik, dan deret harian jendela) |
 
 ### 11.1 Definisi Metrik: Rincian Skor dan Skor Kualitas Data
 
@@ -445,11 +438,11 @@ Alur kerja harian: perubahan kode, lint dan uji lokal, commit, push, CI memverif
 
 ## 14. Operasional
 
-- **Menjalankan API**: `uvicorn checker.api.app:app` melalui `backend/scripts/dev.ps1` untuk pengembangan.
+- **Menjalankan API**: `uvicorn api.app:app --app-dir backend/src --port 8000` (detail di `docs/runbook.md`). Saat start, server selalu membangun ulang hasil pemeriksaan dari berkas data sebelum melayani.
 - **Pemeriksaan berkala**: jalankan ulang `jobs/export_snapshot.py` atas berkas data. `jobs/daily_ingest.py` (penarikan API HUBNET) hanya dipakai bila nanti diputuskan memakai API; dijadwalkan lewat Windows Task Scheduler pada saat itu.
 - **Pemeriksaan ulang rentang waktu**: `jobs/backfill.py`.
 - **Cadangan**: salin folder `backend/results/` (berkas JSON hasil pemeriksaan).
-- **Log**: ditulis ke `backend/logs/`, berisi ringkasan tiap run.
+- **Log**: saat ini keluaran konsol uvicorn (termasuk ringkasan run saat startup); folder `backend/logs/` baru disiapkan di `.gitignore` bila nanti dipakai.
 - **Kredensial**: kredensial HUBNET hanya berada di `.env`, tidak pernah masuk repositori.
 
 ---

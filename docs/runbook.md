@@ -17,12 +17,13 @@ Sumber data diatur lewat `DATA_FILE` di `backend/.env` (contoh ada di `backend/.
 uvicorn api.app:app --app-dir backend/src --port 8000
 ```
 
-Endpoint: `/api/kpis`, `/api/trends`, `/api/findings`, `/api/daily`, `/api/scorecard`, `/api/insights`, `POST /api/runs`.
+Endpoint: `/api/kpis`, `/api/metrics`, `/api/trends`, `/api/findings`, `/api/daily`, `/api/scorecard`, `/api/insights`, `POST /api/runs`, `GET /api/runs/status`.
 
 Detail:
 - `/api/findings?status=&airline=&from=&to=&offset=&limit=` mengembalikan satu halaman temuan beserta jumlah sebenarnya: `{rows, total, offset, limit, pages}`. Filter dijalankan atas daftar lengkap, jadi `total` bukan jumlah potongan sampel (QG: 7.926), dan Detail Temuan bisa dibaca berhalaman dengan tombol Sebelumnya/Berikutnya.
 - `/api/daily?airline=` mengembalikan deret harian satu maskapai (dipakai gauge, Rincian Skor, KPI, dan kedua tren saat maskapai dipilih). Tanpa `airline` = deret gabungan seluruh maskapai.
 - `GET /api/runs/{id}` belum diimplementasikan.
+- `POST /api/runs` menjalankan pemeriksaan penuh atas berkas data (sumber bawaan). `source` selain `file` (misalnya API HUBNET) belum diaktifkan dan dijawab HTTP 400. Kemajuan live ada di `GET /api/runs/status` (`pct` bergerak per tahap, plus `fase`); permintaan saat pemeriksaan masih berjalan dijawab HTTP 409.
 
 ## Frontend
 
