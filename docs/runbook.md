@@ -1,5 +1,7 @@
 # Runbook
 
+Dokumentasi alur data (pola batch E T L, dari sumber hingga penyajian): `docs/data_pipeline.md`.
+
 ## Menjalankan Pemeriksaan (data lokal)
 
 ```
