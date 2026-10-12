@@ -635,3 +635,39 @@ document.getElementById('runCheck').addEventListener('click', async () => {
     applyFilter();
   }
 })();
+
+
+
+const findingsContainer = document.getElementById('findings');
+
+findingsContainer.addEventListener('click', function (event) {
+  const button = event.target.closest('.finding-row');
+
+  if (!button || !findingsContainer.contains(button)) {
+    return;
+  }
+
+  const item = button.closest('.finding-item');
+  const detail = item.querySelector('.finding-detail');
+
+  // Periksa apakah baris yang diklik sudah terbuka
+  const isAlreadyOpen = !detail.classList.contains('hidden');
+
+  // Tutup seluruh detail yang sedang terbuka
+  findingsContainer
+    .querySelectorAll('.finding-item')
+    .forEach(row => {
+      const rowButton = row.querySelector('.finding-row');
+      const rowDetail = row.querySelector('.finding-detail');
+
+      rowDetail.classList.add('hidden');
+      rowButton.setAttribute('aria-expanded', 'false');
+    });
+
+  // Buka detail baru jika sebelumnya belum terbuka
+  if (!isAlreadyOpen) {
+    detail.classList.remove('hidden');
+    button.setAttribute('aria-expanded', 'true');
+  }
+});
+
