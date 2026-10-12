@@ -275,10 +275,17 @@
         </p>
       </section>
 
+      <!-- Detail Data -->
+       <section class="dashboard-card mt-3">
+        <h2 class="section-title">Detail Data</h2>
+        <p id="analysisText" class="mt-1 text-sm leading-relaxed text-slate-600">
+          Detail data mencakup informasi penerbangan, jumlah penumpang, kapasitas kursi, serta status validitas dan konsistensi data. Data ini dapat digunakan untuk melakukan evaluasi lebih lanjut terhadap kualitas data yang tersedia.
+      </section>
+
       <!-- Findings -->
       <section class="dashboard-card mt-3">
         <div class="flex flex-wrap items-center gap-4">
-          <h2 class="section-title">Detail Temuan</h2>
+          <h2 class="section-title">Detail Penerbangan</h2>
           <div class="flex gap-1 text-[11px]">
             <button type="button" class="finding-tab active" aria-pressed="true" data-filter="all"> Semua </button>
             <button type="button" class="finding-tab" aria-pressed="false" data-filter="valid">  Valid </button>
@@ -286,6 +293,28 @@
             <button  type="button" class="finding-tab"  aria-pressed="false" data-filter="warning">  Warning  </button>
           </div>
           
+
+
+        <!-- Search Bar -->
+        <div class="flex w-full items-center gap-1.5 sm:w-56">
+          <div class="relative min-w-0 flex-1">
+            <input   type="search" id="findingSearch"   placeholder="Cari penerbangan"  class="w-full rounded-lg border border-slate-300 bg-white py-2 pl-3 pr-3 text-xs text-slate-700  placeholder:text-slate-400 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100" />
+          </div>
+
+          <!-- Tombol Cari -->
+          <button  type="button"  id="findingSearchBtn"  aria-label="Cari temuan"  title="Cari"
+            class="flex h-8 w-8 shrink-0 items-center justify-center
+                  rounded-lg bg-[#273c45] text-white
+                  transition hover:bg-[#36596b]
+                  focus:outline-none focus:ring-2 focus:ring-blue-200" >
+            <svg xmlns="http://www.w3.org/2000/svg"  class="h-4 w-4" fill="none"  viewBox="0 0 24 24"  stroke="currentColor"  stroke-width="2" >
+              <circle cx="11" cy="11" r="7" />
+              <path stroke-linecap="round" stroke-linejoin="round"  d="m16 16 4 4" />
+            </svg>
+          </button>
+
+        </div>
+
         <div class="ml-auto">
           <select
             id="findingLimit"
@@ -310,6 +339,7 @@
             Berikutnya
           </button>
         </div>
+        
         </div>
 
         <div class="mt-1 border-t border-slate-300"></div>
@@ -341,6 +371,8 @@
             <span class="status-pill warning">Warning</span>
           </div>
           -->
+
+          
         </div>
 
         <p id="findingCount" class="mt-1 text-[11px] text-slate-400">Menampilkan 3 dari 199 temuan</p>

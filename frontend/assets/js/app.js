@@ -951,3 +951,115 @@ findingsContainer.addEventListener('click', function (event) {
   }
 });
 
+
+
+
+
+
+
+document.addEventListener('DOMContentLoaded', function () {
+  const findingSearch = document.getElementById('findingSearch');
+  const findingSearchBtn = document.getElementById('findingSearchBtn');
+  const findingCount = document.querySelector('.findingCount');
+  const findingLimit = document.getElementById('findingLimit');
+
+  // Ambil seluruh item temuan
+  const findingRows = Array.from(
+    document.querySelectorAll('.finding-item')
+  );
+
+  let currentSearch = '';
+  let currentFilter = 'all';
+  let currentLimit = findingLimit ? findingLimit.value : '10';
+
+  // Fungsi untuk menampilkan hasil
+  function renderFindings() {
+    const filteredRows = findingRows.filter(function (item) {
+      const statusMatch =
+        currentFilter === 'all' ||
+        item.dataset.status === currentFilter;
+
+      const searchMatch = item.textContent
+        .toLowerCase()
+        .includes(currentSearch);
+
+      return statusMatch && searchMatch;
+    });
+
+    const visibleRows = currentLimit === 'all'
+      ? filteredRows
+      : filteredRows.slice(0, Number(currentLimit));
+
+    // Sembunyikan semua item dan tutup detailnya
+    findingRows.forEach(function (item) {
+      item.classList.add('hidden');
+
+      const detail = item.querySelector('.finding-detail');
+      const button = item.querySelector('.finding-row');
+
+      if (detail) detail.classList.add('hidden');
+
+      if (button) {
+        button.setAttribute('aria-expanded', 'false');
+      }
+    });
+
+    // Tampilkan item sesuai pencarian, filter, dan batas
+    visibleRows.forEach(function (item) {
+      item.classList.remove('hidden');
+    });
+
+    // Perbarui jumlah hasil pencarian
+    if (findingCount) {
+      const total = filteredRows.length;
+      const displayed = visibleRows.length;
+
+      findingCount.textContent =
+        `Menampilkan ${displayed} dari ${total} temuan`;
+    }
+  }
+
+  // Pencarian langsung saat pengguna mengetik
+  if (findingSearch) {
+    findingSearch.addEventListener('input', function () {
+      currentSearch = this.value.trim().toLowerCase();
+      renderFindings();
+    });
+
+    // Pencarian saat tombol Enter ditekan
+    findingSearch.addEventListener('keydown', function (event) {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        currentSearch = this.value.trim().toLowerCase();
+        renderFindings();
+      }
+    });
+  }
+
+  // Pencarian saat tombol kaca pembesar diklik
+  if (findingSearchBtn && findingSearch) {
+    findingSearchBtn.addEventListener('click', function () {
+      currentSearch = findingSearch.value.trim().toLowerCase();
+      renderFindings();
+    });
+  }
+
+  // Filter berdasarkan status temuan
+  document.querySelectorAll('.finding-tab').forEach(function (tab) {
+    tab.addEventListener('click', function () {
+      currentFilter = this.dataset.filter || 'all';
+      renderFindings();
+    });
+  });
+
+  // Filter jumlah item yang ditampilkan
+  if (findingLimit) {
+    findingLimit.addEventListener('change', function () {
+      currentLimit = this.value;
+      renderFindings();
+    });
+  }
+
+  // Tampilkan data awal
+  renderFindings();
+});
