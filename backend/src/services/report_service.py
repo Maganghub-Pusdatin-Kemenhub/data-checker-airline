@@ -77,8 +77,11 @@ def findings(status=None, airline=None, from_date=None, to_date=None, offset=0, 
         return {"rows": [], "total": 0, "offset": 0, "limit": limit, "pages": 0}
     limit = max(1, min(int(limit or 25), 200))
     offset = max(0, int(offset or 0))
+    # Tab Valid menelusuri baris bersih dari daftar valid_rows; tab lain
+    # tetap membaca daftar masalah. Filter dan paging sama persis.
+    source = run.get("valid_rows", []) if status == "valid" else run.get("findings", [])
     out = []
-    for f in run.get("findings", []):
+    for f in source:
         if status and status not in ("all", "") and f["status"].lower() != status.lower():
             continue
         if airline and airline not in ALL_AIRLINES and f["airline"] != airline:
@@ -95,6 +98,8 @@ def findings(status=None, airline=None, from_date=None, to_date=None, offset=0, 
             "route": f["route"],
             "status": f["status"],
             "detail": f["detail"],
+            "flags": f.get("flags", []),
+            "problems": f.get("problems", []),
         })
     total = len(out)
     if total and offset >= total:

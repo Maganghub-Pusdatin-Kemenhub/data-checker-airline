@@ -21,6 +21,7 @@ def save_result(result):
     result["results_file"] = str(path)
     history = dict(result)
     history["findings"] = result.get("findings_sample", result.get("findings", []))
+    history["valid_rows"] = result.get("valid_sample", [])
     path.write_text(json.dumps(history, ensure_ascii=False, indent=1), encoding="utf-8")
     (Path(config.RESULTS_DIR) / "latest.json").write_text(
         json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8"
@@ -28,9 +29,22 @@ def save_result(result):
     return path
 
 
+_LATEST_CACHE = {"key": None, "run": None}
+
+
 def load_latest():
-    """Muat hasil pemeriksaan terakhir (latest.json); None bila belum ada."""
+    """Muat hasil pemeriksaan terakhir (latest.json); None bila belum ada.
+
+    Hasilnya di-cache memori dengan kunci mtime: latest.json membesar setelah
+    daftar Valid ikut disimpan, dan membaca ulang seluruh berkas per permintaan
+    API membuat klik halaman temuan terasa lambat. Mtime berubah tiap run,
+    jadi cache selalu segar. Balikan dibagi antar pemanggil dan hanya dibaca.
+    """
     p = Path(config.RESULTS_DIR) / "latest.json"
     if not p.exists():
         return None
-    return json.loads(p.read_text(encoding="utf-8"))
+    key = (str(p), p.stat().st_mtime_ns)
+    if _LATEST_CACHE["key"] != key:
+        _LATEST_CACHE["run"] = json.loads(p.read_text(encoding="utf-8"))
+        _LATEST_CACHE["key"] = key
+    return _LATEST_CACHE["run"]

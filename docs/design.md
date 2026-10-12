@@ -204,7 +204,7 @@ Catatan struktur:
 |---|---|
 | `spec_rules.py` | Memeriksa setiap field terhadap aturan spesifikasi v7.1 bagian 3.2. Menghasilkan flag seperti `INV_PCF_ZERO`, `WARN_MISS_DIST`, `WARN_NAT`, `HOUR_NEGATIVE`. |
 | `labels.py` | Menggabungkan flag menjadi satu label kelas record memakai taksonomi 3,5 kelas (bagian 7). |
-| `findings.py` | Mengubah record berlabel menjadi baris temuan siap tampil: judul, keterangan berbahasa Indonesia, dan status (Invalid atau Warning). `build()` mengembalikan daftar lengkap terurut (invalid dulu, lalu tanggal); `sample()` mengambil maksimal N baris per maskapai untuk snapshot dan berkas riwayat. |
+| `findings.py` | Mengubah record berlabel menjadi baris temuan siap tampil: judul, keterangan berbahasa Indonesia, dan status (Invalid atau Warning). Setiap baris membawa SELURUH masalahnya (`problems` dan `flags`) ditulis setara tanpa peringkat; status adalah kelas taksonomi, bukan hasil penilaian kepentingan. `build()` mengembalikan daftar lengkap terurut (invalid dulu, lalu tanggal); `build_valid()` mengembalikan baris Valid dalam bentuk yang sama (tanpa masalah, dipakai tab Valid di Detail Temuan); `sample()` mengambil maksimal N baris per maskapai untuk snapshot dan berkas riwayat. |
 | `insights.py` | Mengubah metrik agregat menjadi kalimat insight berbahasa Indonesia (bagian 8). |
 | `nationalities.py` | Pemetaan kode dan nama negara ke ISO 3166-1 Alpha-2 memakai pycountry ditambah tabel koreksi manual. |
 | `scorecard.py` | Menghitung mutu per maskapai: jumlah penerbangan, persentase tiap label, dan indikator khusus. |
@@ -217,7 +217,7 @@ Catatan struktur:
 
 ### 6.3 `services/`
 
-- **`check_service.py`**: orkestrasi satu kali pemeriksaan: ambil data, jalankan aturan, beri label, bentuk temuan, hitung scorecard, hasilkan insight, simpan semuanya sebagai berkas JSON hasil satu *run*.
+- **`check_service.py`**: orkestrasi satu kali pemeriksaan: ambil data, jalankan aturan, beri label, bentuk temuan, bentuk daftar baris valid, hitung scorecard, hasilkan insight, simpan semuanya sebagai berkas JSON hasil satu *run*.
 - **`report_service.py`**: kueri untuk kebutuhan dasbor: KPI, tren harian/mingguan/bulanan, daftar temuan dengan filter, dan scorecard.
 
 ### 6.4 `storage.py`
@@ -319,7 +319,7 @@ Catatan implementasi tampilan: sejak 10 Oktober 2026 teks pada dasbor berupa kes
 
 | Berkas | Isi |
 |---|---|
-| `backend/results/runs/run-<waktu>.json` | Hasil penuh satu pemeriksaan: kpis, metrik, deret harian, scorecard, temuan, insight |
+| `backend/results/runs/run-<waktu>.json` | Hasil penuh satu pemeriksaan: kpis, metrik, deret harian, scorecard, temuan, baris valid, insight |
 | `backend/results/latest.json` | Salinan hasil pemeriksaan terakhir; dibaca oleh API dan report service |
 
 Prinsip: tidak ada data penumpang mentah yang disimpan. Temuan menyimpan referensi (nomor penerbangan, tanggal, rute) dan alasan, bukan salinan data.
@@ -334,7 +334,7 @@ Prinsip: tidak ada data penumpang mentah yang disimpan. Temuan menyimpan referen
 | `/api/metrics` | GET | Nilai 4 metrik Rincian Skor dan Skor Kualitas Data |
 | `/api/trends?period=day\|week\|month` | GET | Deret waktu mutu data; agregasi mingguan/bulanan berbobot jumlah record |
 | `/api/daily?airline=` | GET | Deret harian gabungan atau satu maskapai (dipakai saat maskapai dipilih) |
-| `/api/findings?status=&airline=&from=&to=&offset=&limit=` | GET | Satu halaman temuan. Filter dijalankan atas daftar lengkap supaya `total` adalah angka sebenarnya (QG: 7.926), bukan jumlah sampel. Bentuk respons: `{rows, total, offset, limit, pages}` |
+| `/api/findings?status=&airline=&from=&to=&offset=&limit=` | GET | Satu halaman temuan. Filter dijalankan atas daftar lengkap supaya `total` adalah angka sebenarnya (QG: 7.926), bukan jumlah sampel. `status=valid` membaca daftar baris Valid (bukan daftar masalah) dengan filter dan paging yang sama. Tiap baris membawa daftar `problems` dan `flags` untuk panel detail. Bentuk respons: `{rows, total, offset, limit, pages}` |
 | `/api/scorecard` | GET | Tabel mutu per maskapai |
 | `/api/insights` | GET | Daftar insight otomatis |
 | `/api/runs` | POST | Memicu pemeriksaan baru; tanpa parameter `source` berarti berkas lokal. `source` selain `file` belum diaktifkan dan dijawab HTTP 400. Bila pemeriksaan sudah berjalan, dijawab HTTP 409 |
@@ -388,6 +388,8 @@ Pemetaan bagian dasbor ke sumber data:
 | Volume Penumpang per Maskapai | `/api/scorecard` |
 | Detail Temuan | `/api/findings` |
 | Insight Otomatis dan Analisis | Dihitung di peramban dari tampilan aktif (KPI, metrik, dan deret harian jendela) |
+
+Detail Temuan memakai 4 tab: Semua, Valid, Invalid, Warning. Semua, Invalid, dan Warning menelusuri baris bermasalah; tab Valid menelusuri baris bersih dari daftar `valid_rows`. Setiap baris bisa diklik untuk membuka panel detail: jumlah masalah, rute dan maskapai, daftar seluruh masalah ditulis setara (tanpa peringkat kepentingan), serta rekomendasi tindakan untuk setiap masalah. Panel dihitung di peramban dari data baris; tanpa LLM.
 
 ### 11.1 Definisi Metrik: Rincian Skor dan Skor Kualitas Data
 

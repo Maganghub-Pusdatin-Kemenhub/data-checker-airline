@@ -13,8 +13,8 @@ PRIORITY = [
     ("WARN_MISS_PCF", "Warning", "Bobot penumpang (PCF) kosong"),
     ("WARN_HOUR_NULL", "Warning", "Durasi penerbangan kosong"),
     ("WARN_HOUR_MALF", "Warning", "Format durasi penerbangan tidak sesuai"),
-    # Sengaja paling akhir: hanya baris yang satu-satunya masalahnya PAXNAT
-    # yang jadi punya temuan; baris lain tidak berpindah label utama.
+    # Urutan tetap dipakai untuk baris tampilan per record, bukan untuk
+    # memilih satu masalah sebagai yang paling penting.
     ("WARN_PAXNAT", "Warning", "Jumlah penumpang per kebangsaan kosong atau negatif"),
 ]
 
@@ -41,22 +41,50 @@ def build(df, F):
         hits = [p for p in PRIORITY if Fsub.at[idx, p[0]]]
         if not hits:
             continue
-        flag, status, reason = hits[0]
-        extra = len(hits) - 1
-        if extra:
-            reason = f"{reason} (+{extra} masalah lain)"
+        # Semua masalah ditulis setara: tidak ada yang diberi peringkat
+        # "utama". PRIORITY hanya urutan tampil yang tetap, bukan menilai
+        # penting tidaknya satu masalah dibanding yang lain.
+        problems = [p[2] for p in hits]
+        any_invalid = any(p[1] == "Invalid" for p in hits)
         d = row["FLT_DATE"]
         tgl = f"{d.day:02d} {BULAN[d.month]}" if pd.notna(d) else "-"
         out.append({
             "title": f"{row['FLT_NUMBER']} - {tgl}",
             "flt_date": d.strftime("%Y-%m-%d") if pd.notna(d) else "",
-            "detail": reason,
-            "status": status,
+            "detail": "; ".join(problems),
+            "status": "Invalid" if any_invalid else "Warning",
             "airline": code,
             "route": f"{row['ORI']}-{row['DEST']}",
-            "flag": flag,
+            "flags": [p[0] for p in hits],
+            "problems": problems,
         })
     return out, {str(k): int(v) for k, v in totals.items()}
+
+
+def build_valid(df, F):
+    """Baris Valid dalam bentuk yang sama dengan temuan, untuk tab Valid.
+
+    Record Valid tidak punya masalah, tetapi daftar ini dibutuhkan supaya tab
+    Valid di Detail Temuan bisa menelusuri baris bersih per halaman dengan
+    total yang sebenarnya. Duplikat tetap dikecualikan seperti kelas lain.
+    """
+    mask = F["VALID"] & ~F["DUP"]
+    sub = df[mask].sort_values("FLT_DATE")
+    out = []
+    for idx, row in sub.iterrows():
+        d = row["FLT_DATE"]
+        tgl = f"{d.day:02d} {BULAN[d.month]}" if pd.notna(d) else "-"
+        out.append({
+            "title": f"{row['FLT_NUMBER']} - {tgl}",
+            "flt_date": d.strftime("%Y-%m-%d") if pd.notna(d) else "",
+            "detail": "Tidak ada masalah terdeteksi",
+            "status": "Valid",
+            "airline": row["airlines_id"],
+            "route": f"{row['ORI']}-{row['DEST']}",
+            "flags": [],
+            "problems": [],
+        })
+    return out
 
 
 def sample(rows, per_airline=20):

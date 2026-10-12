@@ -363,6 +363,35 @@ function renderScopeLabels() {
 // --- Detail Temuan: satu halaman per tampilan, filter dan halaman di server ---
 // Halaman diambil per permintaan, jadi daftar 7.926 temuan QG bisa dibaca
 // berurutan tanpa pernah memuat semuanya ke halaman.
+// Wording panel detail per temuan: kesimpulan pendek dari kode flag yang
+// dibawa tiap baris; tanpa LLM, tanpa angka buatan.
+const REKOMENDASI = {
+  INV_PCF_ZERO: 'Periksa bobot rata-rata penumpang pada sumber data; PCF tidak boleh 0 atau negatif, lalu kirim ulang data yang benar.',
+  INV_DIST_ZERO: 'Periksa jarak penerbangan pada sumber data; jarak 0 km tidak mungkin, lalu kirim ulang data yang benar.',
+  WARN_MISS_DETAIL: 'Kirim rincian kebangsaan penumpang yang lengkap pada pengiriman berikutnya.',
+  WARN_NAT: 'Ganti kode kebangsaan dengan kode ISO 3166-1 Alpha-2 yang sesuai.',
+  SUM_MISMATCH: 'Cocokkan jumlah penumpang per kebangsaan dengan total penumpang pada data sumber.',
+  WARN_MISS_DIST: 'Lengkapi kolom jarak penerbangan (DISTANCE) pada data sumber.',
+  WARN_MISS_PCF: 'Lengkapi kolom bobot penumpang (PCF) pada data sumber.',
+  WARN_HOUR_NULL: 'Lengkapi durasi penerbangan (AIRCRAFT_HOUR) dengan format HH:MM.',
+  WARN_HOUR_MALF: 'Perbaiki format durasi penerbangan menjadi HH:MM.',
+  WARN_PAXNAT: 'Periksa jumlah penumpang per kebangsaan; tidak boleh kosong atau negatif.'
+};
+const REKOMENDASI_PER_STATUS = {
+  invalid: 'Perbaiki data pada sumbernya, lalu lakukan pemeriksaan ulang.',
+  warning: 'Lengkapi atau perbaiki kolom yang ditandai, lalu lakukan pemeriksaan ulang.',
+  valid: 'Tidak ada tindakan yang diperlukan.'
+};
+const LABEL_PANEL = {
+  invalid: 'Perlu Perbaikan',
+  warning: 'Perlu Verifikasi',
+  valid: 'Valid'
+};
+const IKON_PANEL = {
+  invalid: 'bg-red-100 text-red-600',
+  warning: 'bg-amber-100 text-amber-600',
+  valid: 'bg-green-100 text-green-600'
+};
 const findingsState = { offset: 0, limit: 20, total: 0, pages: 1, sampleOnly: false, filterKey: '', token: 0 };
 
 async function loadFindings() {
@@ -410,7 +439,9 @@ async function loadFindings() {
     // akhir, server mengembalikan halaman terakhir dan kita ikut menyamakan.
     findingsState.offset = page.offset || 0;
   } else {
-    const all = D.findings.filter(f => {
+    // Tab Valid membaca daftar baris Valid dari snapshot; tab lain daftar masalah.
+    const sumber = statusTab === 'valid' && Array.isArray(D.valid_rows) ? D.valid_rows : D.findings;
+    const all = sumber.filter(f => {
       if (airline !== 'Semua Maskapai' && f.airline !== airline) return false;
       if (f.flt_date && start && f.flt_date < start) return false;
       if (f.flt_date && end && f.flt_date > end) return false;
@@ -429,14 +460,74 @@ async function loadFindings() {
   findingsState.pages = pages;
   findingsState.sampleOnly = sampleOnly;
 
-  wrap.innerHTML = rows.map(f => `
-    <div class="finding-row" data-status="${f.status.toLowerCase()}">
-      <div>
-        <p class="text-base font-medium text-navy">${f.title} (${f.airline})</p>
-        <p class="text-[11px] text-slate-500">${f.detail}</p>
+  wrap.innerHTML = rows.map(f => {
+    const st = f.status.toLowerCase();
+    // Semua masalah setara: semuanya dijalankan sebagai daftar, tanpa yang
+    // disebut utama. Baris lama tanpa problems jatuh ke satu baris detail.
+    const masalah = Array.isArray(f.problems) && f.problems.length ? f.problems : [String(f.detail || f.status)];
+    const reks = (Array.isArray(f.flags) ? f.flags : []).map(k => REKOMENDASI[k]).filter(Boolean);
+    const daftarRek = reks.length ? reks : (REKOMENDASI_PER_STATUS[st] ? [REKOMENDASI_PER_STATUS[st]] : []);
+    const jumlah = masalah.length === 1 ? '1 masalah' : `${masalah.length} masalah`;
+    return `
+    <div class="finding-item" data-status="${st}">
+      <button type="button" class="finding-row w-full text-left" aria-expanded="false">
+        <div>
+          <p class="text-base font-medium text-navy">${f.title} (${f.airline})</p>
+          <p class="text-[11px] text-slate-500">${f.detail}</p>
+        </div>
+        <span class="status-pill ${st}">${f.status}</span>
+      </button>
+      <div class="finding-detail hidden mb-3 rounded-xl border border-slate-200 bg-white p-4">
+        <div class="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h3 class="text-base font-semibold text-navy">Kesimpulan Analisis Data</h3>
+            <p class="mt-1 text-xs text-slate-500">Ringkasan hasil pemeriksaan data penerbangan</p>
+          </div>
+          <span class="status-pill ${st}">${LABEL_PANEL[st] || f.status}</span>
+        </div>
+        <div class="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div class="flex items-center gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3">
+            <div class="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg ${IKON_PANEL[st] || IKON_PANEL.warning}">
+              <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v4m0 4h.01M10.3 3.86 1.82 18.5A1.75 1.75 0 0 0 3.34 21h17.32a1.75 1.75 0 0 0 1.52-2.5L13.7 3.86a1.96 1.96 0 0 0-3.4 0Z"/>
+              </svg>
+            </div>
+            <div>
+              <p class="text-base font-semibold leading-tight text-navy">${st === 'valid' ? 'Tidak ada masalah' : jumlah}</p>
+              <p class="mt-1 text-xs text-slate-500">${st === 'valid' ? 'Hasil pemeriksaan' : 'Temuan tercatat'}</p>
+            </div>
+          </div>
+          <div class="flex items-center gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3">
+            <div class="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg ${IKON_PANEL[st] || IKON_PANEL.warning}">
+              <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M12 3v18m-7-5 7 5 7-5M5 8l7-5 7 5"/>
+              </svg>
+            </div>
+            <div>
+              <p class="text-base font-semibold text-navy">${f.route}</p>
+              <p class="mt-1 text-xs text-slate-500">Maskapai ${f.airline}</p>
+            </div>
+          </div>
+        </div>
+        <div class="mt-4">
+          <h4 class="text-sm font-semibold text-navy">Ringkasan</h4>
+          ${st === 'valid'
+            ? `<p class="mt-1.5 text-sm leading-relaxed text-slate-600">${masalah[0]}</p>`
+            : `<ul class="mt-1.5 space-y-1 list-disc pl-5 text-sm leading-relaxed text-slate-600">${masalah.map(m => `<li>${m}</li>`).join('')}</ul>`}
+        </div>
+        ${daftarRek.length ? `
+        <div class="mt-4 rounded-lg border border-blue-100 bg-blue-50/70 p-3">
+          <div class="flex items-center gap-2">
+            <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5 shrink-0 text-blue-700" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M9 12.75 11.25 15 15 9.75M12 3l2.1 2.1 2.97-.03.03 2.97L19.2 10.2l-1.5 2.57 1.5 2.58-2.1 2.1.03 2.97-2.97-.03L12 22.5l-2.1-2.1-2.97.03-.03-2.97-2.1-2.1 1.5-2.58-1.5-2.57 2.1-2.1-.03-2.97 2.97.03L12 3Z"/>
+            </svg>
+            <h4 class="text-sm font-semibold text-blue-900">Rekomendasi Tindakan</h4>
+          </div>
+          <ul class="mt-2 space-y-1 list-disc pl-5 text-sm leading-relaxed text-slate-700">${daftarRek.map(r => `<li>${r}</li>`).join('')}</ul>
+        </div>` : ''}
       </div>
-      <span class="status-pill ${f.status.toLowerCase()}">${f.status}</span>
-    </div>`).join('') || (total
+    </div>`;
+  }).join('') || (total
       ? ''
       : `<p class="py-4 text-center text-[11px] text-slate-500">Tidak ada temuan untuk filter ini.</p>`);
   renderFindingsMeta(airline);
@@ -836,6 +927,7 @@ findingsContainer.addEventListener('click', function (event) {
   }
 
   const item = button.closest('.finding-item');
+  if (!item) return;
   const detail = item.querySelector('.finding-detail');
 
   // Periksa apakah baris yang diklik sudah terbuka

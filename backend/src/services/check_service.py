@@ -65,6 +65,7 @@ def run_check(data_path=None, df=None, source="file"):
         daily_by_airline = scorecard_mod.daily_by_airline(df, F)
         _progress("Menyusun temuan", 70)
         finds, finds_by_airline = findings_mod.build(df, F)
+        valid_rows = findings_mod.build_valid(df, F)
         _progress("Menyusun insight", 85)
         insights = insights_mod.build(df, F, metrics, sc)
 
@@ -98,6 +99,10 @@ def run_check(data_path=None, df=None, source="file"):
             "findings": finds,
             "findings_sample": findings_mod.sample(finds),
             "findings_total_by_airline": finds_by_airline,
+            # Tab Valid menelusuri baris bersih: daftar penuh untuk latest.json
+            # dan halaman API, sampel ringan untuk riwayat dan snapshot.
+            "valid_rows": valid_rows,
+            "valid_sample": findings_mod.sample(valid_rows),
             "insights": insights,
         }
         storage.save_result(result)

@@ -26,6 +26,7 @@ def build(result, meta):
         "scorecard": result["scorecard"],
         "findings": result["findings_sample"],
         "findings_total_by_airline": result.get("findings_total_by_airline", {}),
+        "valid_rows": result.get("valid_sample", []),
         "insights": result["insights"],
         "total_findings": result["kpis"]["total_findings"],
     }

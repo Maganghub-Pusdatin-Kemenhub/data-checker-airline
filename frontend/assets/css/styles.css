@@ -162,6 +162,7 @@ body { overflow-x: hidden; }
 }
 .status-pill.invalid { background:#ed6666; color:#7f2525; }
 .status-pill.warning { background:#f5cf52; color:#8b6911; }
+.status-pill.valid { background:#85c88e; color:#275b30; }
 
 .social {
   display:flex;
