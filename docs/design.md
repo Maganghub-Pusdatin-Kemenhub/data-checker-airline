@@ -265,14 +265,14 @@ Sejak rilis 13 Oktober 2026, sistem tidak lagi memakai kelas "Invalid". Pembacaa
 | **Kelengkapan** | Lengkap | Semua field wajib (Y) terisi. Tidak mengklaim kebenaran isi. |
 | | Tidak Lengkap | Ada field wajib yang kosong (termasuk daftar rincian kebangsaan tidak dikirim) |
 | **Isi** | Valid | LENGKAP dan bebas pelanggaran tertulis dan bebas masalah kewajaran. "Valid" menuntut kelengkapan: baris tidak lengkap tidak bisa berlabel Valid (menutup celah "lolos dengan mengosongkan data") |
-| | Tidak Dinilai | Baris Tidak Lengkap: isinya belum bisa disimpulkan karena input yang hilang; lengkapi dulu |
-| | Tidak Sesuai | LENGKAP, tetapi melanggar aturan TERTULIS pedoman: NATIONALITY bukan ISO2 (termasuk kosong/kode 3 huruf/nama), AIRCRAFT_HOUR bukan `HH:MM` (termasuk nilai negatif), field numerik terisi bukan angka |
-| | Warning | LENGKAP dan taat aturan tertulis, tetapi tidak wajar menurut penilaian kami: PCF 0 atau negatif, DISTANCE 0 km, PASSENGER melebihi PASSENGER_SEAT, jumlah kebangsaan tidak sama dengan total penumpang, jumlah per kebangsaan negatif |
+| | Tidak Dinilai | Baris Tidak Lengkap yang TIDAK PUNYA pelanggaran terbaca. Verdikt yang sudah terbaca selalu ditampilkan; "Tidak Dinilai" hanya untuk yang benar-benar belum bisa disimpulkan |
+| | Tidak Sesuai | Melanggar aturan TERTULIS pedoman (lengkap atau tidak; flag FORMAT_* hanya menyala saat inputnya ada): NATIONALITY bukan ISO2 (termasuk kosong/kode 3 huruf/nama), AIRCRAFT_HOUR bukan `HH:MM` (termasuk nilai negatif), field numerik terisi bukan angka |
+| | Warning | Taat aturan tertulis (lengkap atau tidak), tetapi tidak wajar menurut penilaian kami: PCF 0 atau negatif, DISTANCE 0 km, PASSENGER melebihi PASSENGER_SEAT, jumlah kebangsaan tidak sama dengan total penumpang, jumlah per kebangsaan negatif |
 | **Duplikat** | (counter terpisah) | Kunci `FLT_NUMBER + FLT_DATE + ORI + DEST` muncul lebih dari satu kali; tidak masuk penanda mana pun |
 
 Catatan penting:
 
-1. Dua penanda saling melengkapi: rekaman Lengkap bisa berisi isi yang penuh pelanggaran; rekaman Tidak Lengkap otomatis berisi "Tidak Dinilai". Kartu KPI dan rincian skor menuliskan cakupannya masing-masing.
+1. Dua penanda saling melengkapi: rekaman Lengkap bisa berisi isi yang penuh pelanggaran; rekaman Tidak Lengkap menampilkan verdikt isi yang sudah terbaca, dan hanya berisi "Tidak Dinilai" bila tidak ada pelanggaran terbaca. Kartu KPI dan rincian skor menuliskan cakupannya masing-masing.
 2. "Warning" adalah penilaian kewajaran KAMI karena pedoman tidak menulis aturan apa pun untuk nilai-nilai itu. Jika Pusdatin nanti menetapkan aturan tertulis (misalnya PCF harus lebih dari 0), butir tersebut berpindah dari Warning ke Tidak Sesuai.
 3. Kelengkapan tidak menilai tipe: field numerik yang terisi tetapi bukan angka dihitung ADA (pelanggarannya kelas Tidak Sesuai), sedangkan yang kosong kelas Tidak Lengkap.
 4. Jarak yang tidak wajar tetapi bukan nol, misalnya 10.285 km, untuk sementara diabaikan.
@@ -290,10 +290,10 @@ record
   |
   +--> labels:
         LENGKAP = tidak ada MISS_*
-        ISI     = "Tidak Dinilai" bila tidak LENGKAP
-                  selain itu "Tidak Sesuai" bila ada FORMAT_*
+        ISI     = "Tidak Sesuai" bila ada FORMAT_*
                   selain itu "Warning" bila ada WARN_*
-                  selain itu "Valid"
+                  selain itu "Valid" bila LENGKAP
+                  selain itu "Tidak Dinilai"
   |
   +--> duplikasi kunci             --> Duplikat (terpisah)
 ```
@@ -403,7 +403,7 @@ Pemetaan bagian dasbor ke sumber data:
 | Pesan untuk Maskapai | Dihitung di peramban dari baris scorecard maskapai terpilih |
 | Insight Otomatis dan Analisis | Dihitung di peramban dari tampilan aktif (KPI, metrik, dan deret harian jendela) |
 
-Bagian temuan (judul tampilan "Detail Penerbangan") memakai 6 tab: Semua, Lengkap, Tidak Lengkap, Valid, Tidak Sesuai, Warning. Semua, Lengkap, Tidak Lengkap, Tidak Sesuai, dan Warning menelusuri baris bermasalah; tab Valid menelusuri baris bersih total dari daftar `valid_rows` (LENGKAP dan penanda isi Valid; baris tidak lengkap tidak ikut karena isinya "Tidak Dinilai"). Setiap baris menampilkan DUA pil penanda (kelengkapan dan isi; nilai isi keempat "Tidak Dinilai" tampil netral abu-abu); ikon info di ujung kanan tiap baris membuka panel detail (klik di bagian lain baris tidak membuka apa pun): jumlah masalah, rute dan maskapai, daftar seluruh masalah ditulis setara (tanpa peringkat kepentingan), serta rekomendasi tindakan untuk setiap masalah. Daftar dapat dicari lewat kotak "Cari penerbangan" (pencarian teks pada judul, rute, dan kode maskapai, digabung dengan tab, maskapai, dan rentang tanggal). Panel dan pencarian dihitung di peramban dari data baris; tanpa LLM. Bagian Rincian Skor menampilkan empat batang skor, masing-masing dengan rincian hitungan di bawahnya (Lengkap/Tidak Lengkap, Tidak Sesuai, Warning, Duplikat) supaya angka persen selalu punya konteks.
+Bagian temuan (judul tampilan "Detail Penerbangan") memakai 6 tab: Semua, Lengkap, Tidak Lengkap, Valid, Tidak Sesuai, Warning. Semua, Lengkap, Tidak Lengkap, Tidak Sesuai, dan Warning menelusuri baris bermasalah; tab Valid menelusuri baris bersih total dari daftar `valid_rows` (LENGKAP dan penanda isi Valid; baris tidak lengkap tidak ikut karena Valid menuntut kelengkapan). Setiap baris menampilkan DUA pil penanda (kelengkapan dan isi; nilai isi keempat "Tidak Dinilai" tampil netral abu-abu); ikon info di ujung kanan tiap baris membuka panel detail (klik di bagian lain baris tidak membuka apa pun): jumlah masalah, rute dan maskapai, daftar seluruh masalah ditulis setara (tanpa peringkat kepentingan), serta rekomendasi tindakan untuk setiap masalah. Daftar dapat dicari lewat kotak "Cari penerbangan" (pencarian teks pada judul, rute, dan kode maskapai, digabung dengan tab, maskapai, dan rentang tanggal). Panel dan pencarian dihitung di peramban dari data baris; tanpa LLM. Bagian Rincian Skor menampilkan empat batang skor, masing-masing dengan rincian hitungan di bawahnya (Lengkap/Tidak Lengkap, Tidak Sesuai, Warning, Duplikat) supaya angka persen selalu punya konteks.
 
 Kartu "Detail Kualitas Data Maskapai" muncul saat satu maskapai dipilih, berisi kesiapan pemberitahuan ke maskapai: **Breakdown Jenis Masalah** (grafik batang jumlah rekaman per jenis flag diurut menurut jumlah penerbangan terdampak, dengan daftar angka dan persentase di bawahnya), **Perbandingan dengan Rata-rata Semua Maskapai** (grafik batang berdampingan: nilai metrik maskapai terpilih di samping rata-rata semua maskapai, teks bawah menyebut selisih dalam poin), **Kemunculan Masalah per Hari** (grafik batang berapa hari dari periode masalah muncul pada maskapai ini, disertai rata-rata per hari; menandai kegagalan sistematis versus satu kali), **Kode Kebangsaan Paling Sering Salah** (grafik batang kode yang paling sering dikirim salah beserta jumlah entri dan persentasenya), dan di bagian bawah **Pesan untuk Maskapai** (teks templat berisi angka nyata: pembuka dengan total dan skor, lalu baris per jenis masalah dengan rekomendasinya). Semua angka dari run nyata; metrik yang tidak punya nilai (mis. Konsistensi untuk maskapai yang tidak pernah mengirim rincian) ditampilkan "tidak tersedia", bukan nol; data per hari diambil dari server saat hidup.
 
@@ -424,8 +424,8 @@ Skor Kualitas Data (angka pada gauge) = rata-rata keempat metrik dengan bobot sa
 Skor = (Kelengkapan + Kesesuaian + Kewajaran + Keunikan) / 4
 ```
 
-Contoh dari ekspor Agustus 2026 (rilis 13 Oktober 2026, versi celah ditutup): (82,5 + 73,5 + 96,4 + 97,3) / 4 = **87,4**.
-Catatan: metrik lama "Validitas" pensiun pada rilis ini karena mencampur aturan tertulis dan penilaian kewajaran; keduanya kini dipisah menjadi Kesesuaian dan Kewajaran, dan keduanya dihitung hanya dari rekaman yang dapat diperiksa. Nilai pembanding (rilis sebelumnya: kelengkapan 82,5, kesesuaian 73,2, kewajaran 91,7, skor 86,2; pra-rework: kelengkapan 79,9, validitas 57,9, konsistensi 98,1, unik 97,3, skor 83,3) disimpan di AGENTS.md. Kelengkapan naik dari 79,9 karena field numerik yang terisi tetapi bukan angka kini dihitung ada; Kewajaran naik dari 91,7 ke 96,4 karena rekaman tanpa input tidak lagi masuk penyebutnya.
+Contoh dari ekspor Agustus 2026 (rilis 13 Oktober 2026, versi celah ditutup): (82,5 + 73,2 + 91,7 + 97,3) / 4 = **86,2**.
+Catatan: metrik lama "Validitas" pensiun pada rilis ini karena mencampur aturan tertulis dan penilaian kewajaran; keduanya kini dipisah menjadi Kesesuaian dan Kewajaran, dan keduanya dihitung hanya dari rekaman yang dapat diperiksa. Nilai pembanding (rilis sebelumnya: kelengkapan 82,5, kesesuaian 73,2, kewajaran 91,7, skor 86,2; pra-rework: kelengkapan 79,9, validitas 57,9, konsistensi 98,1, unik 97,3, skor 83,3) disimpan di AGENTS.md. Kelengkapan naik dari 79,9 karena field numerik yang terisi tetapi bukan angka kini dihitung ada; Kewajaran dan Kesesuaian memakai penyebut "hanya yang dapat diperiksa" sehingga rekaman tanpa input tidak bisa lolos lewat penyebut.
 
 ---
 
