@@ -16,9 +16,8 @@ def main():
     path = write_snapshot(build(result, snapshot_meta(result)), config.SNAPSHOT_PATH)
 
     print(f"Record    : {k['total']:,}")
-    print(f"Valid     : {k['valid']:,}")
-    print(f"Warning   : {k['warning']:,} (di luar Invalid; termasuk Invalid: {k['warning_incl_invalid']:,})")
-    print(f"Invalid   : {k['invalid']:,}")
+    print(f"Kelengkapan: Lengkap {k['lengkap']:,} | Tidak Lengkap {k['tidak_lengkap']:,}")
+    print(f"Isi        : Valid {k['valid']:,} | Tidak Sesuai {k['tidak_sesuai']:,} | Warning {k['warning']:,}")
     print(f"Duplikat  : {k['duplikat']:,} baris")
     print(f"Pax       : {k['pax']:,}")
     print(f"Metrik    : {result['metrics']}")

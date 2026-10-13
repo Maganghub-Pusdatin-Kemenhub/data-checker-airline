@@ -25,6 +25,12 @@ RESULTS_DIR = Path(os.environ.get("RESULTS_DIR") or BACKEND_DIR / "results")
 FRONTEND_DIR = REPO_DIR / "frontend"
 SNAPSHOT_PATH = FRONTEND_DIR / "assets" / "js" / "dashboard-data.js"
 
+# Versi bentuk hasil pemeriksaan dan snapshot. Naikkan saat bentuknya berubah
+# supaya penjaga kesegaran startup tidak pernah menyajikan hasil bentuk lama.
+# v3: penanda Isi "Valid" menuntut LENGKAP; nilai keempat "Tidak Dinilai";
+#     metrik Kesesuaian/Kewajaran dihitung hanya dari rekaman yang dapat diperiksa.
+SCHEMA_VERSI = 3
+
 HUBNET_BASE_URL = os.environ.get("HUBNET_BASE_URL", "https://hubnet.kemenhub.go.id/backend/api")
 HUBNET_USER = os.environ.get("HUBNET_USER", "")
 HUBNET_PASS = os.environ.get("HUBNET_PASS", "")

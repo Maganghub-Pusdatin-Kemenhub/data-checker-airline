@@ -4,49 +4,92 @@ from domain.findings import PRIORITY
 
 FLAG_COLS = [p[0] for p in PRIORITY]
 
+METRIK = ["kelengkapan", "kesesuaian", "kewajaran", "keunikan"]
+
+
+def runnable(F):
+    """Subset rekaman yang pemeriksaannya benar-benar bisa dijalankan.
+
+    Kesesuaian hanya bermakna bila minimal satu input aturan tertulis ada
+    (durasi, rincian kebangsaan, atau salah satu field numerik). Kewajaran
+    hanya bermakna bila minimal satu input kewajaran ada (PCF, jarak,
+    kursi+penumpang, atau rincian). Rekaman tanpa input sama sekali
+    dikeluarkan dari penyebut supaya tidak bisa "lolos" dengan mengosongkan
+    data; bila subsetnya kosong, metriknya null (tidak tersedia), bukan 100.
+    """
+    ada_hour = ~F["MISS_HOUR"]
+    ada_detail = ~F["MISS_DETAIL"]
+    ada_num = ~F["MISS_DIST"] | ~F["MISS_PCF"] | ~F["MISS_SEAT"] | ~F["MISS_PAX"]
+    run_sesuai = ada_hour | ada_detail | ada_num
+    run_wajar = (~F["MISS_PCF"]) | (~F["MISS_DIST"]) | (~F["MISS_SEAT"] & ~F["MISS_PAX"]) | ada_detail
+    return run_sesuai, run_wajar
+
+
+def _share(s, base):
+    """Persentase dari basis yang dipilih; 0 basis berarti NaN (bukan 0)."""
+    if not base.any():
+        return float("nan")
+    return float(round(s[base].mean() * 100, 1))
+
 
 def build(df, F, nat=None):
+    """Tabel mutu per maskapai + rincian flag + kode kebangsaan paling sering salah.
+
+    Urutan baris deterministik: pax menurun, lalu kode maskapai menaik.
+    """
     g = df["airlines_id"]
-    kons = (1 - F.loc[F["DETAIL_PRESENT"], "SUM_MISMATCH"]
-            .groupby(df.loc[F["DETAIL_PRESENT"], "airlines_id"]).mean()) * 100
+    base = ~F["DUP"]
+    run_sesuai, run_wajar = runnable(F)
+    isi_valid = F["ISI"] == "Valid"
+    tidak_sesuai = F["ISI"] == "Tidak Sesuai"
+    tidak_wajar = F["ISI"] == "Warning"
+
+    def grup(s):
+        return s.groupby(g)
+
+    def bagian(mask, subset):
+        num = (mask & subset).groupby(g).sum()
+        den = subset.groupby(g).sum().replace(0, float("nan"))
+        return num / den * 100
+
     sc = pd.DataFrame({
         "flights": g.value_counts(),
         "pax": df.groupby("airlines_id")["PASSENGER_N"].sum(),
-        "valid_pct": F["VALID"].groupby(g).mean() * 100,
-        "warning_pct": F["HAS_WARNING"].groupby(g).mean() * 100,
-        "invalid_pct": F["HAS_INVALID"].groupby(g).mean() * 100,
-        "dup_rows": F["DUP"].groupby(g).sum().astype(int),
-        "lengkap_pct": (F["PASS_M"] & F["DETAIL_PRESENT"]).groupby(g).mean() * 100,
-        "validitas_pct": (~F["HAS_INVALID"] & F["NAT_ISO2"]).groupby(g).mean() * 100,
-        "unik_pct": 100 - F["DUP"].groupby(g).mean() * 100,
+        "lengkap": grup(F["LENGKAP"] & base).sum().astype(int),
+        "tidak_lengkap": grup(~F["LENGKAP"] & base).sum().astype(int),
+        "valid": grup(isi_valid & base).sum().astype(int),
+        "tidak_sesuai": grup(tidak_sesuai & base).sum().astype(int),
+        "warning": grup(tidak_wajar & base).sum().astype(int),
+        "dup_rows": grup(F["DUP"]).sum().astype(int),
+        "kelengkapan": grup(F["LENGKAP"] & base).sum() / grup(base).sum() * 100,
+        "kesesuaian": bagian((~tidak_sesuai) & base, base & run_sesuai),
+        "kewajaran": bagian((~tidak_wajar) & base, base & run_wajar),
+        "keunikan": 100 - grup(F["DUP"]).mean() * 100,
     })
-    sc["konsisten_pct"] = kons
-    sc["skor"] = sc[["lengkap_pct", "validitas_pct", "konsisten_pct", "unik_pct"]].mean(axis=1)
-    sc = sc.sort_values("pax", ascending=False).round(1)
+    sc["skor"] = sc[METRIK].mean(axis=1)
+    sc = sc.round(1)
     sc.index.name = "airline"
-    # Jumlah rekaman per flag untuk tiap maskapai (per baris berflag, termasuk
-    # rekaman Duplikat supaya sejalan dengan pembilang skor di atas). Dipakai
-    # breakdown jenis masalah dan pesan untuk maskapai pada dasbor.
-    sejajar = sc.index
+    out = sc.reset_index().sort_values(["pax", "airline"], ascending=[False, True],
+                                       kind="mergesort")
+    sejajar = pd.Index(out["airline"], name="airline")
     flag_counts = F[FLAG_COLS].groupby(df["airlines_id"]).sum().astype(int).reindex(sejajar)
-    out = sc.reset_index()
     out["flag_counts"] = [
         {c: int(flag_counts.at[a, c]) for c in FLAG_COLS}
-        for a in sc.index
+        for a in out["airline"]
     ]
     out["nationality_top"], out["nationality_bad_total"] = _nationality_top(
-        df, nat, list(sc.index))
+        df, nat, list(out["airline"]))
     return out
 
 
 def _nationality_top(df, nat, airlines, top_n=5):
     """Kode kebangsaan yang salah paling sering per maskapai.
 
-    Hanya entri yang gagal ISO2 yang dihitung; hasilnya daftar kode mentah
-    dengan jumlah entri, urut terbanyak, plus total entri salah per maskapai
-    (penyebut persentase di dasbor). Tanpa nat hasilnya kosong.
+    Hanya entri yang gagal ISO2 yang dihitung; urutan deterministik: jumlah
+    terbanyak dulu, lalu kode alfabetis (tie tidak boleh bergantung urutan
+    kedatangan data).
     """
-    if nat is None or nat.empty:
+    if nat is None or len(nat) == 0:
         return [[] for _ in airlines], [0 for _ in airlines]
     salah = nat[~nat["spec_ok"]].copy()
     if salah.empty:
@@ -57,11 +100,9 @@ def _nationality_top(df, nat, airlines, top_n=5):
     salah["airline"] = kode_maskapai[salah["idx"].to_numpy()]
     hasil, total = {}, {}
     for airline, sub in salah.groupby("airline"):
-        hasil[airline] = [
-            {"code": str(code), "entries": int(n)}
-            for code, n in sub["raw"].str.upper().replace("", "(kosong)")
-            .value_counts().head(top_n).items()
-        ]
+        counts = sub["raw"].str.upper().replace("", "(kosong)").value_counts()
+        urut = sorted(counts.items(), key=lambda kv: (-kv[1], str(kv[0])))[:top_n]
+        hasil[airline] = [{"code": str(c), "entries": int(n)} for c, n in urut]
         total[airline] = int(len(sub))
     return (
         [hasil.get(a, []) for a in airlines],
@@ -70,33 +111,50 @@ def _nationality_top(df, nat, airlines, top_n=5):
 
 
 def global_metrics(df, F):
+    """Empat skor Rincian Skor: satu skor per penanda.
+
+    Kelengkapan = porsi Lengkap; Kesesuaian = porsi bebas pelanggaran aturan
+    tertulis; Kewajaran = porsi bebas masalah kewajaran (termasuk jumlah
+    kebangsaan tidak cocok); Keunikan = porsi tanpa duplikat.
+    """
     base = ~F["DUP"]
-    det = base & F["DETAIL_PRESENT"]
+    run_sesuai, run_wajar = runnable(F)
     m = {
-        "kelengkapan": float(round((F.loc[base, "PASS_M"] & F.loc[base, "DETAIL_PRESENT"]).mean() * 100, 1)),
-        "validitas": float(round((~F.loc[base, "HAS_INVALID"] & F.loc[base, "NAT_ISO2"]).mean() * 100, 1)),
-        "konsistensi": float(round((1 - F.loc[det, "SUM_MISMATCH"].mean()) * 100, 1)),
-        "keunikan": float(round((1 - F["DUP"].mean()) * 100, 1)),
+        "kelengkapan": _share(F["LENGKAP"], base),
+        "kesesuaian": _share(F["ISI"] != "Tidak Sesuai", base & run_sesuai),
+        "kewajaran": _share(F["ISI"] != "Warning", base & run_wajar),
+        "keunikan": float(round((~F["DUP"]).mean() * 100, 1)),
     }
-    m["skor"] = float(round(sum(m.values()) / len(m), 1))
+    bagian = [v for v in m.values() if v is not None and not pd.isna(v)]
+    m["skor"] = float(round(sum(bagian) / len(bagian), 1)) if bagian else None
     return m
 
 
 def daily(df, F):
     day = df["FLT_DATE"].dt.date
-    det_idx = F.index[F["DETAIL_PRESENT"]]
-    kons_day = (1 - F.loc[det_idx, "SUM_MISMATCH"].groupby(day.loc[det_idx]).mean()) * 100
+    base = ~F["DUP"]
+    run_sesuai, run_wajar = runnable(F)
+    tidak_sesuai = F["ISI"] == "Tidak Sesuai"
+    tidak_wajar = F["ISI"] == "Warning"
+
+    def bagian(mask, subset):
+        num = (mask & subset).groupby(day).sum()
+        den = subset.groupby(day).sum().replace(0, float("nan"))
+        return num / den * 100
+
     out = pd.DataFrame({
         "total": F.groupby(day).size(),
         "pax": df.groupby(day)["PASSENGER_N"].sum(),
-        "valid": F["VALID"].groupby(day).sum(),
-        "warning": (F["HAS_WARNING"] & ~F["HAS_INVALID"]).groupby(day).sum(),
-        "invalid": F["HAS_INVALID"].groupby(day).sum(),
+        "lengkap": (F["LENGKAP"] & base).groupby(day).sum(),
+        "tidak_lengkap": (~F["LENGKAP"] & base).groupby(day).sum(),
+        "valid": ((F["ISI"] == "Valid") & base).groupby(day).sum(),
+        "tidak_sesuai": ((F["ISI"] == "Tidak Sesuai") & base).groupby(day).sum(),
+        "warning": ((F["ISI"] == "Warning") & base).groupby(day).sum(),
         "duplikat": F["DUP"].groupby(day).sum(),
-        "kelengkapan": (F["PASS_M"] & F["DETAIL_PRESENT"]).groupby(day).mean() * 100,
-        "validitas": (~F["HAS_INVALID"] & F["NAT_ISO2"]).groupby(day).mean() * 100,
+        "kelengkapan": (F["LENGKAP"] & base).groupby(day).sum() / base.groupby(day).sum() * 100,
+        "kesesuaian": bagian((~tidak_sesuai) & base, base & run_sesuai),
+        "kewajaran": bagian((~tidak_wajar) & base, base & run_wajar),
         "keunikan": 100 - F["DUP"].groupby(day).mean() * 100,
-        "konsistensi": kons_day,
     }).reset_index().rename(columns={"FLT_DATE": "tanggal"})
     out["tanggal"] = out["tanggal"].astype(str)
     return out.round(1).to_dict("records")
@@ -106,23 +164,30 @@ def _sanitize(rows):
     return [{k: (None if pd.isna(v) else v) for k, v in r.items()} for r in rows]
 
 
-GRID_INT = ["total", "pax", "valid", "warning", "invalid", "duplikat"]
+GRID_INT = ["total", "pax", "lengkap", "tidak_lengkap", "valid", "tidak_sesuai",
+            "warning", "duplikat"]
 
 
 def daily_by_airline(df, F):
-    """Deret harian per maskapai: kolom sama seperti daily() plus kolom airline.
+    """Deret harian per maskapai: kolom sama seperti daily() plus kolom airline
+    dan jumlah per flag tiap hari (bahan kartu kemunculan masalah per hari).
 
-    Sengaja memakai grid penuh (maskapai x tanggal): hari tanpa penerbangan
-    ikut tercatat dengan total 0 supaya klien bisa memotong rentang langsung.
-    Metrik persen sengaja dibiarkan NaN (bukan 0) pada hari kosong supaya tidak
-    membuat grafik tiruan turun ke nol. Konsistensi tetap NaN untuk maskapai yang
-    tidak pernah mengirim rincian kebangsaan (GA dan kawan-kawan), bukan 0.
+    Grid penuh (maskapai x tanggal): hari tanpa penerbangan tercatat total 0.
+    Metrik persen sengaja NaN pada hari kosong supaya grafik tidak turun ke 0
+    palsu; angka mark yang dihitung sudah mengecualikan duplikat, sama seperti
+    kpis, jadi hitungan per maskapai konsisten dengan daftar temuan.
     """
     day = df["FLT_DATE"].dt.date
     grp = df["airlines_id"]
-    det_idx = F.index[F["DETAIL_PRESENT"]]
-    kons = (1 - F.loc[det_idx, "SUM_MISMATCH"].groupby(
-        [df.loc[det_idx, "airlines_id"], day.loc[det_idx]]).mean()) * 100
+    base = ~F["DUP"]
+    run_sesuai, run_wajar = runnable(F)
+    tidak_sesuai = F["ISI"] == "Tidak Sesuai"
+    tidak_wajar = F["ISI"] == "Warning"
+
+    def bagian(mask, subset):
+        num = (mask & subset).groupby([grp, day]).sum()
+        den = subset.groupby([grp, day]).sum().replace(0, float("nan"))
+        return num / den * 100
 
     airlines = sorted(df["airlines_id"].dropna().unique())
     grid = pd.MultiIndex.from_product(
@@ -131,17 +196,17 @@ def daily_by_airline(df, F):
     dasar = {
         "total": F.groupby([grp, day]).size(),
         "pax": df.groupby([grp, day])["PASSENGER_N"].sum(),
-        "valid": F["VALID"].groupby([grp, day]).sum(),
-        "warning": (F["HAS_WARNING"] & ~F["HAS_INVALID"]).groupby([grp, day]).sum(),
-        "invalid": F["HAS_INVALID"].groupby([grp, day]).sum(),
+        "lengkap": (F["LENGKAP"] & base).groupby([grp, day]).sum(),
+        "tidak_lengkap": (~F["LENGKAP"] & base).groupby([grp, day]).sum(),
+        "valid": ((F["ISI"] == "Valid") & base).groupby([grp, day]).sum(),
+        "tidak_sesuai": ((F["ISI"] == "Tidak Sesuai") & base).groupby([grp, day]).sum(),
+        "warning": ((F["ISI"] == "Warning") & base).groupby([grp, day]).sum(),
         "duplikat": F["DUP"].groupby([grp, day]).sum(),
-        "kelengkapan": (F["PASS_M"] & F["DETAIL_PRESENT"]).groupby([grp, day]).mean() * 100,
-        "validitas": (~F["HAS_INVALID"] & F["NAT_ISO2"]).groupby([grp, day]).mean() * 100,
+        "kelengkapan": (F["LENGKAP"] & base).groupby([grp, day]).sum() / base.groupby([grp, day]).sum() * 100,
+        "kesesuaian": bagian((~tidak_sesuai) & base, base & run_sesuai),
+        "kewajaran": bagian((~tidak_wajar) & base, base & run_wajar),
         "keunikan": 100 - F["DUP"].groupby([grp, day]).mean() * 100,
-        "konsistensi": kons,
     }
-    # Jumlah rekaman per flag tiap hari: bahan kartu kader masalah per hari
-    # (mengetahui masalah sistematis vs satu kali pada dasbor maskapai).
     for flag in FLAG_COLS:
         dasar["flag_" + flag.lower()] = F[flag].groupby([grp, day]).sum()
     out = pd.DataFrame(dasar).reindex(grid)
@@ -154,6 +219,5 @@ def daily_by_airline(df, F):
     out["tanggal"] = out["tanggal"].astype(str)
     out = out.rename(columns={"airlines_id": "airline"})
     kolom_flag = ["flag_" + f.lower() for f in FLAG_COLS]
-    out = out[["airline", "tanggal"] + GRID_INT +
-              ["kelengkapan", "validitas", "keunikan", "konsistensi"] + kolom_flag]
+    out = out[["airline", "tanggal"] + GRID_INT + METRIK + kolom_flag]
     return _sanitize(out.round(1).to_dict("records"))

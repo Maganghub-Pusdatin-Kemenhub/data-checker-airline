@@ -3,8 +3,18 @@ import pandas as pd
 from domain.nationalities import ISO2, map_nationality
 
 NUM_COLS = ["DISTANCE", "PCF", "PASSENGER_SEAT", "PASSENGER", "IS_INTERNATIONAL"]
-MANDATORY = ["FLT_NUMBER", "FLT_DATE", "ORI", "DEST", "DISTANCE", "PCF",
-             "PASSENGER_SEAT", "PASSENGER", "AIRCRAFT_HOUR"]
+
+# Tiga keluarga flag yang sejalan dengan taksonomi dua penanda:
+# MISS_*   = penanda Kelengkapan (field wajib kosong)
+# FORMAT_* = penanda Isi, aturan tertulis pedoman dilanggar
+# WARN_*   = penanda Isi, penilaian kewajaran kami (tidak ada aturan tertulis)
+MISS_FLAGS = ["MISS_FLT_NUMBER", "MISS_FLT_DATE", "MISS_ORI", "MISS_DEST",
+              "MISS_DIST", "MISS_PCF", "MISS_HOUR", "MISS_SEAT", "MISS_PAX",
+              "MISS_DETAIL", "MISS_PAXNAT"]
+FORMAT_FLAGS = ["FORMAT_NAT", "FORMAT_HOUR", "FORMAT_NUM_DIST", "FORMAT_NUM_PCF",
+                "FORMAT_NUM_SEAT", "FORMAT_NUM_PAX", "FORMAT_NUM_PAXNAT"]
+WARN_FLAGS = ["WARN_PCF_ZERO", "WARN_DIST_ZERO", "WARN_PAX_OVER_SEAT",
+              "WARN_SUM_MISMATCH", "WARN_PAXNAT_NEG"]
 
 
 def _present(df, col):
@@ -17,50 +27,70 @@ def evaluate(df):
             df[c + "_N"] = pd.to_numeric(df[c], errors="coerce")
 
     F = pd.DataFrame(index=df.index)
-    F["FLT_NUMBER"] = _present(df, "FLT_NUMBER")
-    F["FLT_DATE"] = df["FLT_DATE"].notna()
-    F["ORI"] = _present(df, "ORI")
-    F["DEST"] = _present(df, "DEST")
-    F["DISTANCE"] = df["DISTANCE_N"].notna()
-    F["PCF"] = df["PCF_N"].notna()
-    F["PASSENGER_SEAT"] = df["PASSENGER_SEAT_N"].notna()
-    F["PASSENGER"] = df["PASSENGER_N"].notna()
-    F["AIRCRAFT_HOUR"] = df["AIRCRAFT_HOUR"].astype(str).str.strip().str.match(r"^\d{2}:\d{2}$")
-    F["DETAIL_PRESENT"] = df["PASSENGER_DETAIL"].notna()
+    hour = df["AIRCRAFT_HOUR"].astype(str).str.strip()
+    hour_present = df["AIRCRAFT_HOUR"].notna() & (hour != "")
+
+    # Penanda Kelengkapan. Field numerik yang terisi tetapi bukan angka dihitung
+    # ADA (pelanggarannya FORMAT_NUM_*, bukan kelengkapan); yang kosong MISS_*.
+    F["MISS_FLT_NUMBER"] = ~_present(df, "FLT_NUMBER")
+    F["MISS_FLT_DATE"] = df["FLT_DATE"].isna()
+    F["MISS_ORI"] = ~_present(df, "ORI")
+    F["MISS_DEST"] = ~_present(df, "DEST")
+    F["MISS_HOUR"] = ~hour_present
+    for nama, kolom in (("DIST", "DISTANCE"), ("PCF", "PCF"),
+                        ("SEAT", "PASSENGER_SEAT"), ("PAX", "PASSENGER")):
+        F["MISS_" + nama] = ~_present(df, kolom)
+        F["FORMAT_NUM_" + nama] = _present(df, kolom) & df[kolom + "_N"].isna()
+
+    # Detail dianggap ada hanya bila benar-benar berisi minimal satu entri;
+    # daftar kosong sama dengan tidak dikirim (masuk MISS_DETAIL).
+    detail = df["PASSENGER_DETAIL"]
+    jumlah_entri = detail.apply(lambda d: len(d) if isinstance(d, list) else 0)
+    ada_detail = detail.notna() & (jumlah_entri > 0)
+    F["MISS_DETAIL"] = ~ada_detail
 
     rows = []
-    for idx, det in enumerate(df["PASSENGER_DETAIL"]):
-        if det is None:
+    for idx, det in enumerate(detail):
+        if not isinstance(det, list):
             continue
         for d in det:
+            pv = d.get("PAX_NATIONALITY")
+            pax_present = pv is not None and str(pv).strip() not in ("", "nan", "NaN")
             rows.append({
                 "idx": idx,
                 "raw": str(d.get("NATIONALITY", "")).strip(),
-                "pax": pd.to_numeric(d.get("PAX_NATIONALITY"), errors="coerce"),
+                "pax": pd.to_numeric(pv, errors="coerce"),
+                "pax_present": pax_present,
             })
     nat = pd.DataFrame(rows)
+    if nat.empty:
+        nat = pd.DataFrame(columns=["idx", "raw", "pax", "pax_present"])
     nat["spec_ok"] = nat["raw"].str.upper().isin(ISO2)
     nat["mapped"] = nat["raw"].map(map_nationality)
-    nat["pax_ok"] = nat["pax"].notna() & (nat["pax"] >= 0)
-    iso_all = nat.groupby("idx")["spec_ok"].all().reindex(df.index).eq(True)
-    pax_all = nat.groupby("idx")["pax_ok"].all().reindex(df.index).eq(True)
-    F["NAT_ISO2"] = F["DETAIL_PRESENT"] & iso_all
+    nat["pax_notnum"] = nat["pax_present"] & nat["pax"].isna()
+    nat["pax_negatif"] = nat["pax"].notna() & (nat["pax"] < 0)
+    idx = nat["idx"] if len(nat) else pd.Series(dtype=int)
+    iso_all = nat["spec_ok"].groupby(idx).all().reindex(df.index).eq(True)
+    pax_all = nat["pax_present"].groupby(idx).all().reindex(df.index).eq(True)
+    pax_notnum = nat["pax_notnum"].groupby(idx).any().reindex(df.index).eq(True)
+    pax_neg = nat["pax_negatif"].groupby(idx).any().reindex(df.index).eq(True)
 
-    hour = df["AIRCRAFT_HOUR"].astype(str).str.strip()
-    hour_present = df["AIRCRAFT_HOUR"].notna() & (hour != "")
-    F["INV_PCF_ZERO"] = df["PCF_N"].notna() & (df["PCF_N"] <= 0)
-    F["INV_DIST_ZERO"] = df["DISTANCE_N"] == 0
-    F["WARN_MISS_DIST"] = df["DISTANCE_N"].isna()
-    F["WARN_MISS_PCF"] = df["PCF_N"].isna()
-    F["WARN_HOUR_NULL"] = ~hour_present
-    F["WARN_HOUR_MALF"] = hour_present & ~hour.str.match(r"^\d{2}:\d{2}$")
-    F["HOUR_NEGATIVE"] = hour.str.contains("-", regex=False)
-    F["WARN_MISS_DETAIL"] = ~F["DETAIL_PRESENT"]
-    F["WARN_NAT"] = F["DETAIL_PRESENT"] & ~iso_all
-    F["WARN_PAXNAT"] = F["DETAIL_PRESENT"] & ~pax_all
-    F["PASS_M"] = F[MANDATORY].all(axis=1)
+    # Penanda Isi: pelanggaran aturan tertulis. NATIONALITY kosong juga masuk
+    # FORMAT_NAT karena aturan tertulisnya menuntut kode ISO2 pada field wajib.
+    F["FORMAT_NAT"] = ada_detail & ~iso_all
+    F["FORMAT_HOUR"] = hour_present & ~hour.str.match(r"^\d{2}:\d{2}$")
+    F["FORMAT_NUM_PAXNAT"] = ada_detail & pax_notnum
+    F["MISS_PAXNAT"] = ada_detail & ~pax_all
 
-    det_sum = nat.groupby("idx")["pax"].sum().reindex(df.index)
-    F["SUM_MISMATCH"] = F["DETAIL_PRESENT"] & (det_sum.fillna(-1) != df["PASSENGER_N"])
+    # Penanda Isi: kewajaran (jarak/PCF nol, penumpang melebihi kursi, jumlah
+    # kebangsaan tidak cocok, jumlah per kebangsaan negatif).
+    F["WARN_PCF_ZERO"] = df["PCF_N"].notna() & (df["PCF_N"] <= 0)
+    F["WARN_DIST_ZERO"] = df["DISTANCE_N"] == 0
+    F["WARN_PAX_OVER_SEAT"] = (df["PASSENGER_N"].notna() & df["PASSENGER_SEAT_N"].notna()
+                               & (df["PASSENGER_N"] > df["PASSENGER_SEAT_N"]))
+    F["WARN_PAXNAT_NEG"] = ada_detail & pax_neg
+
+    det_sum = nat["pax"].groupby(idx).sum().reindex(df.index) if len(nat) else pd.Series(index=df.index, dtype=float)
+    F["WARN_SUM_MISMATCH"] = ada_detail & (det_sum.fillna(-1) != df["PASSENGER_N"])
 
     return F, nat

@@ -163,6 +163,10 @@ body { overflow-x: hidden; }
 .status-pill.invalid { background:#ed6666; color:#7f2525; }
 .status-pill.warning { background:#f5cf52; color:#8b6911; }
 .status-pill.valid { background:#85c88e; color:#275b30; }
+.status-pill.lengkap { background:#cbd5e1; color:#334155; }
+.status-pill.tidak-lengkap { background:#ed6666; color:#7f2525; }
+.status-pill.tidak-sesuai { background:#9db8c9; color:#1e3e52; }
+.status-pill.tidak-dinilai { background:#e2e8f0; color:#64748b; }
 
 .social {
   display:flex;

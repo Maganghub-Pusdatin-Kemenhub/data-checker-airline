@@ -135,22 +135,22 @@
           <small class=" mt-5 text-slate-400 text-xs text-justify"> Total data penerbangan </small>
         </div>
         <div class="kpi-card">
+          <span>Lengkap</span>
+          <strong id="kpiLengkap">1.912.640</strong>
+          <small id="kpiLengkapPct" class="text-slate-500">94,9%</small>
+          <small class="text-slate-400 text-xs text-justify"> Semua field wajib terisi; tidak menilai kebenaran isi </small>
+        </div>
+        <div class="kpi-card">
           <span>Valid</span>
           <strong id="kpiValid">1.912.640</strong>
           <small id="kpiValidPct" class="text-green-600">94,9%</small>
-          <small class="text-slate-400 text-xs text-justify"> Data yang valid dan sesuai dengan kriteria </small>
-        </div>
-        <div class="kpi-card">
-          <span>Invalid</span>
-          <strong id="kpiInvalid">22.841</strong>
-          <small id="kpiInvalidPct" class="text-red-600">5,1%</small>
-          <small class="text-slate-400 text-xs text-justify"> Data yang tidak valid atau tidak sesuai dengan kriteria </small>
+          <small class="text-slate-400 text-xs text-justify"> Isi data bersih: tidak melanggar format maupun kewajaran </small>
         </div>
         <div class="kpi-card">
           <span>Warning</span>
           <strong id="kpiWarning">78.901</strong>
-          <small id="kpiWarningPct" class="text-red-600">3,9%</small>
-          <small class="text-slate-400 text-xs text-justify"> Data yang memiliki peringatan atau potensi masalah </small>
+          <small id="kpiWarningPct" class="text-amber-600">3,9%</small>
+          <small class="text-slate-400 text-xs text-justify"> Isi taat aturan tertulis, tetapi angkanya tidak wajar </small>
         </div>
         <div class="kpi-card">
           <span>Duplikat</span>
@@ -201,11 +201,11 @@
             </span>
             <span class="flex items-center gap-1">
               <i class="legend-dot bg-[#39737a]"></i>
-              Validitas Data
+              Kesesuaian Data
             </span>
             <span class="flex items-center gap-1">
               <i class="legend-dot bg-[#9c92a3]"></i>
-              Konsistensi Data
+              Kewajaran Data
             </span>
             <span class="flex items-center gap-1">
               <i class="legend-dot bg-[#1e152a]"></i>
@@ -229,21 +229,26 @@
           </div>
           <b>95</b>
         </div>
+        <p id="infoKelengkapan" class="pl-0 text-[11px] text-slate-400"></p>
 
-        <div class="score-row" data-metric="validitas">
-          <span>Validitas</span>
+        <div class="score-row" data-metric="kesesuaian">
+          <span>Kesesuaian</span>
           <div class="score-line">
             <i style="width:100%"></i>
           </div>
           <b>100</b>
         </div>
-        <div class="score-row" data-metric="konsistensi">
-          <span>Konsistensi</span>
+        <p id="infoKesesuaian" class="pl-0 text-[11px] text-slate-400"></p>
+
+        <div class="score-row" data-metric="kewajaran">
+          <span>Kewajaran</span>
           <div class="score-line">
             <i style="width:73%"></i>
           </div>
           <b>73</b>
         </div>
+        <p id="infoKewajaran" class="pl-0 text-[11px] text-slate-400"></p>
+
         <div class="score-row" data-metric="keunikan">
           <span>Keunikan</span>
           <div class="score-line">
@@ -251,6 +256,7 @@
           </div>
           <b>80</b>
         </div>
+        <p id="infoKeunikan" class="pl-0 text-[11px] text-slate-400"></p>
       </div>
     </section>
 
@@ -330,8 +336,10 @@
           <h2 class="section-title">Detail Penerbangan</h2>
           <div class="flex gap-1 text-[11px]">
             <button type="button" class="finding-tab active" aria-pressed="true" data-filter="all"> Semua </button>
+            <button type="button" class="finding-tab" aria-pressed="false" data-filter="lengkap">  Lengkap </button>
+            <button type="button" class="finding-tab" aria-pressed="false" data-filter="tidak-lengkap">  Tidak Lengkap </button>
             <button type="button" class="finding-tab" aria-pressed="false" data-filter="valid">  Valid </button>
-            <button type="button" class="finding-tab" aria-pressed="false" data-filter="invalid">  Invalid </button>
+            <button type="button" class="finding-tab" aria-pressed="false" data-filter="tidak-sesuai">  Tidak Sesuai </button>
             <button  type="button" class="finding-tab"  aria-pressed="false" data-filter="warning">  Warning  </button>
           </div>
           

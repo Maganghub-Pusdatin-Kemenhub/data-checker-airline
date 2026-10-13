@@ -36,13 +36,15 @@ def trends(period="day"):
     else:
         return daily
     agg = df.groupby("kunci").agg(
-        total=("total", "sum"), pax=("pax", "sum"), valid=("valid", "sum"),
-        warning=("warning", "sum"), invalid=("invalid", "sum"), duplikat=("duplikat", "sum"),
+        total=("total", "sum"), pax=("pax", "sum"), lengkap=("lengkap", "sum"),
+        tidak_lengkap=("tidak_lengkap", "sum"), valid=("valid", "sum"),
+        tidak_sesuai=("tidak_sesuai", "sum"), warning=("warning", "sum"),
+        duplikat=("duplikat", "sum"),
     )
     # Metrik persen dirata-rata berbobot jumlah record per hari (cara hitung
     # yang sama seperti frontend); hari tanpa nilai metrik (null) terabaikan,
     # bukan dianggap 0.
-    for col in ("kelengkapan", "validitas", "keunikan", "konsistensi"):
+    for col in ("kelengkapan", "kesesuaian", "kewajaran", "keunikan"):
         w = df["total"].where(df[col].notna(), 0)
         num = (df[col].fillna(0) * w).groupby(df["kunci"]).sum()
         den = w.groupby(df["kunci"]).sum().replace(0, float("nan"))
@@ -65,27 +67,33 @@ def daily_by_airline(airline=None):
     return [r for r in run.get("daily_by_airline", []) if r.get("airline") == airline]
 
 
-def findings(status=None, airline=None, q=None, from_date=None, to_date=None, offset=0, limit=25):
+def findings(mark=None, airline=None, q=None, from_date=None, to_date=None, offset=0, limit=25):
     """Satu halaman temuan: filter lebih dulu, potong belakangan.
 
-    Filter (status, maskapai, rentang tanggal) dijalankan atas daftar lengkap,
-    jadi `total` adalah angka sebenarnya, bukan jumlah potongan sampel. Paging
-    murni server-side; klien hanya menerima baris halaman yang diminta.
+    Filter (mark, maskapai, rentang tanggal, pencarian) dijalankan atas daftar
+    lengkap, jadi `total` adalah angka sebenarnya, bukan sampel. `mark` adalah
+    nilai penanda: lengkap, tidak-lengkap, valid, tidak-sesuai, warning.
+    Tab valid membaca daftar valid_rows (isi Valid, termasuk baris yang tidak
+    lengkap tetapi isinya bersih); mark lain membaca daftar masalah.
     """
     run = _latest()
     if not run:
         return {"rows": [], "total": 0, "offset": 0, "limit": limit, "pages": 0}
     limit = max(1, min(int(limit or 25), 200))
     offset = max(0, int(offset or 0))
-    # Tab Valid menelusuri baris bersih dari daftar valid_rows; tab lain
-    # tetap membaca daftar masalah. Filter dan paging sama persis.
-    source = run.get("valid_rows", []) if status == "valid" else run.get("findings", [])
+    source = run.get("valid_rows", []) if mark == "valid" else run.get("findings", [])
     # Pencarian bebas: pencocokan bagian teks pada judul, rute, dan kode
     # maskapai; dijalankan sebelum dipotong supaya total tetap sebenarnya.
     ql = (q or "").strip().lower()
     out = []
     for f in source:
-        if status and status not in ("all", "") and f["status"].lower() != status.lower():
+        if mark == "lengkap" and not f.get("lengkap"):
+            continue
+        if mark == "tidak-lengkap" and f.get("lengkap"):
+            continue
+        if mark == "tidak-sesuai" and f.get("isi") != "Tidak Sesuai":
+            continue
+        if mark == "warning" and f.get("isi") != "Warning":
             continue
         if airline and airline not in ALL_AIRLINES and f["airline"] != airline:
             continue
@@ -103,7 +111,8 @@ def findings(status=None, airline=None, q=None, from_date=None, to_date=None, of
             "flt_date": tgl,
             "airline": f["airline"],
             "route": f["route"],
-            "status": f["status"],
+            "lengkap": bool(f.get("lengkap", True)),
+            "isi": f.get("isi", "Valid"),
             "detail": f["detail"],
             "flags": f.get("flags", []),
             "problems": f.get("problems", []),

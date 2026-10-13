@@ -95,23 +95,26 @@ function windowView() {
     return {
       kpis: {
         total, base: Math.max(0, total - dup), pax: sum('pax'),
-        valid: sum('valid'), warning: sum('warning'), invalid: sum('invalid'), duplikat: dup,
+        lengkap: sum('lengkap'), tidak_lengkap: sum('tidak_lengkap'),
+        valid: sum('valid'), tidak_sesuai: sum('tidak_sesuai'),
+        warning: sum('warning'), duplikat: dup,
         periode: 'seluruh periode'
       },
       metrics: row ? {
-        kelengkapan: row.lengkap_pct, validitas: row.validitas_pct,
-        konsistensi: row.konsisten_pct, keunikan: row.unik_pct, skor: row.skor
+        kelengkapan: row.kelengkapan, kesesuaian: row.kesesuaian,
+        kewajaran: row.kewajaran, keunikan: row.keunikan, skor: row.skor
       } : null,
       daily: rows
     };
   }
   const sum = (k) => rows.reduce((s, r) => s + (Number(r[k]) || 0), 0);
   const total = sum('total'), pax = sum('pax');
-  const valid = sum('valid'), warning = sum('warning'), invalid = sum('invalid');
+  const lengkap = sum('lengkap'), tidakLengkap = sum('tidak_lengkap');
+  const valid = sum('valid'), tidakSesuai = sum('tidak_sesuai'), warning = sum('warning');
   const dup = sum('duplikat');
   const base = Math.max(0, total - dup);
   // Rata-rata berbobot per record; metrik null (maskapai tanpa rincian
-  // kebangsaan) dilewati, jadi Konsistensi tetap "-", bukan 0.
+  // kebangsaan) dilewati, jadi nilainya "-", bukan 0.
   const wavg = (k) => {
     let ws = 0, wt = 0;
     for (const r of rows) {
@@ -122,30 +125,35 @@ function windowView() {
     }
     return wt ? +(ws / wt).toFixed(1) : null;
   };
-  const kelengkapan = wavg('kelengkapan'), validitas = wavg('validitas');
-  const konsistensi = wavg('konsistensi'), keunikan = wavg('keunikan');
-  const parts = [kelengkapan, validitas, konsistensi, keunikan].filter(v => v !== null);
+  const kelengkapan = wavg('kelengkapan'), kesesuaian = wavg('kesesuaian');
+  const kewajaran = wavg('kewajaran'), keunikan = wavg('keunikan');
+  const parts = [kelengkapan, kesesuaian, kewajaran, keunikan].filter(v => v !== null);
   const skor = parts.length ? +(parts.reduce((a, b) => a + b, 0) / parts.length).toFixed(1) : null;
   return {
     kpis: {
-      total, base, pax, valid, warning, invalid, duplikat: dup,
+      total, base, pax, lengkap, tidak_lengkap: tidakLengkap,
+      valid, tidak_sesuai: tidakSesuai, warning, duplikat: dup,
       periode: `${rows[0].tanggal} s.d. ${rows[rows.length - 1].tanggal}`
     },
-    metrics: { kelengkapan, validitas, konsistensi, keunikan, skor },
+    metrics: { kelengkapan, kesesuaian, kewajaran, keunikan, skor },
     daily: rows
   };
 }
 
+let SCOPE_KPIS = null;
+
 function renderKpis(k = D?.kpis) {
   if (!k) return;
+  SCOPE_KPIS = k;
   const p = (v) => Number(v).toLocaleString('id-ID', { maximumFractionDigits: 1 });
+  const basis = Math.max(1, k.base);
   setText('kpiTotal', fmt(k.total));
+  setText('kpiLengkap', fmt(k.lengkap));
+  setText('kpiLengkapPct', `${p(k.lengkap / basis * 100)}%`);
   setText('kpiValid', fmt(k.valid));
-  setText('kpiValidPct', `${p(k.valid / k.base * 100)}%`);
-  setText('kpiInvalid', fmt(k.invalid));
-  setText('kpiInvalidPct', `${p(k.invalid / k.base * 100)}%`);
+  setText('kpiValidPct', `${p(k.valid / basis * 100)}%`);
   setText('kpiWarning', fmt(k.warning));
-  setText('kpiWarningPct', `${p(k.warning / k.base * 100)}%`);
+  setText('kpiWarningPct', `${p(k.warning / basis * 100)}%`);
   setText('kpiDup', fmt(k.duplikat));
   setText('kpiDupPct', `${p(k.duplikat / k.total * 100)}% dari total`);
 }
@@ -186,16 +194,28 @@ function renderScoreRows(m = D?.metrics) {
     const v = m[row.dataset.metric];
     const bar = row.querySelector('.score-line i');
     const b = row.querySelector('b');
-    // null = metrik tidak terdefinisi (mis. konsistensi tanpa rincian
-    // kebangsaan): tampilkan "-", bukan batang kosong dari nilai lama.
+    // null = metrik tidak terdefinisi (mis. tanpa rincian kebangsaan):
+    // tampilkan "-", bukan batang kosong dari nilai lama.
     if (v === undefined || v === null) {
       if (bar) bar.style.width = '0%';
       if (b) b.textContent = '-';
-      return;
+    } else {
+      if (bar) bar.style.width = `${Math.max(2, Math.min(100, v))}%`;
+      if (b) b.textContent = String(v).replace('.', ',');
     }
-    if (bar) bar.style.width = `${Math.max(2, Math.min(100, v))}%`;
-    if (b) b.textContent = String(v).replace('.', ',');
   });
+  // Rincian hitungan di bawah tiap batang: apa yang menahan skornya.
+  const k = SCOPE_KPIS || D?.kpis;
+  if (k) {
+    setText('infoKelengkapan',
+      `Lengkap ${fmt(k.lengkap)} · Tidak Lengkap ${fmt(k.tidak_lengkap)} rekaman`);
+    setText('infoKesesuaian',
+      `Tidak Sesuai ${fmt(k.tidak_sesuai)} rekaman`);
+    setText('infoKewajaran',
+      `Warning ${fmt(k.warning)} rekaman (termasuk jumlah kebangsaan tidak cocok)`);
+    setText('infoKeunikan',
+      `Duplikat ${fmt(k.duplikat)} baris`);
+  }
 }
 
 let charts = {};
@@ -213,10 +233,13 @@ function renderCharts(rows = null) {
     const d = new Date(r.tanggal + 'T00:00:00');
     return `${d.getDate()} ${BULAN_SINGKAT[d.getMonth() + 1]}`;
   });
-  const validPct = data.map(r => r.total ? +(r.valid / r.total * 100).toFixed(1) : 0);
+  const validPct = data.map(r => {
+    const basis = Math.max(1, (Number(r.total) || 0) - (Number(r.duplikat) || 0));
+    return +(r.valid / basis * 100).toFixed(1);
+  });
   const lengkapPct = data.map(r => r.kelengkapan);
-  const validitasPct = data.map(r => r.validitas);
-  const konsistPct = data.map(r => r.konsistensi);
+  const kesesuaianPct = data.map(r => r.kesesuaian);
+  const kewajaranPct = data.map(r => r.kewajaran);
   const unikPct = data.map(r => r.keunikan);
 
   charts.quality = new Chart(document.getElementById('qualityTrend'), {
@@ -226,9 +249,9 @@ function renderCharts(rows = null) {
       datasets: [
         { label: 'Kelengkapan Data', data: lengkapPct, borderColor: '#cf8c48', tension: .35, pointRadius: 0, borderWidth: 3,
           pointHitRadius: 48, pointHoverRadius: 4, pointHoverBorderWidth: 2, pointHoverBackgroundColor: '#fff', pointHoverBorderColor: '#cf8c48' },
-        { label: 'Validitas Data', data: validitasPct, borderColor: '#39737a', tension: .35, pointRadius: 0, borderWidth: 3,
+        { label: 'Kesesuaian Data', data: kesesuaianPct, borderColor: '#39737a', tension: .35, pointRadius: 0, borderWidth: 3,
           pointHitRadius: 48, pointHoverRadius: 4, pointHoverBorderWidth: 2, pointHoverBackgroundColor: '#fff', pointHoverBorderColor: '#39737a' },
-        { label: 'Konsistensi Data', data: konsistPct, borderColor: '#9c92a3', tension: .35, pointRadius: 0, borderWidth: 3,
+        { label: 'Kewajaran Data', data: kewajaranPct, borderColor: '#9c92a3', tension: .35, pointRadius: 0, borderWidth: 3,
           pointHitRadius: 48, pointHoverRadius: 4, pointHoverBorderWidth: 2, pointHoverBackgroundColor: '#fff', pointHoverBorderColor: '#9c92a3' },
         { label: 'Keunikan Data', data: unikPct, borderColor: '#1e152a', tension: .35, pointRadius: 0, borderWidth: 3,
           pointHitRadius: 48, pointHoverRadius: 4, pointHoverBorderWidth: 2, pointHoverBackgroundColor: '#fff', pointHoverBorderColor: '#1e152a' }
@@ -301,10 +324,10 @@ function renderCharts(rows = null) {
           const m = (v) => (v === null || v === undefined || Number.isNaN(v)) ? '-' : pct(v);
           return [
             `Skor ${m(a.skor)}`,
-            `Kelengkapan ${m(a.lengkap_pct)}`,
-            `Validitas ${m(a.validitas_pct)}`,
-            `Konsistensi ${m(a.konsisten_pct)}`,
-            `Keunikan ${m(a.unik_pct)}`
+            `Kelengkapan ${m(a.kelengkapan)}`,
+            `Kesesuaian ${m(a.kesesuaian)}`,
+            `Kewajaran ${m(a.kewajaran)}`,
+            `Keunikan ${m(a.keunikan)}`
           ];
         } } }
       },
@@ -366,31 +389,41 @@ function renderScopeLabels() {
 // Wording panel detail per temuan: kesimpulan pendek dari kode flag yang
 // dibawa tiap baris; tanpa LLM, tanpa angka buatan.
 const REKOMENDASI = {
-  INV_PCF_ZERO: 'Periksa bobot rata-rata penumpang pada sumber data; PCF tidak boleh 0 atau negatif, lalu kirim ulang data yang benar.',
-  INV_DIST_ZERO: 'Periksa jarak penerbangan pada sumber data; jarak 0 km tidak mungkin, lalu kirim ulang data yang benar.',
-  WARN_MISS_DETAIL: 'Kirim rincian kebangsaan penumpang yang lengkap pada pengiriman berikutnya.',
-  WARN_NAT: 'Ganti kode kebangsaan dengan kode ISO 3166-1 Alpha-2 yang sesuai.',
-  SUM_MISMATCH: 'Cocokkan jumlah penumpang per kebangsaan dengan total penumpang pada data sumber.',
-  WARN_MISS_DIST: 'Lengkapi kolom jarak penerbangan (DISTANCE) pada data sumber.',
-  WARN_MISS_PCF: 'Lengkapi kolom bobot penumpang (PCF) pada data sumber.',
-  WARN_HOUR_NULL: 'Lengkapi durasi penerbangan (AIRCRAFT_HOUR) dengan format HH:MM.',
-  WARN_HOUR_MALF: 'Perbaiki format durasi penerbangan menjadi HH:MM.',
-  WARN_PAXNAT: 'Periksa jumlah penumpang per kebangsaan; tidak boleh kosong atau negatif.'
+  MISS_FLT_NUMBER: 'Lengkapi nomor penerbangan pada data sumber.',
+  MISS_FLT_DATE: 'Lengkapi tanggal penerbangan pada data sumber.',
+  MISS_ORI: 'Lengkapi kode bandara asal pada data sumber.',
+  MISS_DEST: 'Lengkapi kode bandara tujuan pada data sumber.',
+  MISS_DIST: 'Lengkapi kolom jarak penerbangan (DISTANCE) pada data sumber.',
+  MISS_PCF: 'Lengkapi kolom bobot penumpang (PCF) pada data sumber.',
+  MISS_HOUR: 'Lengkapi durasi penerbangan (AIRCRAFT_HOUR) dengan format HH:MM.',
+  MISS_SEAT: 'Lengkapi jumlah kursi (PASSENGER_SEAT) pada data sumber.',
+  MISS_PAX: 'Lengkapi jumlah penumpang (PASSENGER) pada data sumber.',
+  MISS_DETAIL: 'Kirim rincian kebangsaan penumpang yang lengkap pada pengiriman berikutnya.',
+  MISS_PAXNAT: 'Lengkapi jumlah penumpang per kebangsaan pada rincian pengiriman.',
+  FORMAT_NAT: 'Ganti kode kebangsaan dengan kode ISO 3166-1 Alpha-2 yang sesuai.',
+  FORMAT_HOUR: 'Perbaiki durasi penerbangan menjadi format HH:MM.',
+  FORMAT_NUM_DIST: 'Perbaiki jarak penerbangan; isi dengan angka, bukan teks.',
+  FORMAT_NUM_PCF: 'Perbaiki bobot penumpang (PCF); isi dengan angka, bukan teks.',
+  FORMAT_NUM_SEAT: 'Perbaiki jumlah kursi; isi dengan angka, bukan teks.',
+  FORMAT_NUM_PAX: 'Perbaiki jumlah penumpang; isi dengan angka, bukan teks.',
+  FORMAT_NUM_PAXNAT: 'Perbaiki jumlah penumpang per kebangsaan; isi dengan angka, bukan teks.',
+  WARN_PCF_ZERO: 'Periksa bobot rata-rata penumpang pada sumber data; nilai 0 atau negatif tidak wajar.',
+  WARN_DIST_ZERO: 'Periksa jarak penerbangan pada sumber data; jarak 0 km tidak wajar.',
+  WARN_PAX_OVER_SEAT: 'Cocokkan jumlah penumpang dengan kapasitas kursi pada sumber data.',
+  WARN_SUM_MISMATCH: 'Cocokkan jumlah penumpang per kebangsaan dengan total penumpang pada data sumber.',
+  WARN_PAXNAT_NEG: 'Periksa jumlah penumpang per kebangsaan; nilai negatif tidak wajar.'
 };
-const REKOMENDASI_PER_STATUS = {
-  invalid: 'Perbaiki data pada sumbernya, lalu lakukan pemeriksaan ulang.',
-  warning: 'Lengkapi atau perbaiki kolom yang ditandai, lalu lakukan pemeriksaan ulang.',
-  valid: 'Tidak ada tindakan yang diperlukan.'
-};
-const LABEL_PANEL = {
-  invalid: 'Perlu Perbaikan',
-  warning: 'Perlu Verifikasi',
-  valid: 'Valid'
+const REKOMENDASI_ISI = {
+  'Tidak Sesuai': 'Perbaiki isi yang ditandai agar sesuai aturan tertulis, lalu kirim ulang.',
+  Warning: 'Konfirmasi atau perbaiki isi yang tidak wajar, lalu kirim ulang.',
+  'Tidak Dinilai': 'Lengkapi field yang kosong terlebih dahulu; pemeriksaan isi menyusul setelah data lengkap.',
+  Valid: 'Tidak ada tindakan yang diperlukan.'
 };
 const IKON_PANEL = {
-  invalid: 'bg-red-100 text-red-600',
-  warning: 'bg-amber-100 text-amber-600',
-  valid: 'bg-green-100 text-green-600'
+  'Tidak Sesuai': 'bg-sky-100 text-sky-700',
+  Warning: 'bg-amber-100 text-amber-600',
+  'Tidak Dinilai': 'bg-slate-100 text-slate-500',
+  Valid: 'bg-green-100 text-green-600'
 };
 const findingsState = { offset: 0, limit: 20, total: 0, pages: 1, sampleOnly: false, filterKey: '', token: 0, q: '' };
 
@@ -413,7 +446,7 @@ async function loadFindings() {
     offset: String(findingsState.offset),
     limit: String(findingsState.limit)
   });
-  if (statusTab !== 'all') params.set('status', statusTab);
+  if (statusTab !== 'all') params.set('mark', statusTab);
   if (airline !== 'Semua Maskapai') params.set('airline', airline);
   if (findingsState.q) params.set('q', findingsState.q);
   if (start) params.set('from_date', start);
@@ -440,13 +473,16 @@ async function loadFindings() {
     // akhir, server mengembalikan halaman terakhir dan kita ikut menyamakan.
     findingsState.offset = page.offset || 0;
   } else {
-    // Tab Valid membaca daftar baris Valid dari snapshot; tab lain daftar masalah.
+    // Tab Valid membaca daftar baris isi-Valid dari snapshot; tab lain daftar masalah.
     const sumber = statusTab === 'valid' && Array.isArray(D.valid_rows) ? D.valid_rows : D.findings;
     const all = sumber.filter(f => {
       if (airline !== 'Semua Maskapai' && f.airline !== airline) return false;
       if (f.flt_date && start && f.flt_date < start) return false;
       if (f.flt_date && end && f.flt_date > end) return false;
-      if (statusTab !== 'all' && f.status.toLowerCase() !== statusTab) return false;
+      if (statusTab === 'lengkap' && !f.lengkap) return false;
+      if (statusTab === 'tidak-lengkap' && f.lengkap) return false;
+      if (statusTab === 'tidak-sesuai' && f.isi !== 'Tidak Sesuai') return false;
+      if (statusTab === 'warning' && f.isi !== 'Warning') return false;
       // Pencarian di snapshot: bidang sama dengan di server (judul, rute, kode).
       const q = findingsState.q;
       if (q && !(f.title || '').toLowerCase().includes(q) &&
@@ -467,28 +503,32 @@ async function loadFindings() {
   findingsState.sampleOnly = sampleOnly;
 
   wrap.innerHTML = rows.map(f => {
-    const st = f.status.toLowerCase();
-    // Semua masalah setara: semuanya dijalankan sebagai daftar, tanpa yang
-    // disebut utama. Baris lama tanpa problems jatuh ke satu baris detail.
-    const masalah = Array.isArray(f.problems) && f.problems.length ? f.problems : [String(f.detail || f.status)];
+    // Dua penanda: kelengkapan (netral/merah) dan isi (hijau/biru/amber).
+    // Semua masalah setara: dijalankan sebagai daftar, tanpa yang disebut utama.
+    const masalah = Array.isArray(f.problems) && f.problems.length ? f.problems : [String(f.detail || f.isi || '')];
     const reks = (Array.isArray(f.flags) ? f.flags : []).map(k => REKOMENDASI[k]).filter(Boolean);
-    const daftarRek = reks.length ? reks : (REKOMENDASI_PER_STATUS[st] ? [REKOMENDASI_PER_STATUS[st]] : []);
+    const daftarRek = reks.length ? reks : (REKOMENDASI_ISI[f.isi] ? [REKOMENDASI_ISI[f.isi]] : []);
     const jumlah = masalah.length === 1 ? '1 masalah' : `${masalah.length} masalah`;
+    const bersihTotal = !!f.lengkap && f.isi === 'Valid';
+    const pilKel = f.lengkap ? 'lengkap' : 'tidak-lengkap';
+    const pilIsi = { 'Valid': 'valid', 'Tidak Sesuai': 'tidak-sesuai', 'Warning': 'warning', 'Tidak Dinilai': 'tidak-dinilai' }[f.isi] || 'valid';
+    const ikon = IKON_PANEL[f.isi] || IKON_PANEL.Warning;
     return `
-    <div class="finding-item" data-status="${st}">
+    <div class="finding-item" data-lengkap="${!!f.lengkap}" data-isi="${f.isi || 'Valid'}">
       <div class="finding-row">
         <div>
           <p class="text-base font-medium text-navy">${f.title} (${f.airline})</p>
           <p class="text-[11px] text-slate-500">${f.detail}</p>
         </div>
-        <span class="flex items-center gap-2">
+        <span class="flex shrink-0 items-center gap-2">
           <button type="button" class="finding-detail-btn flex h-8 w-8 items-center justify-center rounded-full text-blue-500 transition hover:bg-blue-50 hover:text-blue-700 active:scale-90" aria-expanded="false" title="Lihat detail penerbangan">
             <svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" class="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
               <circle cx="12" cy="12" r="9"></circle>
               <path stroke-linecap="round" stroke-linejoin="round" d="M12 11v5m0-8h.01"></path>
             </svg>
           </button>
-          <span class="status-pill ${st}">${f.status}</span>
+          <span class="status-pill ${pilKel} w-28 text-center whitespace-nowrap">${f.lengkap ? 'Lengkap' : 'Tidak Lengkap'}</span>
+          <span class="status-pill ${pilIsi} w-28 text-center whitespace-nowrap">${f.isi || 'Valid'}</span>
         </span>
       </div>
       <div class="finding-detail hidden mb-3 rounded-xl border border-slate-200 bg-white p-4">
@@ -497,22 +537,25 @@ async function loadFindings() {
             <h3 class="text-base font-semibold text-navy">Kesimpulan Analisis Data</h3>
             <p class="mt-1 text-xs text-slate-500">Ringkasan hasil pemeriksaan data penerbangan</p>
           </div>
-          <span class="status-pill ${st}">${LABEL_PANEL[st] || f.status}</span>
+          <span class="flex shrink-0 items-center gap-2">
+            <span class="status-pill ${pilKel} w-28 text-center whitespace-nowrap">${f.lengkap ? 'Lengkap' : 'Tidak Lengkap'}</span>
+            <span class="status-pill ${pilIsi} w-28 text-center whitespace-nowrap">${f.isi || 'Valid'}</span>
+          </span>
         </div>
         <div class="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div class="flex items-center gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3">
-            <div class="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg ${IKON_PANEL[st] || IKON_PANEL.warning}">
+            <div class="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg ${ikon}">
               <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
                 <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v4m0 4h.01M10.3 3.86 1.82 18.5A1.75 1.75 0 0 0 3.34 21h17.32a1.75 1.75 0 0 0 1.52-2.5L13.7 3.86a1.96 1.96 0 0 0-3.4 0Z"/>
               </svg>
             </div>
             <div>
-              <p class="text-base font-semibold leading-tight text-navy">${st === 'valid' ? 'Tidak ada masalah' : jumlah}</p>
-              <p class="mt-1 text-xs text-slate-500">${st === 'valid' ? 'Hasil pemeriksaan' : 'Temuan tercatat'}</p>
+              <p class="text-base font-semibold leading-tight text-navy">${bersihTotal ? 'Tidak ada masalah' : jumlah}</p>
+              <p class="mt-1 text-xs text-slate-500">${bersihTotal ? 'Hasil pemeriksaan' : 'Temuan tercatat'}</p>
             </div>
           </div>
           <div class="flex items-center gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3">
-            <div class="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg ${IKON_PANEL[st] || IKON_PANEL.warning}">
+            <div class="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg ${ikon}">
               <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
                 <path stroke-linecap="round" stroke-linejoin="round" d="M12 3v18m-7-5 7 5 7-5M5 8l7-5 7 5"/>
               </svg>
@@ -525,9 +568,10 @@ async function loadFindings() {
         </div>
         <div class="mt-4">
           <h4 class="text-sm font-semibold text-navy">Ringkasan</h4>
-          ${st === 'valid'
+          ${bersihTotal
             ? `<p class="mt-1.5 text-sm leading-relaxed text-slate-600">${masalah[0]}</p>`
             : `<ul class="mt-1.5 space-y-1 list-disc pl-5 text-sm leading-relaxed text-slate-600">${masalah.map(m => `<li>${m}</li>`).join('')}</ul>`}
+          ${f.isi === 'Tidak Dinilai' ? '<p class="mt-2 text-xs text-slate-500">Catatan: sebagian pemeriksaan isi belum bisa dijalankan karena field yang kosong; lengkapi dulu, penilaian isi menyusul.</p>' : ''}
         </div>
         ${daftarRek.length ? `
         <div class="mt-4 rounded-lg border border-blue-100 bg-blue-50/70 p-3">
@@ -578,14 +622,14 @@ const BULAN_PENUH = ["", "Januari", "Februari", "Maret", "April", "Mei", "Juni",
   "Juli", "Agustus", "September", "Oktober", "November", "Desember"];
 const NAMA_METRIK = {
   kelengkapan: 'kelengkapan data',
-  validitas: 'kesesuaian isi data',
-  konsistensi: 'kecocokan jumlah penumpang per kebangsaan',
+  kesesuaian: 'kesesuaian format dan kode',
+  kewajaran: 'kewajaran isi data',
   keunikan: 'pencatatan ganda'
 };
-const METRIK_KOSONG = { kelengkapan: null, validitas: null, konsistensi: null, keunikan: null, skor: null };
+const METRIK_KOSONG = { kelengkapan: null, kesesuaian: null, kewajaran: null, keunikan: null, skor: null };
 
 function skorHari(r) {
-  const parts = [r.kelengkapan, r.validitas, r.konsistensi, r.keunikan]
+  const parts = [r.kelengkapan, r.kesesuaian, r.kewajaran, r.keunikan]
     .filter(x => x !== null && x !== undefined && !Number.isNaN(x));
   return parts.length ? parts.reduce((a, b) => a + b, 0) / parts.length : null;
 }
@@ -695,8 +739,10 @@ async function ensureScopeRows() {
 // Papan kosong untuk jendela tanpa data: semua angka dibersihkan, bukan
 // ditinggalkan dari filter sebelumnya.
 function renderEmptyBoard() {
-  ['kpiTotal', 'kpiValid', 'kpiInvalid', 'kpiWarning', 'kpiDup'].forEach(id => setText(id, '-'));
-  ['kpiValidPct', 'kpiInvalidPct', 'kpiWarningPct', 'kpiDupPct'].forEach(id => setText(id, ''));
+  ['kpiTotal', 'kpiLengkap', 'kpiValid', 'kpiWarning', 'kpiDup'].forEach(id => setText(id, '-'));
+  ['kpiLengkapPct', 'kpiValidPct', 'kpiWarningPct', 'kpiDupPct'].forEach(id => setText(id, ''));
+  ['infoKelengkapan', 'infoKesesuaian', 'infoKewajaran', 'infoKeunikan'].forEach(id => setText(id, ''));
+  SCOPE_KPIS = null;
   setText('gaugeValue', '-');
   setText('gaugeLabel', '');
   const pointer = document.getElementById('gaugePointer');
@@ -993,35 +1039,66 @@ document.getElementById('findingSearch')?.addEventListener('keydown', (e) => {
 // maskapai, tren harian saat server hidup, dan pesan perangkum di bawah.
 
 const ALASAN_FLAG = {
-  INV_PCF_ZERO: 'Bobot rata-rata penumpang 0 kg (mustahil)',
-  INV_DIST_ZERO: 'Jarak penerbangan 0 km (mustahil)',
-  WARN_MISS_DETAIL: 'Rincian kebangsaan penumpang tidak dikirim',
-  WARN_NAT: 'Kode kebangsaan tidak sesuai standar ISO2',
-  SUM_MISMATCH: 'Jumlah kebangsaan tidak sama dengan total penumpang',
-  WARN_MISS_DIST: 'Jarak penerbangan kosong',
-  WARN_MISS_PCF: 'Bobot penumpang (PCF) kosong',
-  WARN_HOUR_NULL: 'Durasi penerbangan kosong',
-  WARN_HOUR_MALF: 'Format durasi penerbangan tidak sesuai',
-  WARN_PAXNAT: 'Jumlah penumpang per kebangsaan kosong atau negatif'
+  MISS_FLT_NUMBER: 'Nomor penerbangan kosong',
+  MISS_FLT_DATE: 'Tanggal penerbangan kosong atau tidak terbaca',
+  MISS_ORI: 'Kode bandara asal kosong',
+  MISS_DEST: 'Kode bandara tujuan kosong',
+  MISS_DIST: 'Jarak penerbangan kosong',
+  MISS_PCF: 'Bobot penumpang (PCF) kosong',
+  MISS_HOUR: 'Durasi penerbangan kosong',
+  MISS_SEAT: 'Jumlah kursi kosong',
+  MISS_PAX: 'Jumlah penumpang kosong',
+  MISS_DETAIL: 'Rincian kebangsaan penumpang tidak dikirim',
+  MISS_PAXNAT: 'Jumlah penumpang per kebangsaan kosong',
+  FORMAT_NAT: 'Kode kebangsaan tidak sesuai standar ISO2',
+  FORMAT_HOUR: 'Format durasi penerbangan tidak sesuai HH:MM',
+  FORMAT_NUM_DIST: 'Jarak penerbangan terisi tetapi bukan angka',
+  FORMAT_NUM_PCF: 'Bobot penumpang (PCF) terisi tetapi bukan angka',
+  FORMAT_NUM_SEAT: 'Jumlah kursi terisi tetapi bukan angka',
+  FORMAT_NUM_PAX: 'Jumlah penumpang terisi tetapi bukan angka',
+  FORMAT_NUM_PAXNAT: 'Jumlah penumpang per kebangsaan bukan angka',
+  WARN_PCF_ZERO: 'Bobot rata-rata penumpang 0 kg atau negatif (tidak wajar)',
+  WARN_DIST_ZERO: 'Jarak penerbangan 0 km (tidak wajar)',
+  WARN_PAX_OVER_SEAT: 'Jumlah penumpang melebihi kapasitas kursi',
+  WARN_SUM_MISMATCH: 'Jumlah kebangsaan tidak sama dengan total penumpang',
+  WARN_PAXNAT_NEG: 'Jumlah penumpang per kebangsaan negatif'
 };
 
 // Label pendek untuk sumbu grafik (label penuh ditulis di teks bawah).
 const SINGKAT_FLAG = {
-  INV_PCF_ZERO: 'PCF 0',
-  INV_DIST_ZERO: 'Jarak 0',
-  WARN_MISS_DETAIL: 'Rincian kebangsaan',
-  WARN_NAT: 'Kode bukan ISO2',
-  SUM_MISMATCH: 'Jumlah tak cocok',
-  WARN_MISS_DIST: 'Jarak kosong',
-  WARN_MISS_PCF: 'PCF kosong',
-  WARN_HOUR_NULL: 'Durasi kosong',
-  WARN_HOUR_MALF: 'Durasi tak sesuai',
-  WARN_PAXNAT: 'PAX kebangsaan'
+  MISS_FLT_NUMBER: 'Nomor penerbangan',
+  MISS_FLT_DATE: 'Tanggal',
+  MISS_ORI: 'Asal kosong',
+  MISS_DEST: 'Tujuan kosong',
+  MISS_DIST: 'Jarak kosong',
+  MISS_PCF: 'PCF kosong',
+  MISS_HOUR: 'Durasi kosong',
+  MISS_SEAT: 'Kursi kosong',
+  MISS_PAX: 'Penumpang kosong',
+  MISS_DETAIL: 'Rincian kebangsaan',
+  MISS_PAXNAT: 'PAX kebangsaan kosong',
+  FORMAT_NAT: 'Kode bukan ISO2',
+  FORMAT_HOUR: 'Durasi tak sesuai',
+  FORMAT_NUM_DIST: 'Jarak bukan angka',
+  FORMAT_NUM_PCF: 'PCF bukan angka',
+  FORMAT_NUM_SEAT: 'Kursi bukan angka',
+  FORMAT_NUM_PAX: 'Penumpang bukan angka',
+  FORMAT_NUM_PAXNAT: 'PAX keb. bukan angka',
+  WARN_PCF_ZERO: 'PCF 0/negatif',
+  WARN_DIST_ZERO: 'Jarak 0',
+  WARN_PAX_OVER_SEAT: 'PAX > kursi',
+  WARN_SUM_MISMATCH: 'Jumlah tak cocok',
+  WARN_PAXNAT_NEG: 'PAX keb. negatif'
 };
 
-const FLAG_DAFTAR = ['INV_PCF_ZERO', 'INV_DIST_ZERO', 'WARN_MISS_DETAIL', 'WARN_NAT',
-  'SUM_MISMATCH', 'WARN_MISS_DIST', 'WARN_MISS_PCF', 'WARN_HOUR_NULL',
-  'WARN_HOUR_MALF', 'WARN_PAXNAT'];
+const FLAG_DAFTAR = [
+  'MISS_FLT_NUMBER', 'MISS_FLT_DATE', 'MISS_ORI', 'MISS_DEST', 'MISS_DIST',
+  'MISS_PCF', 'MISS_HOUR', 'MISS_SEAT', 'MISS_PAX', 'MISS_DETAIL', 'MISS_PAXNAT',
+  'FORMAT_NAT', 'FORMAT_HOUR', 'FORMAT_NUM_DIST', 'FORMAT_NUM_PCF',
+  'FORMAT_NUM_SEAT', 'FORMAT_NUM_PAX', 'FORMAT_NUM_PAXNAT',
+  'WARN_PCF_ZERO', 'WARN_DIST_ZERO', 'WARN_PAX_OVER_SEAT',
+  'WARN_SUM_MISMATCH', 'WARN_PAXNAT_NEG'
+];
 
 // Grafik bantu: batang horizontal sederhana, satu warna, tanpa legenda.
 // Tinggi kotak menyesuaikan jumlah baris supaya label tidak bertumpuk.
@@ -1124,10 +1201,10 @@ function renderVsArmada(row, kode) {
   if (!box) return;
   const armada = (D && D.metrics) || {};
   const pasangan = [
-    ['Kelengkapan', row.lengkap_pct, armada.kelengkapan],
-    ['Validitas', row.validitas_pct, armada.validitas],
-    ['Konsistensi', row.konsisten_pct, armada.konsistensi],
-    ['Keunikan', row.unik_pct, armada.keunikan]
+    ['Kelengkapan', row.kelengkapan, armada.kelengkapan],
+    ['Kesesuaian', row.kesesuaian, armada.kesesuaian],
+    ['Kewajaran', row.kewajaran, armada.kewajaran],
+    ['Keunikan', row.keunikan, armada.keunikan]
   ];
   const cvs = document.getElementById('airlineVsFleetChart');
   const chartBox = document.getElementById('airlineVsFleetChartBox');
@@ -1262,7 +1339,7 @@ function renderPesanMaskapai(row, kode) {
   }
   const butir = daftar.map(([flag, n]) => {
     const bagian = row.flights ? (n / row.flights) * 100 : null;
-    const rek = REKOMENDASI[flag] || REKOMENDASI_PER_STATUS[flag.toLowerCase()] || '';
+    const rek = REKOMENDASI[flag] || REKOMENDASI_ISI.Warning || '';
     return fmt(n) + ' penerbangan' + (bagian == null ? '' : ' (' + pct(bagian) + ')') + ': ' +
       (ALASAN_FLAG[flag] || flag) + '.' + (rek ? ' ' + rek : '');
   });

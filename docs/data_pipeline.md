@@ -39,7 +39,7 @@ Orkestratornya adalah `backend/src/services/check_service.py` (fungsi `run_check
 
 1. **Memuat (0)**: berkas ekspor dibaca penuh (tahap E di atas).
 2. **Aturan spesifikasi (15)**: `domain/spec_rules.py` menghasilkan flag per aturan untuk setiap rekaman: field wajib kosong, format `AIRCRAFT_HOUR`, `NATIONALITY` bukan ISO 3166-1 Alpha-2, nilai mustahil (`DISTANCE == 0`, `PCF <= 0`), jumlah penumpang per kebangsaan, dan lainnya.
-3. **Pelabelan (45)**: `domain/labels.py` menggabungkan flag menjadi kelas mutu tiap rekaman sesuai taksonomi pada `design.md` bagian 7: **Invalid** (nilai mustahil), **Warning** (tidak lengkap atau isi tidak wajar), **Valid**, dan **Duplikat** (kunci penerbangan muncul lebih dari satu kali; dicatat terpisah dan dikeluarkan dari himpunan kelas lainnya).
+3. **Pelabelan (45)**: `domain/labels.py` menghitung DUA penanda mutu tiap rekaman sesuai taksonomi pada `design.md` bagian 7: penanda **Kelengkapan** (Lengkap atau Tidak Lengkap) dan penanda **Isi** (Valid, Tidak Sesuai, atau Warning); **Duplikat** (kunci penerbangan muncul lebih dari satu kali) dihitung terpisah dan tidak masuk penanda mana pun.
 4. **Skor dan tren (55)**: `domain/scorecard.py` menghitung 4 metrik Rincian Skor (Kelengkapan, Validitas, Konsistensi, Keunikan), Skor Kualitas Data (rata-rata sama berat dari 4 metrik), tabel mutu per maskapai, dan deret harian (gabungan serta per maskapai).
 5. **Temuan (70)**: `domain/findings.py`, fungsi `build()` dan `build_valid()`, mengubah rekaman berlabel menjadi baris siap tampil. Setiap baris membawa **seluruh masalahnya** (`problems` dan `flags`) yang ditulis setara tanpa peringkat; status baris adalah kelas taksonomi, bukan hasil penilaian kepentingan. Rekaman Valid dikumpulkan terpisah sebagai `valid_rows` untuk tab Valid di Detail Temuan.
 6. **Insight (85)**: `domain/insights.py` menyusun kalimat ringkasan tingkat run. Saat ini teks kesimpulan pada dasbor dihitung ulang di peramban dari tampilan aktif dan tidak memakai modul ini; modul tetap dipelihara untuk kelengkapan hasil run.
@@ -55,7 +55,7 @@ Bila satu tahap gagal, pemeriksaan berhenti dengan pesan yang jelas, hasil lama 
 - **`backend/results/runs/run-<waktu>.json`**: arsip per pemeriksaan yang menyimpan sampel ringan (paling banyak N baris per maskapai) supaya folder arsip tidak menggembung.
 - Seluruh folder `backend/results/` gitignored; cadangan cukup dengan menyalin folder tersebut (lihat `runbook.md`).
 
-Selanjutnya `backend/src/export/dashboard_data.py` menulis **snapshot** `frontend/assets/js/dashboard-data.js` (`window.DASHBOARD_DATA`): hasil ringkas untuk dasbor. Snapshot ini di-commit dengan sengaja supaya klon baru tetap menampilkan data nyata tanpa menjalankan backend. Jika data sumber berubah, snapshot dibuat ulang dengan `python backend/jobs/export_snapshot.py`, dan tidak pernah disunting manual.
+Selanjutnya `backend/src/export/dashboard_data.py` menulis **snapshot** `frontend/assets/js/dashboard-data.js` (`window.DASHBOARD_DATA`): hasil ringkas untuk dasbor. Snapshot ini di-commit dengan sengaja supaya klon baru tetap menampilkan data nyata tanpa menjalankan backend. Jika data sumber berubah, snapshot dibuat ulang dengan `python backend/jobs/export_snapshot.py`, dan tidak pernah disunting manual. Sejak rilis taksonomi, keluarannya deterministik (murni fungsi isi data: stempel waktu dari isi rekaman, urutan dengan `id` sebagai kunci sekunder, ditulis hanya bila berubah, LF eksplisit) dan membawa `meta.schema`.
 
 ## 5. Penyajian Hasil
 
@@ -75,7 +75,7 @@ Selanjutnya `backend/src/export/dashboard_data.py` menulis **snapshot** `fronten
 - Satu pemeriksaan membangun ulang seluruh hasil dari seluruh berkas sumber; tidak ada perhitungan parsial.
 - Satu proses pekerja; HTTP 409 melindungi dari pemeriksaan ganda.
 - Hasil disimpan sebagai JSON, bukan basis data.
-- Tidak ada antrian pekerjaan, retensi berlapis, maupun lapisan kesegaran sumber; semuanya dinyatakan pada catatan di bawah.
+- Tidak ada antrian pekerjaan maupun retensi berlapis. Lapisan kesegaran sumber sudah berjalan untuk sumber berkas: startup server melewati build bila `latest.json` ada, skema cocok, dan catatan berkas sumber (mtime + ukuran) tidak berubah; probe HUBNET menyusul saat sumber API aktif.
 
 ## 8. Catatan Kesiapan Naik Skala
 
@@ -85,7 +85,7 @@ Daftar ini sengaja ringkas: rujukan arah, bukan rencana eksekusi. Bila volume da
 2. **Gabungkan hasil per tanggal** menjadi ringkasan tren, sehingga beban pemeriksaan harian sebanding dengan data hari itu saja, bukan seluruh periode.
 3. **Pasang retensi arsip `runs/`** (simpan arsip berapa lama, kapan pembersihan) bila frekuensi pemeriksaan dipercepat.
 4. **Pisahkan proses pekerja pemeriksaan dari proses API** bila pemeriksaan perlu berjalan tanpa berbagi proses dengan penyajian dasbor.
-5. **Tambah lapisan kesegaran sumber** (waktu perubahan berkas, atau probe HUBNET) agar dasbor tegas menunjukkan data dari sumber mana dan seberapa segar.
+5. **Tambah lapisan kesegaran sumber**: bagian berkas sudah jalan (penjaga startup memakai mtime + ukuran; stempel isi data tersimpan di hasil); bagian probe HUBNET menyusul saat sumber API aktif.
 
 ## 9. Batas
 

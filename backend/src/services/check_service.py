@@ -1,4 +1,5 @@
 from datetime import datetime
+from pathlib import Path
 import threading
 
 import config
@@ -74,14 +75,15 @@ def run_check(data_path=None, df=None, source="file"):
         kpis = {
             "total": int(len(df)),
             "base": int(base.sum()),
-            "valid": int((F["VALID"] & base).sum()),
-            "warning": int((F["HAS_WARNING"] & ~F["HAS_INVALID"] & base).sum()),
-            "warning_incl_invalid": int((F["HAS_WARNING"] & base).sum()),
-            "invalid": int((F["HAS_INVALID"] & base).sum()),
+            "lengkap": int((F["LENGKAP"] & base).sum()),
+            "tidak_lengkap": int((~F["LENGKAP"] & base).sum()),
+            "valid": int(((F["ISI"] == "Valid") & base).sum()),
+            "tidak_sesuai": int(((F["ISI"] == "Tidak Sesuai") & base).sum()),
+            "warning": int(((F["ISI"] == "Warning") & base).sum()),
             "duplikat": int(F["DUP"].sum()),
             "pax": int(df["PASSENGER_N"].sum()),
             "periode": f"{df['FLT_DATE'].min():%Y-%m}",
-            "total_findings": int(((F["HAS_INVALID"] | F["HAS_WARNING"]) & base).sum()),
+            "total_findings": int((((~F["LENGKAP"]) | (F["ISI"] != "Valid")) & base).sum()),
         }
 
         # flag_counts dan nationality_top berupa kontainer utuh: dilewatkan
@@ -92,10 +94,32 @@ def run_check(data_path=None, df=None, source="file"):
             return None if pd.isna(v) else v
 
         sc_rows = [{k: _bersih(v) for k, v in r.items()} for r in sc.to_dict("records")]
+
+        # Stempel isi data: waktu pengiriman terakhir yang benar-benar ada di
+        # rekaman (ref_id, Unix ms), bukan mtime berkas. Sama persis di copy
+        # file mana pun, jadi artifact hasil build tetap deterministik.
+        if "ref_id" in df.columns and pd.to_numeric(df["ref_id"], errors="coerce").notna().any():
+            cap = pd.to_datetime(int(pd.to_numeric(df["ref_id"], errors="coerce").max()),
+                                 unit="ms", utc=True)
+            sumber_stempel = cap.strftime("%Y-%m-%dT%H:%M:%SZ")
+        else:
+            sumber_stempel = ""
+
+        # Catatan berkas sumber untuk penjaga kesegaran startup (hanya untuk
+        # sumber berkas; sumber API mengurus kesegarannya sendiri nanti).
+        sumber_meta = None
+        if source == "file":
+            p = Path(data_path or config.DATA_FILE)
+            if p.exists():
+                st = p.stat()
+                sumber_meta = {"file": p.name, "mtime_ns": st.st_mtime_ns, "size": st.st_size}
         result = {
             "run_id": datetime.now().strftime("run-%Y%m%dT%H%M%S"),
             "started": started,
             "source": source,
+            "schema": config.SCHEMA_VERSI,
+            "sumber_stempel": sumber_stempel,
+            "sumber_meta": sumber_meta,
             "kpis": kpis,
             "metrics": metrics,
             "daily": daily,

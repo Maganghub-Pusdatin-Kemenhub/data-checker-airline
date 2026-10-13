@@ -11,7 +11,15 @@ from services import report_service
 
 
 def _build_data_on_startup():
-    """Server selalu membangun data sebelum melayani: tanpa hasil ada = tanpa NaN."""
+    """Bangun data sebelum melayani, kecuali hasil lama masih segar.
+
+    Sejak rilis taksonomi: bila latest.json ada, versi skemanya cocok, dan
+    catatan berkas sumber (mtime + ukuran) masih sama, build dilewati dan
+    server langsung melayani hasil lama. Berkas data hilang tetap menolak
+    start; tanpa hasil sama sekali tetap build wajib. Pemeriksaan memakai
+    mtime hanya sebagai deteksi perubahan berkas; identitas keluaran tetap
+    stempel isi data (sumber_stempel).
+    """
     logger = logging.getLogger("uvicorn.error")
     if not Path(config.DATA_FILE).exists():
         raise SystemExit(
@@ -19,14 +27,25 @@ def _build_data_on_startup():
             "Letakkan berkas ekspor JSON di backend/data/ atau arahkan DATA_FILE di backend/.env,"
             " lalu jalankan server lagi."
         )
+    from storage import load_latest
     from services.check_service import run_check
     from export.dashboard_data import build, snapshot_meta, write_snapshot
+
+    lama = load_latest()
+    if lama and lama.get("schema") == config.SCHEMA_VERSI and lama.get("sumber_meta"):
+        st = Path(config.DATA_FILE).stat()
+        catatan = lama["sumber_meta"]
+        if catatan.get("file") == Path(config.DATA_FILE).name \
+                and catatan.get("mtime_ns") == st.st_mtime_ns \
+                and catatan.get("size") == st.st_size:
+            logger.info("Berkas data tidak berubah dan skema cocok; melewati build startup.")
+            return
 
     result = run_check(source="startup")
     write_snapshot(build(result, snapshot_meta(result)), config.SNAPSHOT_PATH)
     k = result["kpis"]
     logger.info(f"Data dibangun saat startup (run {result['run_id']}): "
-                f"{k['total']:,} record, {k['valid']:,} valid, skor {result['metrics']['skor']}%.")
+                f"{k['total']:,} record, skor {result['metrics']['skor']}%.")
 
 
 @asynccontextmanager
@@ -67,7 +86,7 @@ def daily(airline: str | None = None):
 
 @app.get("/api/findings")
 def findings(
-    status: str | None = None,
+    mark: str | None = None,
     airline: str | None = None,
     q: str | None = None,
     from_date: str | None = None,
@@ -76,7 +95,7 @@ def findings(
     limit: int = 25,
 ):
     return report_service.findings(
-        status=status, airline=airline, q=q, from_date=from_date,
+        mark=mark, airline=airline, q=q, from_date=from_date,
         to_date=to_date, offset=offset, limit=limit,
     )
 
