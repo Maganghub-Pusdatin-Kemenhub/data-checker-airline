@@ -275,12 +275,34 @@
         </p>
       </section>
 
-      <!-- Detail Data -->
-       <section class="dashboard-card mt-3">
-        <h2 class="section-title">Detail Data</h2>
-        <p id="analysisText" class="mt-1 text-sm leading-relaxed text-slate-600">
-          Detail data mencakup informasi penerbangan, jumlah penumpang, kapasitas kursi, serta status validitas dan konsistensi data. Data ini dapat digunakan untuk melakukan evaluasi lebih lanjut terhadap kualitas data yang tersedia.
-      </section>
+      
+        <!-- Detail data Grafik Maskapai -->
+        <section id="airlineDetailCard"
+          class="dashboard-card mt-6 hidden px-5 py-5 md:px-7 md:py-6">
+          <div class="mb-5">
+            <h2 class="section-title">Detail Kualitas Data Maskapai</h2>
+            <p id="airlineDetailSubtitle" class="mt-1 text-xs text-slate-500">  Analisis kualitas data maskapai terpilih  </p>
+          </div>
+         <div class="grid grid-cols-1 gap-7 md:grid-cols-2 md:gap-0">
+
+            <!-- Kiri: Pie Chart -->
+            <div class="md:border-r md:border-slate-200 md:pr-6">  Skor Kualitas Data  </h3>
+              <div class="mx-auto mt-4 h-[240px] max-w-[300px]">
+                <canvas id="airlinePieChart"></canvas>
+              </div>
+            </div>
+
+            <!-- Kanan: Diagram Batang -->
+            <div class="md:pl-6">
+              <h3 class="text-center text-sm font-semibold text-slate-700">  Perbandingan Indikator Kualitas </h3>
+              <div class="mt-4 h-[240px] w-full">
+                <canvas id="airlineBarChart"></canvas>
+              </div>
+            </div>
+
+          </div>
+        </section>
+
 
       <!-- Findings -->
       <section class="dashboard-card mt-3">
@@ -293,6 +315,14 @@
             <button  type="button" class="finding-tab"  aria-pressed="false" data-filter="warning">  Warning  </button>
           </div>
           
+
+          <!-- icon info -->
+          <span class="inline-flex items-center gap-1.5">
+            <svg xmlns="http://www.w3.org/2000/svg"  class="h-5 w-5 shrink-0 text-blue-500"  fill="none"  viewBox="0 0 24 24"  stroke="currentColor" stroke-width="2" >
+              <circle cx="12" cy="12" r="9" />
+              <path stroke-linecap="round"  stroke-linejoin="round"  d="M12 11v5m0-8h.01" />
+            </svg>
+          </span>
 
 
         <!-- Search Bar -->

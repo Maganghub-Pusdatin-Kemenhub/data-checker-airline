@@ -1063,3 +1063,159 @@ document.addEventListener('DOMContentLoaded', function () {
   // Tampilkan data awal
   renderFindings();
 });
+
+
+
+const airlineSelect = document.getElementById('airlineSelect');
+const detailCard = document.getElementById('airlineDetailCard');
+
+let airlinePie = null;
+let airlineBar = null;
+
+// Contoh data ilustratif per maskapai
+const airlineChartData = {
+  GA: {
+    name: 'Garuda Indonesia',
+    pie: [92, 8],
+    bar: [95, 92, 88, 93]
+  },
+  QG: {
+    name: 'Citilink',
+    pie: [85, 15],
+    bar: [88, 85, 81, 86]
+  },
+  JT: {
+    name: 'Lion Air',
+    pie: [78, 22],
+    bar: [82, 78, 74, 79]
+  }
+};
+
+function renderAirlineCharts() {
+  if (!airlineSelect || !detailCard) return;
+
+  const selected = airlineSelect.value;
+
+  // Sembunyikan jika semua maskapai dipilih
+  if (!selected || ['all', 'semua'].includes(selected.toLowerCase())) {
+    detailCard.classList.add('hidden');
+    return;
+  }
+
+  const data = airlineChartData[selected];
+
+  // Sembunyikan jika data maskapai tidak ditemukan
+  if (!data) {
+    detailCard.classList.add('hidden');
+    return;
+  }
+
+  detailCard.classList.remove('hidden');
+
+  document.getElementById('airlineDetailSubtitle').textContent =
+    `Analisis kualitas data — ${data.name}`;
+
+  // Hapus grafik sebelumnya agar tidak bertumpuk
+  if (airlinePie) airlinePie.destroy();
+  if (airlineBar) airlineBar.destroy();
+
+  // Pie Chart
+  airlinePie = new Chart(
+    document.getElementById('airlinePieChart'),
+    {
+      type: 'pie',
+      data: {
+        labels: ['Kualitas Baik', 'Perlu Perbaikan'],
+        datasets: [{
+          data: data.pie,
+          backgroundColor: ['#39737a', '#cf8c48'],
+          borderColor: '#ffffff',
+          borderWidth: 3
+        }]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: {
+          legend: {
+            position: 'bottom',
+            labels: {
+              boxWidth: 10,
+              padding: 14,
+              font: { size: 10 }
+            }
+          },
+          tooltip: {
+            callbacks: {
+              label: context => `${context.label}: ${context.raw}%`
+            }
+          }
+        }
+      }
+    }
+  );
+
+  // Diagram Batang
+  airlineBar = new Chart(
+    document.getElementById('airlineBarChart'),
+    {
+      type: 'bar',
+      data: {
+        labels: [
+          'Kelengkapan',
+          'Validitas',
+          'Konsistensi',
+          'Keunikan'
+        ],
+        datasets: [{
+          label: 'Skor',
+          data: data.bar,
+          backgroundColor: [
+            '#cf8c48',
+            '#39737a',
+            '#9c92a3',
+            '#1e152a'
+          ],
+          borderRadius: 5,
+          maxBarThickness: 42
+        }]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: {
+          legend: { display: false },
+          tooltip: {
+            callbacks: {
+              label: context => `Skor: ${context.raw}%`
+            }
+          }
+        },
+        scales: {
+          y: {
+            beginAtZero: true,
+            max: 100,
+            ticks: {
+              stepSize: 20,
+              callback: value => `${value}%`,
+              font: { size: 10 }
+            },
+            grid: { color: '#e9edf2' }
+          },
+          x: {
+            ticks: {
+              font: { size: 10 },
+              maxRotation: 0
+            },
+            grid: { display: false }
+          }
+        }
+      }
+    }
+  );
+}
+
+if (airlineSelect) {
+  airlineSelect.addEventListener('change', renderAirlineCharts);
+  renderAirlineCharts();
+}
