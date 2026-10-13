@@ -207,7 +207,7 @@ Catatan struktur:
 | `findings.py` | Mengubah record berlabel menjadi baris temuan siap tampil: judul, keterangan berbahasa Indonesia, dan status (Invalid atau Warning). Setiap baris membawa SELURUH masalahnya (`problems` dan `flags`) ditulis setara tanpa peringkat; status adalah kelas taksonomi, bukan hasil penilaian kepentingan. `build()` mengembalikan daftar lengkap terurut (invalid dulu, lalu tanggal); `build_valid()` mengembalikan baris Valid dalam bentuk yang sama (tanpa masalah, dipakai tab Valid di Detail Temuan); `sample()` mengambil maksimal N baris per maskapai untuk snapshot dan berkas riwayat. |
 | `insights.py` | Mengubah metrik agregat menjadi kalimat insight berbahasa Indonesia (bagian 8). |
 | `nationalities.py` | Pemetaan kode dan nama negara ke ISO 3166-1 Alpha-2 memakai pycountry ditambah tabel koreksi manual. |
-| `scorecard.py` | Menghitung mutu per maskapai: jumlah penerbangan, persentase tiap label, dan indikator khusus. |
+| `scorecard.py` | Menghitung mutu per maskapai: jumlah penerbangan, persentase tiap label, metrik, dan skor, ditambah `flag_counts` (jumlah rekaman per jenis flag untuk breakdown jenis masalah dan pesan maskapai pada dasbor). |
 | `models.py` | Konstanta label kelas dan dataclass `Finding`. |
 
 ### 6.2 `ingest/` (pengambilan data)
@@ -333,8 +333,8 @@ Prinsip: tidak ada data penumpang mentah yang disimpan. Temuan menyimpan referen
 | `/api/kpis` | GET | Angka KPI untuk kartu ringkasan: total data, jumlah tiap label, total penumpang |
 | `/api/metrics` | GET | Nilai 4 metrik Rincian Skor dan Skor Kualitas Data |
 | `/api/trends?period=day\|week\|month` | GET | Deret waktu mutu data; agregasi mingguan/bulanan berbobot jumlah record |
-| `/api/daily?airline=` | GET | Deret harian gabungan atau satu maskapai (dipakai saat maskapai dipilih) |
-| `/api/findings?status=&airline=&from=&to=&offset=&limit=` | GET | Satu halaman temuan. Filter dijalankan atas daftar lengkap supaya `total` adalah angka sebenarnya (QG: 7.926), bukan jumlah sampel. `status=valid` membaca daftar baris Valid (bukan daftar masalah) dengan filter dan paging yang sama. Tiap baris membawa daftar `problems` dan `flags` untuk panel detail. Bentuk respons: `{rows, total, offset, limit, pages}` |
+| `/api/daily?airline=` | GET | Deret harian gabungan atau satu maskapai (dipakai saat maskapai dipilih); baris per maskapai ikut membawa jumlah rekaman per flag tiap hari (`flag_*`) untuk kartu kemunculan masalah per hari |
+| `/api/findings?status=&airline=&q=&from=&to=&offset=&limit=` | GET | Satu halaman temuan. Filter dijalankan atas daftar lengkap supaya `total` adalah angka sebenarnya (QG: 7.926), bukan jumlah sampel. `q` mencari bagian teks pada judul, rute, dan kode maskapai. `status=valid` membaca daftar baris Valid (bukan daftar masalah) dengan filter dan paging yang sama. Tiap baris membawa daftar `problems` dan `flags` untuk panel detail. Bentuk respons: `{rows, total, offset, limit, pages}` |
 | `/api/scorecard` | GET | Tabel mutu per maskapai |
 | `/api/insights` | GET | Daftar insight otomatis |
 | `/api/runs` | POST | Memicu pemeriksaan baru; tanpa parameter `source` berarti berkas lokal. `source` selain `file` belum diaktifkan dan dijawab HTTP 400. Bila pemeriksaan sudah berjalan, dijawab HTTP 409 |
@@ -386,10 +386,14 @@ Pemetaan bagian dasbor ke sumber data:
 | Tren Kualitas Data (4 garis metrik) | `/api/trends` |
 | Tren Kualitas per Hari | `/api/trends?period=day` |
 | Volume Penumpang per Maskapai | `/api/scorecard` |
-| Detail Temuan | `/api/findings` |
+| Detail Penerbangan (temuan) | `/api/findings` |
+| Kartu Detail Kualitas Data Maskapai | `/api/scorecard` (baris maskapai, termasuk `flag_counts`) |
+| Pesan untuk Maskapai | Dihitung di peramban dari baris scorecard maskapai terpilih |
 | Insight Otomatis dan Analisis | Dihitung di peramban dari tampilan aktif (KPI, metrik, dan deret harian jendela) |
 
-Detail Temuan memakai 4 tab: Semua, Valid, Invalid, Warning. Semua, Invalid, dan Warning menelusuri baris bermasalah; tab Valid menelusuri baris bersih dari daftar `valid_rows`. Setiap baris bisa diklik untuk membuka panel detail: jumlah masalah, rute dan maskapai, daftar seluruh masalah ditulis setara (tanpa peringkat kepentingan), serta rekomendasi tindakan untuk setiap masalah. Panel dihitung di peramban dari data baris; tanpa LLM.
+Bagian temuan (judul tampilan "Detail Penerbangan") memakai 4 tab: Semua, Valid, Invalid, Warning. Semua, Invalid, dan Warning menelusuri baris bermasalah; tab Valid menelusuri baris bersih dari daftar `valid_rows`. Ikon info di ujung kanan tiap baris membuka panel detail (klik di bagian lain baris tidak membuka apa pun): jumlah masalah, rute dan maskapai, daftar seluruh masalah ditulis setara (tanpa peringkat kepentingan), serta rekomendasi tindakan untuk setiap masalah. Daftar dapat dicari lewat kotak "Cari penerbangan" (pencarian teks pada judul, rute, dan kode maskapai, digabung dengan tab, maskapai, dan rentang tanggal). Panel dan pencarian dihitung di peramban dari data baris; tanpa LLM.
+
+Kartu "Detail Kualitas Data Maskapai" muncul saat satu maskapai dipilih, berisi kesiapan pemberitahuan ke maskapai: **Breakdown Jenis Masalah** (grafik batang jumlah rekaman per jenis flag diurut menurut jumlah penerbangan terdampak, dengan daftar angka dan persentase di bawahnya), **Perbandingan dengan Rata-rata Semua Maskapai** (grafik batang berdampingan: nilai metrik maskapai terpilih di samping rata-rata semua maskapai, teks bawah menyebut selisih dalam poin), **Kemunculan Masalah per Hari** (grafik batang berapa hari dari periode masalah muncul pada maskapai ini, disertai rata-rata per hari; menandai kegagalan sistematis versus satu kali), **Kode Kebangsaan Paling Sering Salah** (grafik batang kode yang paling sering dikirim salah beserta jumlah entri dan persentasenya), dan di bagian bawah **Pesan untuk Maskapai** (teks templat berisi angka nyata: pembuka dengan total dan skor, lalu baris per jenis masalah dengan rekomendasinya). Semua angka dari run nyata; metrik yang tidak punya nilai (mis. Konsistensi untuk maskapai yang tidak pernah mengirim rincian) ditampilkan "tidak tersedia", bukan nol; data per hari diambil dari server saat hidup.
 
 ### 11.1 Definisi Metrik: Rincian Skor dan Skor Kualitas Data
 

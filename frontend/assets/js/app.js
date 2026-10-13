@@ -351,7 +351,7 @@ function renderScopeLabels() {
   const note = document.getElementById('trendNote');
   if (note) {
     if (fallback) {
-      note.textContent = `Data maskapai ${code} belum bisa dimuat; grafik menampilkan gabungan seluruh maskapai.`;
+      note.textContent = `Data maskapai ${code} belum bisa dimuat; grafik menampilkan data seluruh maskapai.`;
       note.classList.remove('hidden');
     } else {
       note.textContent = '';
@@ -392,7 +392,7 @@ const IKON_PANEL = {
   warning: 'bg-amber-100 text-amber-600',
   valid: 'bg-green-100 text-green-600'
 };
-const findingsState = { offset: 0, limit: 20, total: 0, pages: 1, sampleOnly: false, filterKey: '', token: 0 };
+const findingsState = { offset: 0, limit: 20, total: 0, pages: 1, sampleOnly: false, filterKey: '', token: 0, q: '' };
 
 async function loadFindings() {
   const wrap = document.getElementById('findings');
@@ -403,7 +403,7 @@ async function loadFindings() {
   const statusTab = document.querySelector('.finding-tab.active')?.dataset.filter || 'all';
 
   // Ganti filter = kembali ke halaman pertama, bukan lanjut dari halaman lama.
-  const key = `${airline}|${statusTab}|${start || ''}|${end || ''}`;
+  const key = `${airline}|${statusTab}|${findingsState.q}|${start || ''}|${end || ''}`;
   if (findingsState.filterKey !== key) {
     findingsState.filterKey = key;
     findingsState.offset = 0;
@@ -415,6 +415,7 @@ async function loadFindings() {
   });
   if (statusTab !== 'all') params.set('status', statusTab);
   if (airline !== 'Semua Maskapai') params.set('airline', airline);
+  if (findingsState.q) params.set('q', findingsState.q);
   if (start) params.set('from_date', start);
   if (end) params.set('to_date', end);
 
@@ -446,6 +447,11 @@ async function loadFindings() {
       if (f.flt_date && start && f.flt_date < start) return false;
       if (f.flt_date && end && f.flt_date > end) return false;
       if (statusTab !== 'all' && f.status.toLowerCase() !== statusTab) return false;
+      // Pencarian di snapshot: bidang sama dengan di server (judul, rute, kode).
+      const q = findingsState.q;
+      if (q && !(f.title || '').toLowerCase().includes(q) &&
+          !(f.route || '').toLowerCase().includes(q) &&
+          !(f.airline || '').toLowerCase().includes(q)) return false;
       return true;
     });
     total = all.length;
@@ -470,13 +476,21 @@ async function loadFindings() {
     const jumlah = masalah.length === 1 ? '1 masalah' : `${masalah.length} masalah`;
     return `
     <div class="finding-item" data-status="${st}">
-      <button type="button" class="finding-row w-full text-left" aria-expanded="false">
+      <div class="finding-row">
         <div>
           <p class="text-base font-medium text-navy">${f.title} (${f.airline})</p>
           <p class="text-[11px] text-slate-500">${f.detail}</p>
         </div>
-        <span class="status-pill ${st}">${f.status}</span>
-      </button>
+        <span class="flex items-center gap-2">
+          <button type="button" class="finding-detail-btn flex h-8 w-8 items-center justify-center rounded-full text-blue-500 transition hover:bg-blue-50 hover:text-blue-700 active:scale-90" aria-expanded="false" title="Lihat detail penerbangan">
+            <svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" class="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+              <circle cx="12" cy="12" r="9"></circle>
+              <path stroke-linecap="round" stroke-linejoin="round" d="M12 11v5m0-8h.01"></path>
+            </svg>
+          </button>
+          <span class="status-pill ${st}">${f.status}</span>
+        </span>
+      </div>
       <div class="finding-detail hidden mb-3 rounded-xl border border-slate-200 bg-white p-4">
         <div class="flex flex-wrap items-start justify-between gap-3">
           <div>
@@ -543,8 +557,9 @@ function renderFindingsMeta(airline) {
   }
   const from = offset + 1, to = Math.min(offset + limit, total);
   const note = sampleOnly ? ' (hanya contoh dari snapshot; daftar penuh perlu server)' : '';
+  const kataCari = findingsState.q ? ` dengan pencarian "${findingsState.q}"` : '';
   setText('findingCount',
-    `Menampilkan baris ${fmt(from)}-${fmt(to)} dari ${fmt(total)} temuan untuk ${scope}${note}.`);
+    `Menampilkan baris ${fmt(from)}-${fmt(to)} dari ${fmt(total)} temuan untuk ${scope}${kataCari}${note}.`);
 }
 
 function renderFindingsPager() {
@@ -697,6 +712,7 @@ async function applyFilter() {
   const v = windowView();
   if (!v) {
     renderEmptyBoard();
+    renderAirlineDetail(); // lingkup kartu: penuh run, tetap sah saat jendela kosong
     loadFindings();
     return;
   }
@@ -705,6 +721,7 @@ async function applyFilter() {
   renderScoreRows(v.metrics);
   renderCharts(v.daily);
   renderScopeLabels();
+  renderAirlineDetail(); // kartu maskapai satu lingkup penuh run, bukan jendela
   loadFindings();
 }
 
@@ -919,8 +936,10 @@ document.getElementById('runCheck').addEventListener('click', async () => {
 
 const findingsContainer = document.getElementById('findings');
 
+// Detail hanya terbuka lewat tombol ikon info di ujung kanan baris;
+// klik di bagian lain baris tidak membuka apa pun.
 findingsContainer.addEventListener('click', function (event) {
-  const button = event.target.closest('.finding-row');
+  const button = event.target.closest('.finding-detail-btn');
 
   if (!button || !findingsContainer.contains(button)) {
     return;
@@ -937,11 +956,11 @@ findingsContainer.addEventListener('click', function (event) {
   findingsContainer
     .querySelectorAll('.finding-item')
     .forEach(row => {
-      const rowButton = row.querySelector('.finding-row');
+      const rowButton = row.querySelector('.finding-detail-btn');
       const rowDetail = row.querySelector('.finding-detail');
 
       rowDetail.classList.add('hidden');
-      rowButton.setAttribute('aria-expanded', 'false');
+      if (rowButton) rowButton.setAttribute('aria-expanded', 'false');
     });
 
   // Buka detail baru jika sebelumnya belum terbuka
@@ -951,235 +970,305 @@ findingsContainer.addEventListener('click', function (event) {
   }
 });
 
-
-
-
-
-
-
-document.addEventListener('DOMContentLoaded', function () {
-  const findingSearch = document.getElementById('findingSearch');
-  const findingSearchBtn = document.getElementById('findingSearchBtn');
-  const findingCount = document.querySelector('.findingCount');
-  const findingLimit = document.getElementById('findingLimit');
-
-  // Ambil seluruh item temuan
-  const findingRows = Array.from(
-    document.querySelectorAll('.finding-item')
-  );
-
-  let currentSearch = '';
-  let currentFilter = 'all';
-  let currentLimit = findingLimit ? findingLimit.value : '10';
-
-  // Fungsi untuk menampilkan hasil
-  function renderFindings() {
-    const filteredRows = findingRows.filter(function (item) {
-      const statusMatch =
-        currentFilter === 'all' ||
-        item.dataset.status === currentFilter;
-
-      const searchMatch = item.textContent
-        .toLowerCase()
-        .includes(currentSearch);
-
-      return statusMatch && searchMatch;
-    });
-
-    const visibleRows = currentLimit === 'all'
-      ? filteredRows
-      : filteredRows.slice(0, Number(currentLimit));
-
-    // Sembunyikan semua item dan tutup detailnya
-    findingRows.forEach(function (item) {
-      item.classList.add('hidden');
-
-      const detail = item.querySelector('.finding-detail');
-      const button = item.querySelector('.finding-row');
-
-      if (detail) detail.classList.add('hidden');
-
-      if (button) {
-        button.setAttribute('aria-expanded', 'false');
-      }
-    });
-
-    // Tampilkan item sesuai pencarian, filter, dan batas
-    visibleRows.forEach(function (item) {
-      item.classList.remove('hidden');
-    });
-
-    // Perbarui jumlah hasil pencarian
-    if (findingCount) {
-      const total = filteredRows.length;
-      const displayed = visibleRows.length;
-
-      findingCount.textContent =
-        `Menampilkan ${displayed} dari ${total} temuan`;
-    }
+// --- Pencarian Detail Penerbangan: benar-benar memotong daftar ---
+// Dijalankan lewat tombol kaca pembesar atau enter; kosong berarti tanpa
+// pencarian. Pencarian ikut dinilai bersama tab, maskapai, dan rentang tanggal.
+function jalankanCariTemuan() {
+  const box = document.getElementById('findingSearch');
+  findingsState.q = (box?.value || '').trim().toLowerCase();
+  findingsState.offset = 0;
+  loadFindings();
+}
+document.getElementById('findingSearchBtn')?.addEventListener('click', jalankanCariTemuan);
+document.getElementById('findingSearch')?.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    jalankanCariTemuan();
   }
-
-  // Pencarian langsung saat pengguna mengetik
-  if (findingSearch) {
-    findingSearch.addEventListener('input', function () {
-      currentSearch = this.value.trim().toLowerCase();
-      renderFindings();
-    });
-
-    // Pencarian saat tombol Enter ditekan
-    findingSearch.addEventListener('keydown', function (event) {
-      if (event.key === 'Enter') {
-        event.preventDefault();
-        currentSearch = this.value.trim().toLowerCase();
-        renderFindings();
-      }
-    });
-  }
-
-  // Pencarian saat tombol kaca pembesar diklik
-  if (findingSearchBtn && findingSearch) {
-    findingSearchBtn.addEventListener('click', function () {
-      currentSearch = findingSearch.value.trim().toLowerCase();
-      renderFindings();
-    });
-  }
-
-  // Filter berdasarkan status temuan
-  document.querySelectorAll('.finding-tab').forEach(function (tab) {
-    tab.addEventListener('click', function () {
-      currentFilter = this.dataset.filter || 'all';
-      renderFindings();
-    });
-  });
-
-  // Filter jumlah item yang ditampilkan
-  if (findingLimit) {
-    findingLimit.addEventListener('change', function () {
-      currentLimit = this.value;
-      renderFindings();
-    });
-  }
-
-  // Tampilkan data awal
-  renderFindings();
 });
 
+// --- Detail Kualitas Data Maskapai: kartu yang muncul saat maskapai dipilih ---
+// Seluruh angka nyata dari run terbaru: breakdown per jenis masalah dari
+// flag per maskapai, bar dari skor metrik, perbandingan dengan gabungan
+// maskapai, tren harian saat server hidup, dan pesan perangkum di bawah.
 
-
-const airlineSelect = document.getElementById('airlineSelect');
-const detailCard = document.getElementById('airlineDetailCard');
-
-let airlinePie = null;
-let airlineBar = null;
-
-// Contoh data ilustratif per maskapai
-const airlineChartData = {
-  GA: {
-    name: 'Garuda Indonesia',
-    pie: [92, 8],
-    bar: [95, 92, 88, 93]
-  },
-  QG: {
-    name: 'Citilink',
-    pie: [85, 15],
-    bar: [88, 85, 81, 86]
-  },
-  JT: {
-    name: 'Lion Air',
-    pie: [78, 22],
-    bar: [82, 78, 74, 79]
-  }
+const ALASAN_FLAG = {
+  INV_PCF_ZERO: 'Bobot rata-rata penumpang 0 kg (mustahil)',
+  INV_DIST_ZERO: 'Jarak penerbangan 0 km (mustahil)',
+  WARN_MISS_DETAIL: 'Rincian kebangsaan penumpang tidak dikirim',
+  WARN_NAT: 'Kode kebangsaan tidak sesuai standar ISO2',
+  SUM_MISMATCH: 'Jumlah kebangsaan tidak sama dengan total penumpang',
+  WARN_MISS_DIST: 'Jarak penerbangan kosong',
+  WARN_MISS_PCF: 'Bobot penumpang (PCF) kosong',
+  WARN_HOUR_NULL: 'Durasi penerbangan kosong',
+  WARN_HOUR_MALF: 'Format durasi penerbangan tidak sesuai',
+  WARN_PAXNAT: 'Jumlah penumpang per kebangsaan kosong atau negatif'
 };
 
-function renderAirlineCharts() {
-  if (!airlineSelect || !detailCard) return;
+// Label pendek untuk sumbu grafik (label penuh ditulis di teks bawah).
+const SINGKAT_FLAG = {
+  INV_PCF_ZERO: 'PCF 0',
+  INV_DIST_ZERO: 'Jarak 0',
+  WARN_MISS_DETAIL: 'Rincian kebangsaan',
+  WARN_NAT: 'Kode bukan ISO2',
+  SUM_MISMATCH: 'Jumlah tak cocok',
+  WARN_MISS_DIST: 'Jarak kosong',
+  WARN_MISS_PCF: 'PCF kosong',
+  WARN_HOUR_NULL: 'Durasi kosong',
+  WARN_HOUR_MALF: 'Durasi tak sesuai',
+  WARN_PAXNAT: 'PAX kebangsaan'
+};
 
-  const selected = airlineSelect.value;
+const FLAG_DAFTAR = ['INV_PCF_ZERO', 'INV_DIST_ZERO', 'WARN_MISS_DETAIL', 'WARN_NAT',
+  'SUM_MISMATCH', 'WARN_MISS_DIST', 'WARN_MISS_PCF', 'WARN_HOUR_NULL',
+  'WARN_HOUR_MALF', 'WARN_PAXNAT'];
 
-  // Sembunyikan jika semua maskapai dipilih
-  if (!selected || ['all', 'semua'].includes(selected.toLowerCase())) {
-    detailCard.classList.add('hidden');
-    return;
-  }
+// Grafik bantu: batang horizontal sederhana, satu warna, tanpa legenda.
+// Tinggi kotak menyesuaikan jumlah baris supaya label tidak bertumpuk.
+const grafikMaskapai = {};
 
-  const data = airlineChartData[selected];
-
-  // Sembunyikan jika data maskapai tidak ditemukan
-  if (!data) {
-    detailCard.classList.add('hidden');
-    return;
-  }
-
-  detailCard.classList.remove('hidden');
-
-  document.getElementById('airlineDetailSubtitle').textContent =
-    `Analisis kualitas data — ${data.name}`;
-
-  // Hapus grafik sebelumnya agar tidak bertumpuk
-  if (airlinePie) airlinePie.destroy();
-  if (airlineBar) airlineBar.destroy();
-
-  // Pie Chart
-  airlinePie = new Chart(
-    document.getElementById('airlinePieChart'),
-    {
-      type: 'pie',
-      data: {
-        labels: ['Kualitas Baik', 'Perlu Perbaikan'],
-        datasets: [{  data: data.pie, backgroundColor: ['#1c4a69', '#6da1b2'], borderColor: '#ffffff',  borderWidth: 3  }] },
-      options: {responsive: true, maintainAspectRatio: false,
-        plugins: {
-          legend: { position: 'bottom', labels: { boxWidth: 10, padding: 14,  font: { size: 10 }
-            }
-          },
-          tooltip: {
-            callbacks: {
-              label: context => `${context.label}: ${context.raw}%`
-            }
+function gambarBatang(canvasId, boxId, labels, values, warna, satuan) {
+  const cvs = document.getElementById(canvasId);
+  const box = document.getElementById(boxId);
+  if (!cvs || !box || typeof Chart === 'undefined') return;
+  if (grafikMaskapai[canvasId]) grafikMaskapai[canvasId].destroy();
+  box.style.height = Math.max(90, 26 + labels.length * 26) + 'px';
+  grafikMaskapai[canvasId] = new Chart(cvs, {
+    type: 'bar',
+    data: {
+      labels,
+      datasets: [{ data: values, backgroundColor: warna, borderRadius: 4 }]
+    },
+    options: {
+      indexAxis: 'y',
+      responsive: true,
+      maintainAspectRatio: false,
+      plugins: {
+        legend: { display: false },
+        tooltip: {
+          callbacks: {
+            label: (ctx) => `${fmt(ctx.raw)} ${satuan}`
           }
         }
-      }
-    }
-  );
-
-  // Diagram Batang
-  airlineBar = new Chart(
-    document.getElementById('airlineBarChart'),
-    { type: 'bar',
-      data: {labels: ['Kelengkapan', 'Validitas', 'Konsistensi', 'Keunikan' ],
-        datasets: [{ label: 'Skor', data: data.bar,
-          backgroundColor: ['#273c45', '#1c4a69', '#366b8b', '#6da1b2', '#95cae1' ],
-          borderRadius: 5,
-          // maxBarThickness: 50
-           borderSkipped: false
-        }]    
       },
-      options: { responsive: true, maintainAspectRatio: false,
-        plugins: {  legend: { display: false },
-          tooltip: {  callbacks: {
-              label: context => `Skor: ${context.raw}%`
+      scales: {
+        x: { beginAtZero: true, ticks: { font: { size: 9 } }, grid: { color: '#e9edf2' } },
+        y: { ticks: { font: { size: 10 } }, grid: { display: false } }
+      },
+      animation: CHART_ANIM
+    }
+  });
+}
+
+function renderAirlineDetail() {
+  const select = document.getElementById('airlineSelect');
+  const card = document.getElementById('airlineDetailCard');
+  if (!select || !card) return;
+  const kode = select.value || '';
+  if (!kode || !D || kode === 'Semua Maskapai') {
+    card.classList.add('hidden');
+    return;
+  }
+  const row = Array.isArray(D.scorecard) ? D.scorecard.find((r) => r.airline === kode) : null;
+  if (!row) {
+    card.classList.add('hidden');
+    return;
+  }
+  card.classList.remove('hidden');
+  setText('airlineDetailSubtitle', 'Analisis kualitas data maskapai ' + kode);
+  renderBreakdownMaskapai(row);
+  renderVsArmada(row, kode);
+  renderCadenceMaskapai(kode);
+  renderNationalityMaskapai(row);
+  renderPesanMaskapai(row, kode);
+}
+
+function terdampak(row) {
+  const fc = row.flag_counts || {};
+  return Object.entries(fc)
+    .filter(([, n]) => n > 0)
+    .sort((a, b) => b[1] - a[1]);
+}
+
+function renderBreakdownMaskapai(row) {
+  const box = document.getElementById('airlineBreakdown');
+  if (!box) return;
+  const daftar = terdampak(row);
+  const judul = '<p class="text-[11px] text-slate-400">Diurut menurut jumlah penerbangan terdampak dari ' + fmt(row.flights) + ' penerbangan.</p>';
+  if (!daftar.length) {
+    const chartBox = document.getElementById('airlineBreakdownChartBox');
+    if (chartBox) chartBox.classList.add('hidden');
+    if (grafikMaskapai['airlineBreakdownChart']) {
+      grafikMaskapai['airlineBreakdownChart'].destroy();
+      delete grafikMaskapai['airlineBreakdownChart'];
+    }
+    box.innerHTML = judul + '<p class="text-xs text-slate-500">Tidak ada masalah berflag pada maskapai ini.</p>';
+    return;
+  }
+  const chartBox = document.getElementById('airlineBreakdownChartBox');
+  if (chartBox) chartBox.classList.remove('hidden');
+  gambarBatang('airlineBreakdownChart', 'airlineBreakdownChartBox',
+    daftar.map(([flag]) => SINGKAT_FLAG[flag] || flag),
+    daftar.map(([, n]) => n), '#273c45', 'penerbangan');
+  box.innerHTML = judul + daftar.map(([flag, n]) => {
+    const bagian = row.flights ? (n / row.flights) * 100 : null;
+    return '<div class="flex items-center justify-between gap-2 text-xs text-slate-600">' +
+      '<span>' + (ALASAN_FLAG[flag] || flag) + '</span>' +
+      '<span class="shrink-0 font-semibold text-navy">' + fmt(n) +
+      (bagian == null ? '' : ' (' + pct(bagian) + ')') + '</span></div>';
+  }).join('');
+}
+
+function renderVsArmada(row, kode) {
+  const box = document.getElementById('airlineVsFleet');
+  if (!box) return;
+  const armada = (D && D.metrics) || {};
+  const pasangan = [
+    ['Kelengkapan', row.lengkap_pct, armada.kelengkapan],
+    ['Validitas', row.validitas_pct, armada.validitas],
+    ['Konsistensi', row.konsisten_pct, armada.konsistensi],
+    ['Keunikan', row.unik_pct, armada.keunikan]
+  ];
+  const cvs = document.getElementById('airlineVsFleetChart');
+  const chartBox = document.getElementById('airlineVsFleetChartBox');
+  if (cvs && chartBox && typeof Chart !== 'undefined') {
+    if (grafikMaskapai['airlineVsFleetChart']) grafikMaskapai['airlineVsFleetChart'].destroy();
+    chartBox.style.height = '190px';
+    grafikMaskapai['airlineVsFleetChart'] = new Chart(cvs, {
+      type: 'bar',
+      data: {
+        labels: pasangan.map(([nama]) => nama),
+        datasets: [
+          { label: kode, data: pasangan.map(([, a]) => a), backgroundColor: '#39737a', borderRadius: 4 },
+          { label: 'Rata-rata semua maskapai', data: pasangan.map(([, , b]) => b), backgroundColor: '#cf8c48', borderRadius: 4 }
+        ]
+      },
+      options: {
+        indexAxis: 'y',
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: {
+          legend: { position: 'bottom', labels: { boxWidth: 10, font: { size: 10 } } },
+          tooltip: {
+            callbacks: {
+              label: (ctx) => (ctx.raw == null ? ctx.dataset.label + ': tidak tersedia'
+                : ctx.dataset.label + ': ' + pct(ctx.raw))
             }
           }
         },
-        scales: { 
-           y: {  beginAtZero: true,  max: 100, ticks: 
-            { stepSize: 20, callback: value => `${value}%`,  font: { size: 10 } },
-            grid: { color: '#e9edf2' }
-          },
-          x: {
-            ticks: {
-              font: { size: 10 },
-              maxRotation: 0
-            },
-            grid: { display: false }
-          }
-        }
+        scales: {
+          x: { beginAtZero: true, max: 100, ticks: { font: { size: 9 }, callback: (v) => v + '%' }, grid: { color: '#e9edf2' } },
+          y: { ticks: { font: { size: 10 } }, grid: { display: false } }
+        },
+        animation: CHART_ANIM
       }
+    });
+  }
+  box.innerHTML = pasangan.map(([nama, a, b]) => {
+    const teksA = a == null ? 'tidak tersedia' : pct(a);
+    const teksB = b == null ? 'tidak tersedia' : pct(b);
+    let teksBeda = '';
+    if (a != null && b != null) {
+      const beda = Math.round((a - b) * 10) / 10;
+      const tanda = beda > 0 ? '+' : (beda < 0 ? '-' : '');
+      const teks = Math.abs(beda).toFixed(1).replace('.', ',');
+      teksBeda = 'selisih ' + tanda + teks + ' poin';
     }
-  );
+    return '<div class="grid grid-cols-[104px_1fr] items-baseline gap-x-3 border-t border-slate-100 py-1.5 text-xs text-slate-600 first:border-t-0">' +
+      '<span>' + nama + '</span>' +
+      '<span>' + kode + ' ' + teksA + ' <span class="text-slate-400">· rata-rata semua maskapai ' + teksB +
+      (teksBeda ? ' · ' + teksBeda : '') + '</span></span></div>';
+  }).join('');
 }
 
-if (airlineSelect) {
-  airlineSelect.addEventListener('change', renderAirlineCharts);
-  renderAirlineCharts();
+function renderCadenceMaskapai(kode) {
+  const box = document.getElementById('airlineCadence');
+  const note = document.getElementById('airlineCadenceNote');
+  const chartBox = document.getElementById('airlineCadenceChartBox');
+  if (!box || !note || !chartBox) return;
+  const rows = (D && D.daily_by_airline && D.daily_by_airline[kode]) || null;
+  if (!rows || !rows.length) {
+    chartBox.classList.add('hidden');
+    note.classList.remove('hidden');
+    box.innerHTML = '';
+    return;
+  }
+  note.classList.add('hidden');
+  chartBox.classList.remove('hidden');
+  const totalHari = rows.length;
+  const daftar = FLAG_DAFTAR.map((flag) => {
+    const kolom = 'flag_' + flag.toLowerCase();
+    const jumlah = rows.map((r) => Number(r[kolom]) || 0);
+    const hari = jumlah.filter((n) => n > 0).length;
+    const rata = jumlah.reduce((s, n) => s + n, 0) / totalHari;
+    return { flag, hari, rata };
+  }).filter((d) => d.hari > 0).sort((a, b) => b.hari - a.hari);
+  if (!daftar.length) {
+    chartBox.classList.add('hidden');
+    box.innerHTML = '<p class="text-xs text-slate-500">Tidak ada kemunculan masalah per hari pada maskapai ini.</p>';
+    return;
+  }
+  gambarBatang('airlineCadenceChart', 'airlineCadenceChartBox',
+    daftar.map((d) => SINGKAT_FLAG[d.flag] || d.flag),
+    daftar.map((d) => d.hari), '#366b8b', 'hari');
+  box.innerHTML = daftar.map((d) => {
+    const rata = (Math.round(d.rata * 10) / 10).toString().replace('.', ',');
+    return '<div class="flex items-center justify-between gap-2 text-xs text-slate-600">' +
+      '<span>' + (ALASAN_FLAG[d.flag] || d.flag) + '</span>' +
+      '<span class="shrink-0 font-semibold text-navy">' + d.hari + ' dari ' + totalHari +
+      ' hari <span class="font-normal text-slate-400">(rata-rata ' + rata + '/hari)</span></span></div>';
+  }).join('');
 }
+
+function renderNationalityMaskapai(row) {
+  const box = document.getElementById('airlineNat');
+  const chartBox = document.getElementById('airlineNatChartBox');
+  if (!box || !chartBox) return;
+  const daftar = Array.isArray(row.nationality_top) ? row.nationality_top : [];
+  if (!daftar.length) {
+    chartBox.classList.add('hidden');
+    box.innerHTML = '<p class="text-xs text-slate-500">Tidak ada kode kebangsaan yang salah pada maskapai ini.</p>';
+    return;
+  }
+  chartBox.classList.remove('hidden');
+  gambarBatang('airlineNatChart', 'airlineNatChartBox',
+    daftar.map((d) => d.code), daftar.map((d) => d.entries), '#cf8c48', 'entri');
+  const total = Number(row.nationality_bad_total) || 0;
+  box.innerHTML = daftar.map((d) => {
+    const bagian = total ? (d.entries / total) * 100 : null;
+    return '<div class="flex items-center justify-between gap-2 text-xs text-slate-600">' +
+      '<span>Kode "' + d.code + '"</span>' +
+      '<span class="shrink-0 font-semibold text-navy">' + fmt(d.entries) + ' entri' +
+      (bagian == null ? '' : ' (' + pct(bagian) + ')') + '</span></div>';
+  }).join('');
+}
+
+function renderPesanMaskapai(row, kode) {
+  const box = document.getElementById('airlineMessage');
+  if (!box) return;
+  // Periode: dari snapshot ada meta; dari API ambil tanggal pertama deret harian.
+  const periode = String(
+    (D && D.meta && D.meta.periode) ||
+    ((D && D.daily && D.daily[0] && D.daily[0].tanggal) || '').slice(0, 7)
+  ).split('-');
+  const namaBulan = BULAN_PENUH[Number(periode[1])] || periode[1] || '';
+  const buka = 'Periode ' + namaBulan + ' ' + (periode[0] || '') + ': ' + fmt(row.flights) +
+    ' penerbangan tercatat dari maskapai ' + kode + ', skor kualitas data ' +
+    Number(row.skor).toFixed(1).replace('.', ',') + '.';
+  const daftar = terdampak(row);
+  if (!daftar.length) {
+    box.innerHTML = '<p>' + buka + '</p><p class="mt-2">Tidak ada pesan perbaikan: tidak ada masalah berflag pada maskapai ini.</p>';
+    return;
+  }
+  const butir = daftar.map(([flag, n]) => {
+    const bagian = row.flights ? (n / row.flights) * 100 : null;
+    const rek = REKOMENDASI[flag] || REKOMENDASI_PER_STATUS[flag.toLowerCase()] || '';
+    return fmt(n) + ' penerbangan' + (bagian == null ? '' : ' (' + pct(bagian) + ')') + ': ' +
+      (ALASAN_FLAG[flag] || flag) + '.' + (rek ? ' ' + rek : '');
+  });
+  box.innerHTML = '<p>' + buka + '</p><ul class="mt-2 space-y-1 list-disc pl-5">' +
+    butir.map((b) => '<li>' + b + '</li>').join('') + '</ul>';
+}
+
+// Kartu detail maskapai dirender bersama seluruh papan lewat applyFilter()
+// supaya satu jalur yang sama: bersih dari run, hidup dari cache per maskapai.

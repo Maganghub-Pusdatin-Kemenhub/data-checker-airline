@@ -69,13 +69,14 @@ def daily(airline: str | None = None):
 def findings(
     status: str | None = None,
     airline: str | None = None,
+    q: str | None = None,
     from_date: str | None = None,
     to_date: str | None = None,
     offset: int = 0,
     limit: int = 25,
 ):
     return report_service.findings(
-        status=status, airline=airline, from_date=from_date,
+        status=status, airline=airline, q=q, from_date=from_date,
         to_date=to_date, offset=offset, limit=limit,
     )
 

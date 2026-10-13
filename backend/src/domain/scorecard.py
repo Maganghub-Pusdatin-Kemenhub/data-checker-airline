@@ -1,7 +1,11 @@
 import pandas as pd
 
+from domain.findings import PRIORITY
 
-def build(df, F):
+FLAG_COLS = [p[0] for p in PRIORITY]
+
+
+def build(df, F, nat=None):
     g = df["airlines_id"]
     kons = (1 - F.loc[F["DETAIL_PRESENT"], "SUM_MISMATCH"]
             .groupby(df.loc[F["DETAIL_PRESENT"], "airlines_id"]).mean()) * 100
@@ -20,7 +24,49 @@ def build(df, F):
     sc["skor"] = sc[["lengkap_pct", "validitas_pct", "konsisten_pct", "unik_pct"]].mean(axis=1)
     sc = sc.sort_values("pax", ascending=False).round(1)
     sc.index.name = "airline"
-    return sc.reset_index()
+    # Jumlah rekaman per flag untuk tiap maskapai (per baris berflag, termasuk
+    # rekaman Duplikat supaya sejalan dengan pembilang skor di atas). Dipakai
+    # breakdown jenis masalah dan pesan untuk maskapai pada dasbor.
+    sejajar = sc.index
+    flag_counts = F[FLAG_COLS].groupby(df["airlines_id"]).sum().astype(int).reindex(sejajar)
+    out = sc.reset_index()
+    out["flag_counts"] = [
+        {c: int(flag_counts.at[a, c]) for c in FLAG_COLS}
+        for a in sc.index
+    ]
+    out["nationality_top"], out["nationality_bad_total"] = _nationality_top(
+        df, nat, list(sc.index))
+    return out
+
+
+def _nationality_top(df, nat, airlines, top_n=5):
+    """Kode kebangsaan yang salah paling sering per maskapai.
+
+    Hanya entri yang gagal ISO2 yang dihitung; hasilnya daftar kode mentah
+    dengan jumlah entri, urut terbanyak, plus total entri salah per maskapai
+    (penyebut persentase di dasbor). Tanpa nat hasilnya kosong.
+    """
+    if nat is None or nat.empty:
+        return [[] for _ in airlines], [0 for _ in airlines]
+    salah = nat[~nat["spec_ok"]].copy()
+    if salah.empty:
+        return [[] for _ in airlines], [0 for _ in airlines]
+    # idx = posisi baris; ambil maskapai lewat posisi supaya aman terhadap
+    # indeks non-berurutan (mis. hasil potongan backfill).
+    kode_maskapai = df["airlines_id"].to_numpy()
+    salah["airline"] = kode_maskapai[salah["idx"].to_numpy()]
+    hasil, total = {}, {}
+    for airline, sub in salah.groupby("airline"):
+        hasil[airline] = [
+            {"code": str(code), "entries": int(n)}
+            for code, n in sub["raw"].str.upper().replace("", "(kosong)")
+            .value_counts().head(top_n).items()
+        ]
+        total[airline] = int(len(sub))
+    return (
+        [hasil.get(a, []) for a in airlines],
+        [total.get(a, 0) for a in airlines],
+    )
 
 
 def global_metrics(df, F):
@@ -82,7 +128,7 @@ def daily_by_airline(df, F):
     grid = pd.MultiIndex.from_product(
         [pd.Index(airlines, name="airlines_id"), pd.Index(sorted(pd.unique(day)), name="tanggal")]
     )
-    out = pd.DataFrame({
+    dasar = {
         "total": F.groupby([grp, day]).size(),
         "pax": df.groupby([grp, day])["PASSENGER_N"].sum(),
         "valid": F["VALID"].groupby([grp, day]).sum(),
@@ -93,12 +139,21 @@ def daily_by_airline(df, F):
         "validitas": (~F["HAS_INVALID"] & F["NAT_ISO2"]).groupby([grp, day]).mean() * 100,
         "keunikan": 100 - F["DUP"].groupby([grp, day]).mean() * 100,
         "konsistensi": kons,
-    }).reindex(grid)
+    }
+    # Jumlah rekaman per flag tiap hari: bahan kartu kader masalah per hari
+    # (mengetahui masalah sistematis vs satu kali pada dasbor maskapai).
+    for flag in FLAG_COLS:
+        dasar["flag_" + flag.lower()] = F[flag].groupby([grp, day]).sum()
+    out = pd.DataFrame(dasar).reindex(grid)
     out[GRID_INT] = out[GRID_INT].fillna(0).astype(int)
+    for flag in FLAG_COLS:
+        col = "flag_" + flag.lower()
+        out[col] = out[col].fillna(0).astype(int)
 
     out = out.reset_index()
     out["tanggal"] = out["tanggal"].astype(str)
     out = out.rename(columns={"airlines_id": "airline"})
+    kolom_flag = ["flag_" + f.lower() for f in FLAG_COLS]
     out = out[["airline", "tanggal"] + GRID_INT +
-            ["kelengkapan", "validitas", "keunikan", "konsistensi"]]
+              ["kelengkapan", "validitas", "keunikan", "konsistensi"] + kolom_flag]
     return _sanitize(out.round(1).to_dict("records"))

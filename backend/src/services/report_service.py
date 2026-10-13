@@ -65,7 +65,7 @@ def daily_by_airline(airline=None):
     return [r for r in run.get("daily_by_airline", []) if r.get("airline") == airline]
 
 
-def findings(status=None, airline=None, from_date=None, to_date=None, offset=0, limit=25):
+def findings(status=None, airline=None, q=None, from_date=None, to_date=None, offset=0, limit=25):
     """Satu halaman temuan: filter lebih dulu, potong belakangan.
 
     Filter (status, maskapai, rentang tanggal) dijalankan atas daftar lengkap,
@@ -80,11 +80,18 @@ def findings(status=None, airline=None, from_date=None, to_date=None, offset=0, 
     # Tab Valid menelusuri baris bersih dari daftar valid_rows; tab lain
     # tetap membaca daftar masalah. Filter dan paging sama persis.
     source = run.get("valid_rows", []) if status == "valid" else run.get("findings", [])
+    # Pencarian bebas: pencocokan bagian teks pada judul, rute, dan kode
+    # maskapai; dijalankan sebelum dipotong supaya total tetap sebenarnya.
+    ql = (q or "").strip().lower()
     out = []
     for f in source:
         if status and status not in ("all", "") and f["status"].lower() != status.lower():
             continue
         if airline and airline not in ALL_AIRLINES and f["airline"] != airline:
+            continue
+        if ql and ql not in f.get("title", "").lower() \
+                and ql not in f.get("route", "").lower() \
+                and ql not in f.get("airline", "").lower():
             continue
         tgl = f.get("flt_date", "")
         if from_date and tgl and tgl < from_date:

@@ -54,12 +54,12 @@ def run_check(data_path=None, df=None, source="file"):
             _progress("Memuat berkas ekspor", 0)
             df = file_loader.load(data_path or config.DATA_FILE)
         _progress("Memeriksa aturan spesifikasi", 15)
-        F, _nat = spec_rules.evaluate(df)
+        F, nat = spec_rules.evaluate(df)
         _progress("Pelabelan record", 45)
         F = labels.classify(F)
         F["DUP"] = labels.duplicate_mask(df)
         _progress("Menghitung skor dan tren", 55)
-        sc = scorecard_mod.build(df, F)
+        sc = scorecard_mod.build(df, F, nat)
         metrics = scorecard_mod.global_metrics(df, F)
         daily = scorecard_mod.daily(df, F)
         daily_by_airline = scorecard_mod.daily_by_airline(df, F)
@@ -84,7 +84,14 @@ def run_check(data_path=None, df=None, source="file"):
             "total_findings": int(((F["HAS_INVALID"] | F["HAS_WARNING"]) & base).sum()),
         }
 
-        sc_rows = [{k: (None if pd.isna(v) else v) for k, v in r.items()} for r in sc.to_dict("records")]
+        # flag_counts dan nationality_top berupa kontainer utuh: dilewatkan
+        # tanpa pengecekan NaN per angka.
+        def _bersih(v):
+            if isinstance(v, (dict, list)):
+                return v
+            return None if pd.isna(v) else v
+
+        sc_rows = [{k: _bersih(v) for k, v in r.items()} for r in sc.to_dict("records")]
         result = {
             "run_id": datetime.now().strftime("run-%Y%m%dT%H%M%S"),
             "started": started,
