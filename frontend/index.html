@@ -128,30 +128,35 @@
       </section>
 
       <!-- KPI -->
-      <section class="mt-5 grid grid-cols-2 gap-4 md:grid-cols-5">
+      <section class="mt-5 grid grid-cols-2 gap-4 md:grid-cols-5" style="min-height: 130px;">
         <div class="kpi-card">
           <span>Total Data</span>
-          <strong id="kpiTotal">2.014.382</strong>
+          <strong id="kpiTotal">2.014.382</strong> 
+          <small class=" mt-5 text-slate-400 text-xs text-justify"> Total data penerbangan </small>
         </div>
         <div class="kpi-card">
           <span>Valid</span>
           <strong id="kpiValid">1.912.640</strong>
           <small id="kpiValidPct" class="text-green-600">94,9%</small>
+          <small class="text-slate-400 text-xs text-justify"> Data yang valid dan sesuai dengan kriteria </small>
         </div>
         <div class="kpi-card">
           <span>Invalid</span>
           <strong id="kpiInvalid">22.841</strong>
           <small id="kpiInvalidPct" class="text-red-600">5,1%</small>
+          <small class="text-slate-400 text-xs text-justify"> Data yang tidak valid atau tidak sesuai dengan kriteria </small>
         </div>
         <div class="kpi-card">
           <span>Warning</span>
           <strong id="kpiWarning">78.901</strong>
           <small id="kpiWarningPct" class="text-red-600">3,9%</small>
+          <small class="text-slate-400 text-xs text-justify"> Data yang memiliki peringatan atau potensi masalah </small>
         </div>
         <div class="kpi-card">
           <span>Duplikat</span>
           <strong id="kpiDup">1.206</strong>
           <small id="kpiDupPct">penerbangan tercatat ganda</small>
+          <small class="text-slate-400 text-xs text-justify"> Data yang memiliki duplikasi atau tercatat lebih dari satu kali </small>
         </div>
       </section>
 
