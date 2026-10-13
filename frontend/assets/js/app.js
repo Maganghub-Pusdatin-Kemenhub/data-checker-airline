@@ -1126,23 +1126,10 @@ function renderAirlineCharts() {
       type: 'pie',
       data: {
         labels: ['Kualitas Baik', 'Perlu Perbaikan'],
-        datasets: [{
-          data: data.pie,
-          backgroundColor: ['#39737a', '#cf8c48'],
-          borderColor: '#ffffff',
-          borderWidth: 3
-        }]
-      },
-      options: {
-        responsive: true,
-        maintainAspectRatio: false,
+        datasets: [{  data: data.pie, backgroundColor: ['#1c4a69', '#6da1b2'], borderColor: '#ffffff',  borderWidth: 3  }] },
+      options: {responsive: true, maintainAspectRatio: false,
         plugins: {
-          legend: {
-            position: 'bottom',
-            labels: {
-              boxWidth: 10,
-              padding: 14,
-              font: { size: 10 }
+          legend: { position: 'bottom', labels: { boxWidth: 10, padding: 14,  font: { size: 10 }
             }
           },
           tooltip: {
@@ -1158,48 +1145,25 @@ function renderAirlineCharts() {
   // Diagram Batang
   airlineBar = new Chart(
     document.getElementById('airlineBarChart'),
-    {
-      type: 'bar',
-      data: {
-        labels: [
-          'Kelengkapan',
-          'Validitas',
-          'Konsistensi',
-          'Keunikan'
-        ],
-        datasets: [{
-          label: 'Skor',
-          data: data.bar,
-          backgroundColor: [
-            '#cf8c48',
-            '#39737a',
-            '#9c92a3',
-            '#1e152a'
-          ],
+    { type: 'bar',
+      data: {labels: ['Kelengkapan', 'Validitas', 'Konsistensi', 'Keunikan' ],
+        datasets: [{ label: 'Skor', data: data.bar,
+          backgroundColor: ['#273c45', '#1c4a69', '#366b8b', '#6da1b2', '#95cae1' ],
           borderRadius: 5,
-          maxBarThickness: 42
-        }]
+          // maxBarThickness: 50
+           borderSkipped: false
+        }]    
       },
-      options: {
-        responsive: true,
-        maintainAspectRatio: false,
-        plugins: {
-          legend: { display: false },
-          tooltip: {
-            callbacks: {
+      options: { responsive: true, maintainAspectRatio: false,
+        plugins: {  legend: { display: false },
+          tooltip: {  callbacks: {
               label: context => `Skor: ${context.raw}%`
             }
           }
         },
-        scales: {
-          y: {
-            beginAtZero: true,
-            max: 100,
-            ticks: {
-              stepSize: 20,
-              callback: value => `${value}%`,
-              font: { size: 10 }
-            },
+        scales: { 
+           y: {  beginAtZero: true,  max: 100, ticks: 
+            { stepSize: 20, callback: value => `${value}%`,  font: { size: 10 } },
             grid: { color: '#e9edf2' }
           },
           x: {
