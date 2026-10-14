@@ -1349,3 +1349,492 @@ function renderPesanMaskapai(row, kode) {
 
 // Kartu detail maskapai dirender bersama seluruh papan lewat applyFilter()
 // supaya satu jalur yang sama: bersih dari run, hidup dari cache per maskapai.
+
+
+
+const dateTrigger = document.getElementById("datePickerTrigger");
+const datePopup = document.getElementById("datePickerPopup");
+const dateLabel = document.getElementById("dateRangeLabel");
+const startDate = document.getElementById("startDate");
+const endDate = document.getElementById("endDate");
+
+const periodOptions = document.querySelectorAll(".period-option");
+const dateHint = document.getElementById("datePickerHint");
+
+let selectedPeriod = "Bulan";
+let appliedPeriod = "Bulan";
+
+let previousDates = {
+  start: startDate.value,
+  end: endDate.value
+};
+
+function formatDate(value) {
+  if (!value) return "";
+  const [year, month, day] = value.split("-");
+  return `${day}/${month}/${year}`;
+}
+
+function updateDateLabel() {
+  if (startDate.value && endDate.value) {
+    dateLabel.textContent =
+      `${formatDate(startDate.value)} - ${formatDate(endDate.value)}`;
+  } else if (startDate.value) {
+    dateLabel.textContent = formatDate(startDate.value);
+  } else {
+    dateLabel.textContent = "Pilih Rentang Tanggal";
+  }
+}
+
+function setActivePeriod(period) {
+  selectedPeriod = period;
+
+  periodOptions.forEach(button => {
+    const active = button.dataset.period === period;
+
+    button.classList.toggle("bg-navy", active);
+    button.classList.toggle("text-white", active);
+    button.classList.toggle("bg-white", !active);
+    button.setAttribute("aria-pressed", String(active));
+  });
+
+  const start = new Date(startDate.value + "T12:00:00");
+  const end = new Date(startDate.value + "T12:00:00");
+
+  if (!startDate.value) return;
+
+  if (period === "Hari") {
+    endDate.value = startDate.value;
+    dateHint.textContent = "Pilih satu tanggal.";
+  }
+
+  if (period === "Mingguan") {
+    const day = start.getDay();
+    const mondayOffset = day === 0 ? -6 : 1 - day;
+
+    start.setDate(start.getDate() + mondayOffset);
+    end.setTime(start.getTime());
+    end.setDate(end.getDate() + 6);
+
+    startDate.value = toLocalISODate(start);
+    endDate.value = toLocalISODate(end);
+
+    dateHint.textContent = "Rentang satu minggu, Senin sampai Minggu.";
+  }
+
+  if (period === "Bulan") {
+    start.setDate(1);
+    end.setFullYear(start.getFullYear(), start.getMonth() + 1, 0);
+
+    startDate.value = toLocalISODate(start);
+    endDate.value = toLocalISODate(end);
+
+    dateHint.textContent = "Pilih satu bulan kalender.";
+  }
+}
+
+function toLocalISODate(date) {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+
+  return `${year}-${month}-${day}`;
+}
+
+dateTrigger.addEventListener("click", () => {
+  previousDates = {
+    start: startDate.value,
+    end: endDate.value
+  };
+
+  setActivePeriod(appliedPeriod);
+  datePopup.classList.remove("hidden");
+  dateTrigger.setAttribute("aria-expanded", "true");
+});
+
+document.getElementById("closeDatePicker").addEventListener("click", closePopup);
+document.getElementById("cancelDatePicker").addEventListener("click", closePopup);
+
+function closePopup() {
+  startDate.value = previousDates.start;
+  endDate.value = previousDates.end;
+
+  datePopup.classList.add("hidden");
+  dateTrigger.setAttribute("aria-expanded", "false");
+}
+
+periodOptions.forEach(button => {
+  button.addEventListener("click", () => {
+    setActivePeriod(button.dataset.period);
+  });
+});
+
+startDate.addEventListener("change", () => {
+  if (selectedPeriod === "Hari") {
+    endDate.value = startDate.value;
+  }
+
+  if (selectedPeriod === "Mingguan" || selectedPeriod === "Bulan") {
+    setActivePeriod(selectedPeriod);
+  }
+});
+
+endDate.addEventListener("change", () => {
+  // Saat memilih rentang manual, validasi tanggal saat diterapkan.
+  if (selectedPeriod === "Hari") {
+    startDate.value = endDate.value;
+  }
+});
+
+document.getElementById("applyDatePicker").addEventListener("click", () => {
+  if (!startDate.value || !endDate.value) {
+    alert("Silakan pilih tanggal mulai dan tanggal selesai.");
+    return;
+  }
+
+  if (startDate.value > endDate.value) {
+    alert("Tanggal mulai tidak boleh melebihi tanggal selesai.");
+    return;
+  }
+
+  appliedPeriod = selectedPeriod;
+  updateDateLabel();
+
+  datePopup.classList.add("hidden");
+  dateTrigger.setAttribute("aria-expanded", "false");
+
+  // Hubungkan dengan fungsi pembaruan dashboard milikmu jika diperlukan.
+  // Contoh: updateDashboard();
+});
+
+updateDateLabel();
+setActivePeriod("Bulan");
+
+const periodFilter = document.getElementById("periodFilter");
+const startDateWrapper = document.getElementById("startDateWrapper");
+const endDateWrapper = document.getElementById("endDateWrapper");
+
+function updateDateFilter() {
+  if (periodFilter.value === "Hari") {
+    // Filter Hari: tampilkan satu tanggal saja
+    startDateWrapper.classList.remove("hidden");
+    endDateWrapper.classList.add("hidden");
+
+    document.querySelector(
+      '#startDateWrapper label'
+    ).textContent = "Pilih Tanggal";
+  } else {
+    // Filter rentang tanggal: tampilkan dua tanggal
+    startDateWrapper.classList.remove("hidden");
+    endDateWrapper.classList.remove("hidden");
+
+    document.querySelector(
+      '#startDateWrapper label'
+    ).textContent = "Tanggal Mulai";
+  }
+}
+
+periodFilter.addEventListener("change", updateDateFilter);
+updateDateFilter();
+
+
+
+document.addEventListener("DOMContentLoaded", () => {
+  const table = document.getElementById("airlineScoreTable");
+  const tbody = document.getElementById("airlineScoreBody");
+  const searchInput = document.getElementById("airlineScoreSearch");
+  const rowsSelect = document.getElementById("airlineRowsPerPage");
+  const pageInput = document.getElementById("airlinePageInput");
+  const pageInfo = document.getElementById("airlinePageInfo");
+  const emptyMessage = document.getElementById("airlineScoreEmpty");
+
+  const saveAsButton = document.getElementById("saveAsButton");
+  const saveAsMenu = document.getElementById("saveAsMenu");
+
+  const firstButton = document.getElementById("airlineFirstPage");
+  const prevButton = document.getElementById("airlinePrevPage");
+  const nextButton = document.getElementById("airlineNextPage");
+  const lastButton = document.getElementById("airlineLastPage");
+
+  const exportCSVButton = document.getElementById("exportCSV");
+  const exportXLSXButton = document.getElementById("exportXLSX");
+
+  // Validasi elemen HTML.
+  const requiredElements = [
+    table, tbody, searchInput, rowsSelect, pageInput,
+    pageInfo, emptyMessage, saveAsButton, saveAsMenu,
+    firstButton, prevButton, nextButton, lastButton,
+    exportCSVButton, exportXLSXButton
+  ];
+
+  if (requiredElements.some(element => !element)) {
+    console.error(
+      "Airline Score: Ada elemen HTML yang belum tersedia. Periksa kembali ID elemen."
+    );
+    return;
+  }
+
+  let currentPage = 1;
+
+  // Simpan semua baris data awal.
+  const allRows = Array.from(tbody.querySelectorAll("tr"));
+
+  // Ambil data sesuai kata kunci pencarian.
+  function getFilteredRows() {
+    const keyword = searchInput.value.trim().toLowerCase();
+
+    return allRows.filter(row =>
+      row.textContent.toLowerCase().includes(keyword)
+    );
+  }
+
+  // Render tabel dan pagination.
+  function renderTable() {
+    const filteredRows = getFilteredRows();
+    const rowsPerPage = Math.max(1, Number(rowsSelect.value) || 3);
+
+    const totalPages = Math.max(
+      1,
+      Math.ceil(filteredRows.length / rowsPerPage)
+    );
+
+    currentPage = Math.min(
+      Math.max(1, currentPage),
+      totalPages
+    );
+
+    const startIndex = (currentPage - 1) * rowsPerPage;
+    const visibleRows = filteredRows.slice(
+      startIndex,
+      startIndex + rowsPerPage
+    );
+
+    // Sembunyikan semua baris.
+    allRows.forEach(row => {
+      row.classList.add("hidden");
+    });
+
+    // Tampilkan baris sesuai halaman.
+    visibleRows.forEach((row, index) => {
+      row.classList.remove("hidden");
+      row.cells[0].textContent = startIndex + index + 1;
+    });
+
+    // Pesan jika data tidak ditemukan.
+    emptyMessage.classList.toggle(
+      "hidden",
+      filteredRows.length > 0
+    );
+
+    table.classList.toggle(
+      "hidden",
+      filteredRows.length === 0
+    );
+
+    // Informasi halaman.
+    pageInput.value = currentPage;
+    pageInput.max = totalPages;
+    pageInfo.textContent = `dari ${totalPages}`;
+
+    // Status tombol navigasi.
+    firstButton.disabled = currentPage === 1;
+    prevButton.disabled = currentPage === 1;
+    nextButton.disabled = currentPage === totalPages;
+    lastButton.disabled = currentPage === totalPages;
+
+    [firstButton, prevButton, nextButton, lastButton].forEach(button => {
+      button.classList.toggle("opacity-30", button.disabled);
+      button.classList.toggle("cursor-not-allowed", button.disabled);
+    });
+  }
+
+  // Pencarian maskapai.
+  searchInput.addEventListener("input", () => {
+    currentPage = 1;
+    renderTable();
+  });
+
+  // Jumlah baris per halaman.
+  rowsSelect.addEventListener("change", () => {
+    currentPage = 1;
+    renderTable();
+  });
+
+  // Navigasi halaman.
+  firstButton.addEventListener("click", () => {
+    currentPage = 1;
+    renderTable();
+  });
+
+  prevButton.addEventListener("click", () => {
+    if (currentPage > 1) currentPage--;
+    renderTable();
+  });
+
+  nextButton.addEventListener("click", () => {
+    currentPage++;
+    renderTable();
+  });
+
+  lastButton.addEventListener("click", () => {
+    currentPage = Math.ceil(
+      getFilteredRows().length / Number(rowsSelect.value)
+    );
+    renderTable();
+  });
+
+  // Input nomor halaman secara manual.
+  pageInput.addEventListener("change", () => {
+    const totalPages = Math.max(
+      1,
+      Math.ceil(
+        getFilteredRows().length / Number(rowsSelect.value)
+      )
+    );
+
+    const requestedPage = Number(pageInput.value);
+
+    currentPage = Number.isFinite(requestedPage)
+      ? Math.min(Math.max(1, Math.floor(requestedPage)), totalPages)
+      : 1;
+
+    renderTable();
+  });
+
+  // Buka dan tutup menu Save As.
+  saveAsButton.addEventListener("click", event => {
+    event.stopPropagation();
+
+    const isOpening = saveAsMenu.classList.contains("hidden");
+
+    saveAsMenu.classList.toggle("hidden", !isOpening);
+    saveAsButton.setAttribute("aria-expanded", String(isOpening));
+  });
+
+  // Tutup menu jika klik di luar.
+  document.addEventListener("click", event => {
+    if (
+      !saveAsMenu.contains(event.target) &&
+      !saveAsButton.contains(event.target)
+    ) {
+      saveAsMenu.classList.add("hidden");
+      saveAsButton.setAttribute("aria-expanded", "false");
+    }
+  });
+
+  function closeSaveAsMenu() {
+    saveAsMenu.classList.add("hidden");
+    saveAsButton.setAttribute("aria-expanded", "false");
+  }
+
+  // Siapkan seluruh data yang cocok dengan pencarian.
+  // Data ekspor tidak dibatasi oleh halaman aktif.
+  function getExportData() {
+    const headers = Array.from(
+      table.querySelectorAll("thead th")
+    ).map(th => th.innerText.trim());
+
+    const rows = getFilteredRows().map((row, index) => {
+      const values = Array.from(row.cells).map(cell =>
+        cell.innerText.trim()
+      );
+
+      // Nomor urut ekspor dimulai dari 1.
+      values[0] = String(index + 1);
+
+      return values;
+    });
+
+    return [headers, ...rows];
+  }
+
+  // Unduh file melalui browser.
+  function downloadBlob(blob, filename) {
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+
+    link.href = url;
+    link.download = filename;
+
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  // EKSPOR CSV.
+  exportCSVButton.addEventListener("click", () => {
+    const data = getExportData();
+
+    if (data.length <= 1) {
+      alert("Tidak ada data maskapai untuk diekspor.");
+      return;
+    }
+
+    const csv = data.map(row =>
+      row.map(value =>
+        `"${String(value).replace(/"/g, '""')}"`
+      ).join(",")
+    ).join("\r\n");
+
+    const blob = new Blob(
+      ["\uFEFF" + csv],
+      { type: "text/csv;charset=utf-8;" }
+    );
+
+    downloadBlob(
+      blob,
+      "skor_kualitas_data_maskapai.csv"
+    );
+
+    closeSaveAsMenu();
+  });
+
+  // EKSPOR XLSX.
+  exportXLSXButton.addEventListener("click", () => {
+    if (typeof XLSX === "undefined") {
+      alert(
+        "Library SheetJS belum dimuat. Periksa koneksi internet atau konfigurasi library."
+      );
+      return;
+    }
+
+    const data = getExportData();
+
+    if (data.length <= 1) {
+      alert("Tidak ada data maskapai untuk diekspor.");
+      return;
+    }
+
+    const worksheet = XLSX.utils.aoa_to_sheet(data);
+
+    worksheet["!cols"] = [
+      { wch: 8 },
+      { wch: 18 },
+      { wch: 18 },
+      { wch: 18 },
+      { wch: 18 },
+      { wch: 18 },
+      { wch: 18 }
+    ];
+
+    const workbook = XLSX.utils.book_new();
+
+    XLSX.utils.book_append_sheet(
+      workbook,
+      worksheet,
+      "Skor Kualitas Data"
+    );
+
+    XLSX.writeFile(
+      workbook,
+      "skor_kualitas_data_maskapai.xlsx"
+    );
+
+    closeSaveAsMenu();
+  });
+
+  // Render pertama kali.
+  renderTable();
+});
