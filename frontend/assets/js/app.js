@@ -425,7 +425,7 @@ async function loadFindings() {
   const token = ++findingsState.token;
   const { start, end } = windowRange();
   const airline = document.getElementById('airlineSelect')?.value || 'Semua Maskapai';
-  const statusTab = document.querySelector('.finding-tab.active')?.dataset.filter || 'all';
+  const statusTab = document.getElementById('findingStatus')?.value || 'all';
 
   // Ganti filter = kembali ke halaman pertama, bukan lanjut dari halaman lama.
   const key = `${airline}|${statusTab}|${findingsState.q}|${start || ''}|${end || ''}`;
@@ -505,25 +505,32 @@ async function loadFindings() {
     const pilKel = f.lengkap ? 'lengkap' : 'tidak-lengkap';
     const pilIsi = { 'Valid': 'valid', 'Tidak Sesuai': 'tidak-sesuai', 'Warning': 'warning', 'Tidak Dinilai': 'tidak-dinilai' }[f.isi] || 'valid';
     const ikon = IKON_PANEL[f.isi] || IKON_PANEL.Warning;
+    const [kode = '-', tgl = '-'] = String(f.title || '-').split(' - ').map(s => s.trim());
+    const pil = (cls, teks) => `<span class="status-pill ${cls} block w-full text-center">${teks}</span>`;
     return `
-    <div class="finding-item" data-lengkap="${!!f.lengkap}" data-isi="${f.isi || 'Valid'}">
-      <div class="finding-row">
-        <div>
-          <p class="text-base font-medium text-navy">${f.title} (${f.airline})</p>
-          <p class="text-[11px] text-slate-500">${f.detail}</p>
-        </div>
-        <span class="flex shrink-0 items-center gap-2">
-          <button type="button" class="finding-detail-btn flex h-8 w-8 items-center justify-center rounded-full text-blue-500 transition hover:bg-blue-50 hover:text-blue-700 active:scale-90" aria-expanded="false" title="Lihat detail penerbangan">
-            <svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" class="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-              <circle cx="12" cy="12" r="9"></circle>
-              <path stroke-linecap="round" stroke-linejoin="round" d="M12 11v5m0-8h.01"></path>
-            </svg>
-          </button>
-          <span class="status-pill ${pilKel} w-28 text-center whitespace-nowrap">${f.lengkap ? 'Lengkap' : 'Tidak Lengkap'}</span>
-          <span class="status-pill ${pilIsi} w-28 text-center whitespace-nowrap">${f.isi || 'Valid'}</span>
+    <tr class="finding-item hover:bg-slate-50" data-lengkap="${!!f.lengkap}" data-isi="${f.isi || 'Valid'}">
+      <td class="px-2 py-2.5 text-sm font-medium text-navy">${kode}</td>
+      <td class="px-2 py-2.5 text-sm">${tgl}</td>
+      <td class="px-2 py-2.5 text-sm">${f.airline || '-'}</td>
+      <td class="px-2 py-2 text-left text-[12px] leading-relaxed">${f.detail || '-'}</td>
+      <td class="px-2 py-2">
+        <span class="flex flex-col gap-1 px-2">
+          ${pil(pilKel, f.lengkap ? 'Lengkap' : 'Tidak Lengkap')}
+          ${pil(pilIsi, f.isi || 'Valid')}
         </span>
-      </div>
-      <div class="finding-detail hidden mb-3 rounded-xl border border-slate-200 bg-white p-4">
+      </td>
+      <td class="px-2 py-2">
+        <button type="button" class="finding-detail-btn flex h-8 w-8 mx-auto items-center justify-center rounded-full text-blue-500 transition hover:bg-blue-50 hover:text-blue-700 active:scale-90" aria-expanded="false" title="Lihat detail penerbangan">
+          <svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" class="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+            <circle cx="12" cy="12" r="9"></circle>
+            <path stroke-linecap="round" stroke-linejoin="round" d="M12 11v5m0-8h.01"></path>
+          </svg>
+        </button>
+      </td>
+    </tr>
+    <tr class="finding-panel-row">
+      <td colspan="6" class="p-0">
+        <div class="finding-panel hidden mb-2 rounded-xl border border-slate-200 bg-white p-4 text-left">
         <div class="flex flex-wrap items-start justify-between gap-3">
           <div>
             <h3 class="text-base font-semibold text-navy">Kesimpulan Analisis Data</h3>
@@ -575,11 +582,10 @@ async function loadFindings() {
           </div>
           <ul class="mt-2 space-y-1 list-disc pl-5 text-sm leading-relaxed text-slate-700">${daftarRek.map(r => `<li>${r}</li>`).join('')}</ul>
         </div>` : ''}
-      </div>
-    </div>`;
-  }).join('') || (total
-      ? ''
-      : `<p class="py-4 text-center text-[11px] text-slate-500">Tidak ada temuan untuk filter ini.</p>`);
+        </div>
+      </td>
+    </tr>`;
+  }).join('') || `<tr><td colspan="6" class="py-4 text-center text-[11px] text-slate-500">Tidak ada temuan untuk filter ini.</td></tr>`;
   renderFindingsMeta(airline);
   renderFindingsPager();
 }
@@ -601,11 +607,21 @@ function renderFindingsMeta(airline) {
 function renderFindingsPager() {
   const { offset, limit, total, pages } = findingsState;
   const page = total ? Math.floor(offset / limit) + 1 : 1;
-  setText('findPage', `${fmt(page)} / ${fmt(pages)}`);
-  const prev = document.getElementById('findPrev');
-  const next = document.getElementById('findNext');
-  if (prev) prev.disabled = offset <= 0;
-  if (next) next.disabled = offset + limit >= total;
+  setText('findPage', fmt(page));
+  const totalEl = document.getElementById('findPageTotal');
+  if (totalEl) totalEl.textContent = `dari ${fmt(pages)}`;
+  const pageInput = document.getElementById('findPageInput');
+  if (pageInput) { pageInput.value = String(page); pageInput.max = String(pages); }
+  const diAwal = !total || page <= 1;
+  const diAkhir = !total || page >= pages;
+  const set = (id, mati) => {
+    const el = document.getElementById(id);
+    if (el) { el.disabled = mati; el.classList.toggle('opacity-30', mati); el.classList.toggle('cursor-not-allowed', mati); }
+  };
+  set('findPrev', diAwal);
+  set('findFirst', diAwal);
+  set('findNext', diAkhir);
+  set('findLast', diAkhir);
 }
 
 // Insight dan analisis: kesimpulan pendek dari tampilan aktif (bukan pembacaan
@@ -867,7 +883,7 @@ document.getElementById('findingLimit')?.addEventListener('change', (e) => {
   loadFindings();
 });
 
-// --- Halaman temuan: sebelumnya / berikutnya ---
+// --- Halaman temuan ---
 document.getElementById('findPrev')?.addEventListener('click', () => {
   findingsState.offset = Math.max(0, findingsState.offset - findingsState.limit);
   loadFindings();
@@ -879,18 +895,25 @@ document.getElementById('findNext')?.addEventListener('click', () => {
   }
 });
 
-// --- Tab temuan ---
-document.querySelectorAll('.finding-tab').forEach(btn => {
-  btn.addEventListener('click', () => {
-    document.querySelectorAll('.finding-tab').forEach(x => {
-      x.classList.remove('active');
-      x.setAttribute('aria-pressed', 'false');
-    });
-    btn.classList.add('active');
-    btn.setAttribute('aria-pressed', 'true');
-    findingsState.offset = 0;
-    loadFindings();
-  });
+// --- Halaman temuan: pertama / terakhir / nomor halaman manual ---
+document.getElementById('findFirst')?.addEventListener('click', () => {
+  findingsState.offset = 0;
+  loadFindings();
+});
+document.getElementById('findLast')?.addEventListener('click', () => {
+  findingsState.offset = Math.max(0, (findingsState.pages - 1) * findingsState.limit);
+  loadFindings();
+});
+document.getElementById('findPageInput')?.addEventListener('change', (e) => {
+  const hal = Math.min(Math.max(1, Number(e.target.value) || 1), Math.max(1, findingsState.pages));
+  findingsState.offset = Math.max(0, (hal - 1) * findingsState.limit);
+  loadFindings();
+});
+
+// --- Filter status temuan ---
+document.getElementById('findingStatus')?.addEventListener('change', () => {
+  findingsState.offset = 0;
+  loadFindings();
 });
 
 // --- Tombol Jalankan Pengecekan: pemeriksaan nyata lewat API ---
@@ -976,8 +999,8 @@ document.getElementById('runCheck').addEventListener('click', async () => {
 
 const findingsContainer = document.getElementById('findings');
 
-// Detail hanya terbuka lewat tombol ikon info di ujung kanan baris;
-// klik di bagian lain baris tidak membuka apa pun.
+// Detail hanya terbuka lewat tombol ikon info di kolom Aksi baris tabel;
+// klik di bagian lain baris tidak membuka apa pun. Satu panel terbuka.
 findingsContainer.addEventListener('click', function (event) {
   const button = event.target.closest('.finding-detail-btn');
 
@@ -985,25 +1008,25 @@ findingsContainer.addEventListener('click', function (event) {
     return;
   }
 
-  const item = button.closest('.finding-item');
-  if (!item) return;
-  const detail = item.querySelector('.finding-detail');
+  const baris = button.closest('.finding-item');
+  const panelRow = baris ? baris.nextElementSibling : null;
+  const detail = panelRow && panelRow.classList.contains('finding-panel-row')
+    ? panelRow.querySelector('.finding-panel')
+    : null;
+  if (!detail) return;
 
   // Periksa apakah baris yang diklik sudah terbuka
   const isAlreadyOpen = !detail.classList.contains('hidden');
 
-  // Tutup seluruh detail yang sedang terbuka
+  // Tutup seluruh panel yang sedang terbuka
   findingsContainer
-    .querySelectorAll('.finding-item')
-    .forEach(row => {
-      const rowButton = row.querySelector('.finding-detail-btn');
-      const rowDetail = row.querySelector('.finding-detail');
+    .querySelectorAll('.finding-panel')
+    .forEach(p => p.classList.add('hidden'));
+  findingsContainer
+    .querySelectorAll('.finding-detail-btn')
+    .forEach(b => b.setAttribute('aria-expanded', 'false'));
 
-      rowDetail.classList.add('hidden');
-      if (rowButton) rowButton.setAttribute('aria-expanded', 'false');
-    });
-
-  // Buka detail baru jika sebelumnya belum terbuka
+  // Buka panel baru jika sebelumnya belum terbuka
   if (!isAlreadyOpen) {
     detail.classList.remove('hidden');
     button.setAttribute('aria-expanded', 'true');
@@ -1011,20 +1034,37 @@ findingsContainer.addEventListener('click', function (event) {
 });
 
 // --- Pencarian Detail Penerbangan: benar-benar memotong daftar ---
-// Dijalankan lewat tombol kaca pembesar atau enter; kosong berarti tanpa
-// pencarian. Pencarian ikut dinilai bersama tab, maskapai, dan rentang tanggal.
+// Enter di kotak cari; kosong berarti tanpa pencarian. Pencarian ikut
+// dinilai bersama status, maskapai, dan rentang tanggal.
+function cariTemuanBox() {
+  // id findingSearch juga dipakai input lain di halaman; ambil yang di section ini.
+  return document.getElementById('findings')
+    ? document.getElementById('findings').closest('section').querySelector('#findingSearch')
+    : null;
+}
 function jalankanCariTemuan() {
-  const box = document.getElementById('findingSearch');
+  const box = cariTemuanBox();
   findingsState.q = (box?.value || '').trim().toLowerCase();
   findingsState.offset = 0;
   loadFindings();
 }
-document.getElementById('findingSearchBtn')?.addEventListener('click', jalankanCariTemuan);
-document.getElementById('findingSearch')?.addEventListener('keydown', (e) => {
+const cariTemuanInput = cariTemuanBox();
+cariTemuanInput?.addEventListener('search', jalankanCariTemuan);
+cariTemuanInput?.addEventListener('keydown', (e) => {
   if (e.key === 'Enter') {
     e.preventDefault();
     jalankanCariTemuan();
   }
+});
+
+// --- Cara membaca: penjelasan dua penanda di bawah judul Detail Penerbangan ---
+document.getElementById('caraMembacaToggle')?.addEventListener('click', () => {
+  const isi = document.getElementById('caraMembacaIsi');
+  const toggle = document.getElementById('caraMembacaToggle');
+  const akanTerbuka = isi.classList.contains('hidden');
+  isi.classList.toggle('hidden', !akanTerbuka);
+  toggle.setAttribute('aria-expanded', String(akanTerbuka));
+  document.getElementById('caraMembacaChev')?.classList.toggle('rotate-180', akanTerbuka);
 });
 
 // --- Detail Kualitas Data Maskapai: kartu yang muncul saat maskapai dipilih ---
@@ -1835,56 +1875,6 @@ document.addEventListener("DOMContentLoaded", () => {
 });
 
 
-function renderFindingRow(item) {
-  const statusClass = {
-    "lengkap": "bg-slate-300 text-slate-700",
-    "tidak-lengkap": "bg-red-400 text-red-900",
-    "tidak-sesuai": "bg-slate-400 text-slate-800",
-    "valid": "bg-emerald-200 text-emerald-800",
-    "warning": "bg-amber-200 text-amber-800"
-  };
-
-  const statusLabel = {
-    "lengkap": "Lengkap",
-    "tidak-lengkap": "Tidak Lengkap",
-    "tidak-sesuai": "Tidak Sesuai",
-    "valid": "Valid",
-    "warning": "Warning"
-  };
-
-  const status = (item.status || "warning").toLowerCase();
-  const badgeClass = statusClass[status] || "bg-slate-200 text-slate-700";
-  const label = statusLabel[status] || item.status || "Tidak diketahui";
-
-  return `
-    <tr class="border-b border-slate-300 hover:bg-slate-50">
-      <td class="px-2 py-2.5 text-sm">${item.flightCode || "-"}</td>
-      <td class="px-2 py-2.5 text-sm">${item.date || "-"}</td>
-      <td class="px-2 py-2.5 text-sm">${item.airlineCode || "-"}</td>
-      <td class="px-2 py-2 text-[12px]">${item.summary || "-"}</td>
-      <td class="px-2 py-2">
-        <span class="inline-block rounded-full px-2 py-0.5
-                     text-[10px] ${badgeClass}">
-          ${label}
-        </span>
-      </td>
-      <td class="px-2 py-2">
-        <button type="button"
-          class="finding-detail text-blue-600 hover:text-blue-800"
-          data-id="${item.id ?? ""}"
-          title="Lihat detail"
-          aria-label="Lihat detail penerbangan">
-          <svg xmlns="http://www.w3.org/2000/svg"
-            class="mx-auto h-4 w-4" viewBox="0 0 24 24"
-            fill="none" stroke="currentColor" stroke-width="1.5">
-            <circle cx="12" cy="12" r="10"/>
-            <path stroke-linecap="round" d="M12 11v5m0-8h.01"/>
-          </svg>
-        </button>
-      </td>
-    </tr>
-  `;
-}
 
 
 const sortButton = document.getElementById("sortButton");
