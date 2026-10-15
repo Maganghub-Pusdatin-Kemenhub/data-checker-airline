@@ -440,27 +440,26 @@
     </section>
 
          <!-- Lower charts -->
-      <section class="mt-3 grid gap-3 md:grid-cols-2">
-        <div class="dashboard-card">
-          <h2 class="section-title text-black">Tren Kualitas per Hari</h2>
-          <p id="harianScope" class="text-[10px] text-slate-500">Semua maskapai</p>
-          <div class="mt-2"><canvas id="dailyTrend" height="160"></canvas></div>
-        </div>
+          <section class="mt-3 grid grid-cols-1 gap-3 md:grid-cols-3">
+            <div class="dashboard-card md:col-span-2">
+              <h2 class="section-title text-black">Tren Kualitas per Hari</h2>
+              <p id="harianScope" class="text-[10px] text-slate-500"> Semua maskapai </p>
+              <div class="mt-2">
+              <canvas id="dailyTrend" height="150"></canvas>
+              </div>
+            </div>
 
-        <div class="dashboard-card">
-          <h2 class="section-title text-black">Skor Kualitas Data per Maskapai</h2>
-          <p class="text-[10px] text-slate-500">Peringkat 5 tertinggi berdasarkan skor kualitas data</p>
-          <div class="mt-1"><canvas id="airlineVolume" height="160"></canvas></div>
-        </div>
-      </section>
+            <!-- Insight Otomatis: 1/3 lebar -->
+            <div class="dashboard-card md:col-span-1">
+              <h2 class="section-title text-black">Insight Otomatis</h2>
+              <p id="insightText" class="mt-1 text-sm leading-relaxed text-slate-600">
+                Kualitas rata-rata berada pada 93–95. Penurunan terendah terjadi
+                pada pertengahan Maret, dengan skor 89 yang dipengaruhi oleh
+                banyaknya data nationality kosong.
+              </p>
+            </div>
 
-      <!-- Insight -->
-      <section class="dashboard-card mt-3">
-        <h2 class="section-title text-black">Insight Otomatis</h2>
-        <p id="insightText" class="mt-1 text-sm leading-relaxed text-slate-600">
-          Kualitas rata-rata berada pada 93–95. Penurunan terendah terjadi pada pertengahan Maret, dengan skor 89 yang dipengaruhi oleh banyaknya data nationality kosong.
-        </p>
-      </section>
+          </section>
 
       <!-- Analysis -->
       <section class="dashboard-card mt-3">
@@ -482,62 +481,60 @@
 
           <div class="flex items-center gap-2">
             <!-- Pencarian -->
-            <input
-              type="search"
-              id="airlineScoreSearch"
-              placeholder="Cari maskapai..."
-              class="min-w-0 w-full rounded-md border border-gray-300 px-3 py-1 text-xs text-gray-700 outline-none focus:border-blue-500 sm:w-40"
-            />
+              <div class="w-full sm:w-[235px]">
+              <div class="relative">
+                <svg xmlns="http://www.w3.org/2000/svg" class="pointer-events-none absolute left-3 top-1/2 h-4 w-4   -translate-y-1/2 text-slate-400" fill="none"
+                  viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" >
+                  <circle cx="11" cy="11" r="7" />
+                  <path
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    d="m16 16 4 4"
+                  />
+                </svg>
+
+                <!-- Input Pencarian -->
+                <input
+                  type="search"
+                  id="findingSearch"
+                  placeholder="Cari Penerbangan..."
+                  class="h-[28px] w-full rounded-md border border-slate-300
+                        bg-white pl-9 pr-3 text-[11px] text-slate-700
+                        placeholder:text-slate-400 outline-none
+                        focus:border-blue-500 focus:ring-1 focus:ring-blue-100"
+                />
+              </div>
+            </div>
 
             <!-- Save As Dropdown -->
-            <div class="relative shrink-0">
+              <div class="relative shrink-0">
               <button
                 type="button"
-                id="saveAsButton"
-                class="flex items-center gap-2 rounded-md bg-green-500 px-3 py-1 text-xs font-medium text-white transition hover:bg-green-600"
-                aria-expanded="false"
-                aria-controls="saveAsMenu"
+                onclick="document.getElementById('saveAsMenu').style.display =
+                  document.getElementById('saveAsMenu').style.display === 'block' ? 'none' : 'block'"
+                class="inline-flex items-center gap-2 rounded-md bg-green-500 px-3 py-1 text-xs font-medium text-white hover:bg-green-600"
               >
                 Save As
-                <svg
-                  xmlns="http://www.w3.org/2000/svg"
-                  width="13"
-                  height="13"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="2"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                >
+                <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"  stroke-linejoin="round">
                   <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
                   <path d="m7 10 5 5 5-5"/>
                   <path d="M12 15V3"/>
                 </svg>
               </button>
 
-              <!-- Pilihan Format -->
-               
-              <div
-                id="saveAsMenu"
-                class="absolute right-0 top-full z-20 mt-2 hidden w-36 overflow-hidden rounded-lg border border-gray-200 bg-white py-1 shadow-lg"
-              >
-                <button
-                  type="button"
-                  id="exportCSV"
-                  class="flex w-full items-center gap-2 px-4 py-2 text-left text-sm text-gray-700 hover:bg-gray-100"
-                >
-                  <span class="font-semibold text-green-600">CSV</span>
-                  <span>File CSV</span>
+             <!-- Pilihan Format -->
+             <div id="saveAsMenu"
+                style="display:none; position:absolute; right:0; top:100%; z-index:99999;"
+                class="mt-2 w-24 rounded-lg border border-gray-200 bg-white py-1 shadow-lg">
+
+                <button type="button" id="exportCSV"
+                  class="block w-full px-2 py-2 text-left text-sm text-gray-700 hover:bg-gray-100">
+                  <span class="font-semibold text-green-600">.csv</span>
                 </button>
 
-                <button
-                  type="button"
-                  id="exportXLSX"
-                  class="flex w-full items-center gap-2 px-4 py-2 text-left text-sm text-gray-700 hover:bg-gray-100"
-                >
-                  <span class="font-semibold text-blue-600">XLSX</span>
-                  <span>File Excel</span>
+                <button type="button" id="exportXLSX"
+                  class="block w-full px-2 py-2 text-left text-sm text-gray-700 hover:bg-gray-100">
+                  <span class="font-semibold text-blue-600">.xlsx</span>
                 </button>
               </div>
             </div>
@@ -577,12 +574,12 @@
               <tr class="border-b border-gray-300 text-center hover:bg-slate-50"
                 data-airline="IP">
                 <td class="px-3 py-3">2</td>
-                <td class="px-3 py-3 font-medium">IP</td>
-                <td class="px-3 py-3">180 (6,2%)</td>
-                <td class="px-3 py-3">380 (8,6%)</td>
-                <td class="px-3 py-3">770 (10%)</td>
-                <td class="px-3 py-3">120 (5,2%)</td>
-                <td class="px-3 py-3">120 (5,2%)</td>
+                <td class="px-3 py-3 text-sm">IP</td>
+                <td class="px-3 py-3 text-sm">180 (6,2%)</td>
+                <td class="px-3 py-3 text-sm">287 (7,2%)</td>
+                <td class="px-3 py-3 text-sm">190 (6,5%)</td>
+                <td class="px-3 py-3 text-sm">380 (8,6%)</td>
+                <td class="px-3 py-3 text-sm">770 (10%)</td>
               </tr>
 
               <tr class="border-b border-gray-300 text-center hover:bg-slate-50"
@@ -616,9 +613,9 @@
               class="rounded-md border border-gray-300 bg-white px-2 py-1 outline-none focus:border-blue-500"
             >
               <option value="3" selected>3</option>
-              <option value="5">5</option>
-              <option value="10">10</option>
-              <option value="25">25</option>
+              <option value="5">10</option>
+              <option value="10">50</option>
+              <option value="25">100</option>
             </select>
           </div>
 
@@ -626,11 +623,7 @@
           <div class="flex flex-wrap items-center justify-center gap-2">
             <span>Halaman</span>
 
-            <input
-              type="number"
-              id="airlinePageInput"
-              min="1"
-              value="1"
+            <input type="number" id="airlinePageInput"min="1" value="1"
               class="w-14 rounded-md border border-gray-300 px-2 py-1 text-center outline-none focus:border-blue-500"
               aria-label="Nomor halaman"
             />
@@ -699,74 +692,116 @@
         </section>
 
 
-      <!-- Findings -->
+      <!-- Detail Penerbangan -->
       <section class="dashboard-card mt-3">
-        <div class="flex flex-wrap items-center gap-4">
-          <h2 class="section-title text-black">Detail Penerbangan</h2>
-          <div class="flex gap-1 text-[11px]">
-            <button type="button" class="finding-tab active" aria-pressed="true" data-filter="all"> Semua </button>
-            <button type="button" class="finding-tab" aria-pressed="false" data-filter="lengkap">  Lengkap </button>
-            <button type="button" class="finding-tab" aria-pressed="false" data-filter="tidak-lengkap">  Tidak Lengkap </button>
-            <button type="button" class="finding-tab" aria-pressed="false" data-filter="valid">  Valid </button>
-            <button type="button" class="finding-tab" aria-pressed="false" data-filter="tidak-sesuai">  Tidak Sesuai </button>
-            <button  type="button" class="finding-tab"  aria-pressed="false" data-filter="warning">  Warning  </button>
+        <!-- Header -->
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div class="flex items-center gap-3">
+            <div>
+              <h2 class="section-title text-black">Detail Penerbangan</h2>
+              <a href="#" class="text-[10px] text-blue-600 underline">Read More</a>
+            </div>
+
+            <select
+              id="findingStatus"
+              class="h-[26px] mb-5 rounded-md border border-slate-300 bg-white px-2 text-[11px] text-slate-600 outline-none focus:border-blue-500" >
+              <option value="all">Semua Status</option>
+              <option value="valid">Valid</option>
+              <option value="invalid">Invalid</option>
+              <option value="warning">Warning</option>
+            </select>
           </div>
-          
 
-        <!-- Search Bar -->
-        <div class="flex w-full items-center gap-1.5 sm:w-56">
-          <div class="relative min-w-0 flex-1">
-            <input   type="search" id="findingSearch"   placeholder="Cari penerbangan"  class="w-full rounded-lg border border-slate-300 bg-white py-2 pl-3 pr-3 text-xs text-slate-700  placeholder:text-slate-400 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100" />
-          </div>
+    <!-- Search -->
+    <div class="w-full sm:w-[235px]">
+    <div class="relative">
+      <svg xmlns="http://www.w3.org/2000/svg"  class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" fill="none" viewBox="0 0 24 24" stroke="currentColor"   stroke-width="1.8" >
+        <circle cx="11" cy="11" r="7" />
+        <path
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          d="m16 16 4 4"
+        />
+      </svg>
 
-          <!-- Tombol Cari -->
-          <button  type="button"  id="findingSearchBtn"  aria-label="Cari temuan"  title="Cari"
-            class="flex h-8 w-8 shrink-0 items-center justify-center
-                  rounded-lg bg-[#273c45] text-white
-                  transition hover:bg-[#36596b]
-                  focus:outline-none focus:ring-2 focus:ring-blue-200" >
-            <svg xmlns="http://www.w3.org/2000/svg"  class="h-4 w-4" fill="none"  viewBox="0 0 24 24"  stroke="currentColor"  stroke-width="2" >
-              <circle cx="11" cy="11" r="7" />
-              <path stroke-linecap="round" stroke-linejoin="round"  d="m16 16 4 4" />
-            </svg>
-          </button>
+      <!-- Input Pencarian -->
+      <input
+        type="search"
+        id="findingSearch"
+        placeholder="Cari Penerbangan..."
+        class="h-[28px] w-full rounded-md border border-slate-300 bg-white pl-9 pr-3 text-[11px] text-slate-700 placeholder:text-slate-400 outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-100"
+      />
+    </div>
+  </div>
 
-        </div>
 
-        <div class="ml-auto">
-          <select
-            id="findingLimit"
-            class="h-[26px] min-w-[82px] rounded-md border border-slate-400
-                  bg-white px-2 text-[11px] text-slate-700
-                  outline-none focus:border-[#273c45] focus:ring-1
-                  focus:ring-[#273c45]"
-          >
-            <option value="10">10 Baris</option>
-            <option value="20" selected>20 Baris</option>
-            <option value="50">50 Baris</option>
-            <option value="100">100 Baris</option>
-          </select>
+  </div>
 
-          <button id="findPrev" type="button"
-            class="h-[26px] rounded-md border border-slate-400 bg-white px-2 text-[11px] text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40">
-            Sebelumnya
-          </button>
-          <span id="findPage" class="min-w-[42px] text-center text-[11px] text-slate-600">1 / 1</span>
-          <button id="findNext" type="button"
-            class="h-[26px] rounded-md border border-slate-400 bg-white px-2 text-[11px] text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40">
-            Berikutnya
-          </button>
-        </div>
-        
-        </div>
+  <div class="mt-2 border-t border-slate-300"></div>
 
-        <div class="mt-1 border-t border-slate-300"></div>
+  <!-- Table -->
+  <div class="mt-1 overflow-x-auto">
+    <table class="w-full min-w-[700px] table-fixed border-collapse text-center
+                  text-xs text-slate-800">
+      <thead>
+        <tr class="border-b border-slate-300 text-[12px] text-slate-600">
+          <th class="w-[18%] px-2 py-2 font-medium">Kode Penerbangan</th>
+          <th class="w-[13%] px-2 py-2 font-medium">Tanggal</th>
+          <th class="w-[15%] px-2 py-2 font-medium">Kode Maskapai</th>
+          <th class="w-[26%] px-2 py-2 font-medium">Ringkasan</th>
+          <th class="w-[19%] px-2 py-2 font-medium">Keterangan Data</th>
+          <th class="w-[9%] px-2 py-2 font-medium">Aksi</th>
+        </tr>
+      </thead>
 
-        <div id="findings" class="divide-y divide-slate-200">  
-        </div>
+      <tbody id="findings" class="divide-y divide-slate-300">
+        <!-- Baris tabel diisi melalui JavaScript -->
+      </tbody>
+    </table>
+  </div>
 
-        <p id="findingCount" class="mt-1 text-[11px] text-slate-400">Menampilkan 3 dari 199 temuan</p>
-      </section>
+  <!-- Footer pagination -->
+  <div class="mt-4 flex flex-wrap items-center justify-between gap-3 px-1 pb-1">
+    <div class="flex items-center gap-2 text-[11px] text-slate-700">
+      <label for="findingLimit">Baris per Halaman</label>
+      <select
+        id="findingLimit"
+        class="h-[25px] w-[58px] rounded border border-slate-400 bg-white px-1 text-[11px] outline-none focus:border-blue-500"
+      >
+        <option value="3" selected>3</option>
+        <option value="5">10</option>
+        <option value="10">50</option>
+        <option value="20">100</option>
+      </select>
+    </div>
+
+    <div class="flex items-center gap-2 text-[11px] text-slate-700">
+      <span>Halaman</span>
+      <input
+        type="number"
+        id="findPageInput"
+        min="1"
+        value="1"
+        class="h-[25px] w-[58px] rounded border border-slate-400 px-1 text-center text-[11px] outline-nonefocus:border-blue-500"
+      />
+      <span id="findPageTotal">dari 1</span>
+
+      <div class="flex items-center gap-1">
+        <button id="findFirst" type="button" title="Halaman pertama"
+          class="text-lg leading-none text-slate-500 hover:text-blue-600">«</button>
+        <button id="findPrev" type="button" title="Sebelumnya"
+          class="text-lg leading-none text-slate-500 hover:text-blue-600">‹</button>
+        <span id="findPage" class="min-w-[12px] text-center">1</span>
+        <button id="findNext" type="button" title="Berikutnya"
+          class="text-lg leading-none text-slate-500 hover:text-blue-600">›</button>
+        <button id="findLast" type="button" title="Halaman terakhir"
+          class="text-lg leading-none text-slate-500 hover:text-blue-600">»</button>
+      </div>
+    </div>
+  </div>
+
+  <p id="findingCount" class="mt-1 text-[10px] text-slate-400"></p>
+</section>
     </main>
 
     <!-- Footer -->

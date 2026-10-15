@@ -74,17 +74,12 @@ function windowRows() {
     .sort((a, b) => a.tanggal.localeCompare(b.tanggal))
     .filter(r => (!start || r.tanggal >= start) && (!end || r.tanggal <= end));
 }
-
 // Tampilan terfilter: KPI/metrik dari ringkasan harian pada rentang terpilih,
-// untuk seluruh maskapai atau satu maskapai (maskapai terpilih menang atas
-// rentang penuh seperti dulu). Rentang penuh gabungan = data utuh apa adanya.
 function windowView() {
   const scope = scopedDaily();
   const rows = windowRows();
   if (!rows.length) return null;
-  // Rentang penuh: angka maskapai diambil dari scorecard apa adanya. Deret harian
-  // menyimpan metrik yang sudah dibulatkan, jadi men-rata-ratakannya lagi bisa
-  // bergeser satu angka desimal (JT 99,9 jadi 100,0) dan berbeda dari run penuh.
+
   const flightDays = scope.rows.filter(r => Number(r.total) > 0).length;
   const fullRange = rows.length === flightDays;
   if (!scope.scoped && fullRange) return D;
@@ -1548,8 +1543,8 @@ document.addEventListener("DOMContentLoaded", () => {
   const pageInfo = document.getElementById("airlinePageInfo");
   const emptyMessage = document.getElementById("airlineScoreEmpty");
 
-  const saveAsButton = document.getElementById("saveAsButton");
-  const saveAsMenu = document.getElementById("saveAsMenu");
+  // const saveAsButton = document.getElementById("saveAsButton");
+  // const saveAsMenu = document.getElementById("saveAsMenu");
 
   const firstButton = document.getElementById("airlineFirstPage");
   const prevButton = document.getElementById("airlinePrevPage");
@@ -1562,7 +1557,7 @@ document.addEventListener("DOMContentLoaded", () => {
   // Validasi elemen HTML.
   const requiredElements = [
     table, tbody, searchInput, rowsSelect, pageInput,
-    pageInfo, emptyMessage, saveAsButton, saveAsMenu,
+    pageInfo, emptyMessage,
     firstButton, prevButton, nextButton, lastButton,
     exportCSVButton, exportXLSXButton
   ];
@@ -1701,31 +1696,7 @@ document.addEventListener("DOMContentLoaded", () => {
     renderTable();
   });
 
-  // Buka dan tutup menu Save As.
-  saveAsButton.addEventListener("click", event => {
-    event.stopPropagation();
 
-    const isOpening = saveAsMenu.classList.contains("hidden");
-
-    saveAsMenu.classList.toggle("hidden", !isOpening);
-    saveAsButton.setAttribute("aria-expanded", String(isOpening));
-  });
-
-  // Tutup menu jika klik di luar.
-  document.addEventListener("click", event => {
-    if (
-      !saveAsMenu.contains(event.target) &&
-      !saveAsButton.contains(event.target)
-    ) {
-      saveAsMenu.classList.add("hidden");
-      saveAsButton.setAttribute("aria-expanded", "false");
-    }
-  });
-
-  function closeSaveAsMenu() {
-    saveAsMenu.classList.add("hidden");
-    saveAsButton.setAttribute("aria-expanded", "false");
-  }
 
   // Siapkan seluruh data yang cocok dengan pencarian.
   // Data ekspor tidak dibatasi oleh halaman aktif.
@@ -1838,3 +1809,56 @@ document.addEventListener("DOMContentLoaded", () => {
   // Render pertama kali.
   renderTable();
 });
+
+
+function renderFindingRow(item) {
+  const statusClass = {
+    "lengkap": "bg-slate-300 text-slate-700",
+    "tidak-lengkap": "bg-red-400 text-red-900",
+    "tidak-sesuai": "bg-slate-400 text-slate-800",
+    "valid": "bg-emerald-200 text-emerald-800",
+    "warning": "bg-amber-200 text-amber-800"
+  };
+
+  const statusLabel = {
+    "lengkap": "Lengkap",
+    "tidak-lengkap": "Tidak Lengkap",
+    "tidak-sesuai": "Tidak Sesuai",
+    "valid": "Valid",
+    "warning": "Warning"
+  };
+
+  const status = (item.status || "warning").toLowerCase();
+  const badgeClass = statusClass[status] || "bg-slate-200 text-slate-700";
+  const label = statusLabel[status] || item.status || "Tidak diketahui";
+
+  return `
+    <tr class="border-b border-slate-300 hover:bg-slate-50">
+      <td class="px-2 py-2.5 text-sm">${item.flightCode || "-"}</td>
+      <td class="px-2 py-2.5 text-sm">${item.date || "-"}</td>
+      <td class="px-2 py-2.5 text-sm">${item.airlineCode || "-"}</td>
+      <td class="px-2 py-2 text-[12px]">${item.summary || "-"}</td>
+      <td class="px-2 py-2">
+        <span class="inline-block rounded-full px-2 py-0.5
+                     text-[10px] ${badgeClass}">
+          ${label}
+        </span>
+      </td>
+      <td class="px-2 py-2">
+        <button type="button"
+          class="finding-detail text-blue-600 hover:text-blue-800"
+          data-id="${item.id ?? ""}"
+          title="Lihat detail"
+          aria-label="Lihat detail penerbangan">
+          <svg xmlns="http://www.w3.org/2000/svg"
+            class="mx-auto h-4 w-4" viewBox="0 0 24 24"
+            fill="none" stroke="currentColor" stroke-width="1.5">
+            <circle cx="12" cy="12" r="10"/>
+            <path stroke-linecap="round" d="M12 11v5m0-8h.01"/>
+          </svg>
+        </button>
+      </td>
+    </tr>
+  `;
+}
+
