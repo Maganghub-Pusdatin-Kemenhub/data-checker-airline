@@ -233,10 +233,6 @@ function renderCharts(rows = null) {
     const d = new Date(r.tanggal + 'T00:00:00');
     return `${d.getDate()} ${BULAN_SINGKAT[d.getMonth() + 1]}`;
   });
-  const validPct = data.map(r => {
-    const basis = Math.max(1, (Number(r.total) || 0) - (Number(r.duplikat) || 0));
-    return +(r.valid / basis * 100).toFixed(1);
-  });
   const lengkapPct = data.map(r => r.kelengkapan);
   const kesesuaianPct = data.map(r => r.kesesuaian);
   const kewajaranPct = data.map(r => r.kewajaran);
@@ -275,7 +271,8 @@ function renderCharts(rows = null) {
     data: {
       labels,
       datasets: [{
-        data: validPct,
+        label: 'Skor Kualitas',
+        data: data.map(skorHari),
         borderColor: '#4f83b6',
         backgroundColor: 'rgba(79,131,182,.08)',
         fill: true,
@@ -295,7 +292,7 @@ function renderCharts(rows = null) {
       plugins: { legend: { display: false } },
       scales: {
         x: { grid: { display: false }, ticks: { maxTicksLimit: 5, color: '#64748b', font: chartFont } },
-        y: { suggestedMin: 40, suggestedMax: 70, ticks: { callback: v => v + '%', color: '#64748b', font: chartFont }, grid: commonGrid }
+        y: { suggestedMin: 50, suggestedMax: 100, ticks: { callback: v => v + '%', color: '#64748b', font: chartFont }, grid: commonGrid }
       }
     }
   });
