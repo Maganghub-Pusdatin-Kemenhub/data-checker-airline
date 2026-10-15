@@ -481,6 +481,47 @@
           </h2>
 
           <div class="flex items-center gap-2">
+
+
+          <!-- Tombol Urutkan dan Filter -->
+          <div class="flex items-center gap-2">
+
+            <!-- Urutkan -->
+            <div class="relative">
+              <button id="sortButton" type="button"
+                class="h-[28px] rounded-md border border-slate-300 bg-white px-3 text-[11px] text-slate-700 hover:bg-slate-50">
+                Urutkan ▾
+              </button>
+
+              <div id="sortMenu"
+                class="absolute right-0 z-50 mt-1 hidden w-28 rounded-md border border-slate-200 bg-white py-1 shadow-lg">
+                <button data-sort="desc" class="block w-full px-3 py-2 text-left text-xs hover:bg-slate-100">Tertinggi</button>
+                <button data-sort="asc" class="block w-full px-3 py-2 text-left text-xs hover:bg-slate-100">Terendah</button>
+                <button data-sort="az" class="block w-full px-3 py-2 text-left text-xs hover:bg-slate-100">A–Z</button>
+                <button data-sort="za" class="block w-full px-3 py-2 text-left text-xs hover:bg-slate-100">Z–A</button>
+              </div>
+            </div>
+
+            <!-- Filter -->
+            <div class="relative">
+              <button id="filterButton" type="button"
+                class="h-[28px] rounded-md border border-slate-300 bg-white px-3 text-[11px] text-slate-700 hover:bg-slate-50">
+                Filter ▾
+              </button>
+
+              <div id="filterMenu"
+                class="absolute right-0 z-50 mt-1 hidden w-32 rounded-md border border-slate-200 bg-white py-1 shadow-lg">
+                <button data-field="completeness" class="block w-full px-3 py-2 text-left text-xs hover:bg-slate-100">Kelengkapan</button>
+                <button data-field="conformity" class="block w-full px-3 py-2 text-left text-xs hover:bg-slate-100">Kesesuaian</button>
+                <button data-field="reasonableness" class="block w-full px-3 py-2 text-left text-xs hover:bg-slate-100">Kewajaran</button>
+                <button data-field="uniqueness" class="block w-full px-3 py-2 text-left text-xs hover:bg-slate-100">Keunikan</button>
+                <button data-field="validity" class="block w-full px-3 py-2 text-left text-xs hover:bg-slate-100">Validitas</button>
+              </div>
+            </div>
+
+          </div>
+
+
             <!-- Pencarian -->
               <div class="w-full sm:w-[235px]">
               <div class="relative">
@@ -542,6 +583,10 @@
           </div>
         </div>
 
+      
+
+
+
         <!-- Tabel -->
         <div class="overflow-x-auto">
           <table class="w-full min-w-[760px] border-collapse text-sm text-gray-800"
@@ -581,10 +626,10 @@
               id="airlineRowsPerPage"
               class="rounded-md border border-gray-300 bg-white px-2 py-1 outline-none focus:border-blue-500"
             >
-              <option value="3" selected>3</option>
-              <option value="5">10</option>
-              <option value="10">50</option>
-              <option value="25">100</option>
+              <option value="5" selected>5</option>
+              <option value="20">20</option>
+              <option value="50">50</option>
+              <option value="100">100</option>
             </select>
           </div>
 
@@ -737,10 +782,10 @@
         id="findingLimit"
         class="h-[25px] w-[58px] rounded border border-slate-400 bg-white px-1 text-[11px] outline-none focus:border-blue-500"
       >
-        <option value="3" selected>3</option>
-        <option value="5">10</option>
-        <option value="10">50</option>
-        <option value="20">100</option>
+        <option value="5" selected>5</option>
+        <option value="20">20</option>
+        <option value="50">50</option>
+       <option value="100">100</option>
       </select>
     </div>
 

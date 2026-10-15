@@ -1886,3 +1886,43 @@ function renderFindingRow(item) {
   `;
 }
 
+
+const sortButton = document.getElementById("sortButton");
+const filterButton = document.getElementById("filterButton");
+const sortMenu = document.getElementById("sortMenu");
+const filterMenu = document.getElementById("filterMenu");
+
+function toggleMenu(menu) {
+  const isHidden = menu.classList.contains("hidden");
+  sortMenu.classList.add("hidden");
+  filterMenu.classList.add("hidden");
+  if (isHidden) menu.classList.remove("hidden");
+}
+
+sortButton.addEventListener("click", () => toggleMenu(sortMenu));
+filterButton.addEventListener("click", () => toggleMenu(filterMenu));
+
+document.querySelectorAll("[data-sort]").forEach(button => {
+  button.addEventListener("click", () => {
+    sortMenu.classList.add("hidden");
+    sortAirlineTable(button.dataset.sort);
+  });
+});
+
+document.querySelectorAll("[data-field]").forEach(button => {
+  button.addEventListener("click", () => {
+    filterMenu.classList.add("hidden");
+    sortAirlineByField(button.dataset.field);
+  });
+});
+
+// Tutup dropdown jika klik di luar
+document.addEventListener("click", event => {
+  if (!event.target.closest("#sortButton") &&
+      !event.target.closest("#filterButton") &&
+      !event.target.closest("#sortMenu") &&
+      !event.target.closest("#filterMenu")) {
+    sortMenu.classList.add("hidden");
+    filterMenu.classList.add("hidden");
+  }
+});
