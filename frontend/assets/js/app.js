@@ -203,13 +203,13 @@ function renderScoreRows(m = D?.metrics) {
   const k = SCOPE_KPIS || D?.kpis;
   if (k) {
     setText('infoKelengkapan',
-      `Lengkap ${fmt(k.lengkap)} · Tidak Lengkap ${fmt(k.tidak_lengkap)} rekaman`);
+      `Tidak Lengkap karena isian wajib tidak terisi: ${fmt(k.tidak_lengkap)} rekaman`);
     setText('infoKesesuaian',
-      `Tidak Sesuai ${fmt(k.tidak_sesuai)} rekaman`);
+      `Tidak Sesuai karena melanggar aturan tertulis: ${fmt(k.tidak_sesuai)} rekaman`);
     setText('infoKewajaran',
-      `Warning ${fmt(k.warning)} rekaman (termasuk jumlah kebangsaan tidak cocok)`);
+      `Warning karena angkanya tidak wajar: ${fmt(k.warning)} rekaman`);
     setText('infoKeunikan',
-      `Duplikat ${fmt(k.duplikat)} baris`);
+      `Duplikat karena tercatat lebih dari sekali: ${fmt(k.duplikat)} baris`);
   }
 }
 
