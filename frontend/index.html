@@ -32,6 +32,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&display=swap" rel="stylesheet">
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
   <link rel="stylesheet" href="assets/css/styles.css" />
 </head>
 
@@ -48,107 +49,296 @@
     <header class="mb-8 flex items-center justify-center md:justify-start">
       <img
         src="assets/images/pudatin-logo.png"
-        class="absolute left-3 top-3 h-[120px] w-auto object-contain md:left-2 md:top-0"
+        class="absolute left-3 top-3 h-12 w-auto object-contain sm:left-4 sm:top-3 sm:h-16 md:left-5 md:top-3 md:h-20 lg:left-6 lg:top-3 lg:h-[100px]"
         alt="Logo Pusdatin"
-      >
+      />
       <div class="mx-auto rounded-[18px] border-b-4 border-slate-300 bg-navy px-14 py-3 text-center text-xl font-semibold text-white shadow-sm md:min-w-[455px]">
         Data Checker Airline
       </div>
     </header>
 
-      <!-- Filter -->
-      <section class="rounded-[24px] bg-slate-300/90 p-5 shadow-soft md:px-9 md:py-6">
-        <h2 class="mb-2 text-lg font-semibold text-navy">Filter Waktu</h2>
+    
 
-        <div class="grid gap-2 md:grid-cols-3">
-          <button class="filter-tab rounded-full border border-navy bg-white px-5 py-1 text-sm font-semibold text-navy" aria-pressed="false" data-period="Hari">Hari</button>
-          <button class="filter-tab rounded-full border border-navy bg-white px-5 py-1 text-sm font-semibold text-navy" aria-pressed="false" data-period="Mingguan">Mingguan</button>
-          <button class="filter-tab active rounded-full border border-navy bg-navy px-5 py-1 text-sm font-semibold text-white" aria-pressed="true" data-period="Bulan">Bulan</button>
+<!-- Filter Waktu -->
+<section class="relative rounded-[24px] bg-transparent p-0 shadow-none">
+  <h2 class="text-lg font-semibold text-black">Dashboard</h2>
+  <h3 class="mb-4 text-sm font-semibold text-grey transparent">Pemantauan dan evaluasi kualitas data penerbangan untuk memastikan kelengkapan, validitas, dan akurasi data.</h3>
+
+  <!-- Filter dalam satu baris -->
+  <div class="grid grid-cols-1 items-center gap-3 md:grid-cols-3">
+
+    <!-- Input Rentang Tanggal -->
+    <div class="relative min-w-0">
+      <button
+        type="button"
+        id="datePickerTrigger"
+        class="flex min-h-[42px] w-full items-center gap-2 rounded-lg border border-gray-300 bg-white px-3 py-2 text-left text-sm text-gray-500 transition hover:border-navy"
+        aria-expanded="false"
+        aria-controls="datePickerPopup"
+      >
+        <svg xmlns="http://www.w3.org/2000/svg"
+          width="20" height="20" viewBox="0 0 24 24"
+          fill="none" stroke="currentColor" stroke-width="1.5"
+          stroke-linecap="round" stroke-linejoin="round"
+          class="shrink-0">
+          <rect x="3" y="5" width="18" height="16" rx="2"/>
+          <path d="M16 3v4M8 3v4M3 11h18"/>
+        </svg>
+
+        <span id="dateRangeLabel" class="truncate">
+          Pilih Rentang Tanggal
+        </span>
+        
+      </button>
+
+      <!-- Popup kalender: pertahankan isi popup yang sudah ada -->
+       
+      <div
+        id="datePickerPopup"
+        class="absolute left-0 top-full z-50 mt-2 hidden w-full min-w-[300px] max-w-md rounded-2xl border border-gray-200 bg-white p-5 shadow-xl"
+      >
+        <!-- Letakkan isi popup kalender sebelumnya di sini:
+             judul, pilihan Hari/Mingguan/Bulan,
+             input startDate dan endDate,
+             tombol Batal dan Terapkan. -->
+            
+      <!-- Popup Kalender -->
+        <div class="mb-4 flex items-center justify-between">
+          <h3 class="text-sm font-semibold text-navy">
+            Pilih Rentang Tanggal
+          </h3>
+
+          <button type="button" id="closeDatePicker" class="flex h-8 w-8 items-center justify-center rounded-lg text-gray-500 transition hover:bg-gray-100 hover:text-navy"  aria-label="Tutup kalender">
+            <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18"  viewBox="0 0 24 24"  fill="none" stroke="currentColor" stroke-width="2"  stroke-linecap="round"  stroke-linejoin="round">
+              <path d="M18 6 6 18M6 6l12 12"/>
+            </svg>
+          </button>
         </div>
 
-    <!-- Rentang Tanggal -->
-      <div id="dateFilter" class="mt-2 grid gap-2 md:grid-cols-2">
+        <!-- Pilihan Periode -->
+        <div class="mb-4 grid grid-cols-3 gap-2">
+          <button type="button" class="period-option rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm font-medium text-gray-600 transition hover:border-navy" data-period="Hari" aria-pressed="false"  >
+            Hari
+          </button>
+
+          <button
+            type="button"
+            class="period-option rounded-lg border border-gray-200 bg-white px-1 py-2 text-sm font-medium text-gray-600 transition hover:border-navy"
+            data-period="Mingguan"
+            aria-pressed="false"
+          >
+            Mingguan
+          </button>
+
+          <button
+            type="button"
+            class="period-option rounded-lg border border-navy bg-navy px-3 py-2 text-sm font-medium text-white transition"
+            data-period="Bulan"
+            aria-pressed="true"
+          >
+            Bulan
+          </button>
+        </div>
 
         <!-- Tanggal Mulai -->
-        <label id="startDateWrapper" class="relative">
-          <span class="sr-only">Tanggal mulai</span>
+        <div class="mb-3">
+          <label
+            for="startDate"
+            class="mb-1 block text-xs font-medium text-gray-600"
+          >
+            Tanggal Mulai
+          </label>
+
           <input
             type="date"
             id="startDate"
             value="2026-08-01"
-            class="w-full rounded-full border border-navy bg-white px-5 py-1 text-sm font-medium text-navy outline-none"
+            class="w-full rounded-lg border border-gray-300 bg-white px-3 py-2.5 text-sm text-navy outline-none transition focus:border-navy focus:ring-1 focus:ring-navy"
           />
-        </label>
+        </div>
 
         <!-- Tanggal Selesai -->
-        <label id="endDateWrapper" class="relative">
-          <span class="sr-only">Tanggal selesai</span>
+        <div>
+          <label
+            for="endDate"
+            class="mb-1 block text-xs font-medium text-gray-600"
+          >
+            Tanggal Selesai
+          </label>
+
           <input
             type="date"
             id="endDate"
             value="2026-08-31"
-            class="w-full rounded-full border border-navy bg-white px-5 py-1 text-sm font-medium text-navy outline-none"
+            class="w-full rounded-lg border border-gray-300 bg-white px-3 py-2.5 text-sm text-navy outline-none transition focus:border-navy focus:ring-1 focus:ring-navy"
           />
-        </label>
+        </div>
 
+        <!-- Keterangan -->
+        <p
+          id="datePickerHint"
+          class="mt-3 text-xs leading-relaxed text-gray-500"
+        >
+          Pilih periode bulan yang ingin diperiksa.
+        </p>
+
+        <!-- Tombol Aksi -->
+        <div class="mt-5 flex justify-end gap-2 border-t border-gray-100 pt-4">
+          <button
+            type="button"
+            id="cancelDatePicker"
+            class="rounded-lg border border-gray-300 bg-white px-4 py-2 text-sm font-medium text-gray-600 transition hover:bg-gray-50"
+          >
+            Batal
+          </button>
+
+          <button
+            type="button"
+            id="applyDatePicker"
+            class="rounded-lg bg-navy px-4 py-2 text-sm font-semibold text-white transition hover:bg-[#123154]"
+          >
+            Terapkan
+          </button>
+        </div>
       </div>
+    </div>
 
-        <div class="mt-2 grid gap-2 md:grid-cols-2">
-          <select id="airlineSelect" class="rounded-full border border-navy bg-white px-4 py-1 text-sm font-medium text-navy">
-            <option>Semua Maskapai</option>
-          </select>
-          <select class="rounded-full border border-navy bg-white px-4 py-1 text-sm font-medium text-navy">
-            <option>Semua Sumber</option>
-            <option>API (masih placeholder)</option>
-            <option>Database</option>
-          </select>
-        </div>
+    <!-- Filter Maskapai -->
+    <div class="min-w-0">
+      <select
+        id="airlineSelect"
+        class="min-h-[42px] w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm font-medium text-navy outline-none focus:border-navy"
+      >
+        <option>Semua Maskapai</option>
+      </select>
+    </div>
 
-        <button
-            id="runCheck"
-            title="Memeriksa ulang SELURUH data (semua maskapai). Pilih maskapai hanya mengubah tampilan skor, KPI, dan tren; tidak membatasi pemeriksaan."
-            class="mt-2 w-full rounded-full bg-navy py-1.5 text-sm font-semibold text-white transition hover:bg-[#123154]">
-          Jalankan Pengecekan
-        </button>
+    <!-- Filter Sumber Data -->
+    <div class="min-w-0">
+      <select
+        id="sourceSelect"
+        class="min-h-[42px] w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm font-medium text-navy outline-none focus:border-navy"
+      >
+        <option value="all">Semua Sumber</option>
+        <option value="api">API (masih placeholder)</option>
+        <option value="database">Database</option>
+      </select>
+    </div>
 
-        <div class="mt-2">
-          <div class="flex items-center justify-between text-[11px] font-medium text-navy">
-            <span id="processText">Siap</span>
-            <span id="processValue">0%</span>
-          </div>
-          <div class="mt-1 h-1 overflow-hidden rounded-full bg-white">
-            <div id="progressBar" class="h-full w-full origin-left bg-navy transition-transform duration-300 ease-out" style="transform: scaleX(0)"></div>
-          </div>
-        </div>
-      </section>
+  </div>
+
+  <!-- Tombol Pengecekan -->
+      <button
+        id="runCheck"
+        title="Memeriksa ulang seluruh data."
+        class="mt-3 w-full rounded-lg bg-gray-300 py-2.5 text-sm font-semibold text-gray-700 transition-colors duration-200 hover:bg-navy hover:text-white focus:bg-navy focus:text-white"
+      >
+        Jalankan Pengecekan
+      </button>
+
+
+  <!-- Progress -->
+  <div class="mt-2">
+    <div class="flex items-center justify-between text-[11px] font-medium text-navy">
+      <span id="processText">Siap</span>
+      <span id="processValue">0%</span>
+    </div>
+
+    <div class="mt-1 h-1 overflow-hidden rounded-full bg-gray-200">
+      <div
+        id="progressBar"
+        class="h-full w-full origin-left bg-navy transition-transform duration-300 ease-out"
+        style="transform: scaleX(0)"
+      ></div>
+    </div>
+  </div>
+</section>
+
+
 
       <!-- KPI -->
-      <section class="mt-5 grid grid-cols-2 gap-4 md:grid-cols-5">
-        <div class="kpi-card">
-          <span>Total Data</span>
-          <strong id="kpiTotal">2.014.382</strong>
+      
+      <section class="mt-5 grid grid-cols-2 gap-2 sm:gap-3 md:grid-cols-5">
+
+        <!-- Total Data -->
+        <div class="flex min-h-[144px] min-w-0 flex-col items-start overflow-hidden rounded-lg border border-slate-300 bg-white p-3 sm:p-4">
+          <span class="text-[13px] font-medium leading-5 text-neutral-800 sm:text-[15px]">
+            Total Data
+          </span>
+          <strong id="kpiTotal" class="mt-2 text-[clamp(18px,1.8vw,29px)] font-bold leading-tight tracking-tight text-neutral-700">
+            2.014.382
+          </strong>
+          <small class="mt-5 text-[11px] leading-relaxed text-slate-500">
+            Total data penerbangan
+          </small>
         </div>
-        <div class="kpi-card">
-          <span>Valid</span>
-          <strong id="kpiValid">1.912.640</strong>
-          <small id="kpiValidPct" class="text-green-600">94,9%</small>
+
+        <!-- Lengkap -->
+        <div class="flex min-h-[144px] min-w-0 flex-col items-start overflow-hidden rounded-lg border border-slate-300 bg-white p-3 sm:p-4">
+          <span class="text-[13px] font-medium leading-5 text-neutral-800 sm:text-[15px]">
+            Lengkap
+          </span>
+          <strong id="kpiLengkap" class="mt-2 text-[clamp(18px,1.8vw,29px)] font-bold leading-tight tracking-tight text-neutral-700">
+            1.912.640
+          </strong>
+          <small id="kpiLengkapPct" class="mt-0.5 text-[11px] font-medium text-green-600">
+            94,9%
+          </small>
+          <small class="mt-1 text-[11px] leading-relaxed text-slate-500">
+            Semua isian wajib terisi; kebenarannya belum dinilai
+          </small>
         </div>
-        <div class="kpi-card">
-          <span>Invalid</span>
-          <strong id="kpiInvalid">22.841</strong>
-          <small id="kpiInvalidPct" class="text-red-600">5,1%</small>
+
+        <!-- Valid -->
+        <div class="flex min-h-[144px] min-w-0 flex-col items-start overflow-hidden rounded-lg border border-slate-300 bg-white p-3 sm:p-4">
+          <span class="text-[13px] font-medium leading-5 text-neutral-800 sm:text-[15px]">
+            Valid
+          </span>
+          <strong id="kpiValid" class="mt-2 text-[clamp(18px,1.8vw,29px)] font-bold leading-tight tracking-tight text-neutral-700">
+            1.912.640
+          </strong>
+          <small id="kpiValidPct" class="mt-0.5 text-[11px] font-medium text-green-600">
+            94,9%
+          </small>
+          <small class="mt-1 text-[11px] leading-relaxed text-slate-500">
+            Lengkap, taat aturan tertulis, dan angkanya masuk akal
+          </small>
         </div>
-        <div class="kpi-card">
-          <span>Warning</span>
-          <strong id="kpiWarning">78.901</strong>
-          <small id="kpiWarningPct" class="text-red-600">3,9%</small>
+
+        <!-- Warning -->
+        <div class="flex min-h-[144px] min-w-0 flex-col items-start overflow-hidden rounded-lg border border-slate-300 bg-white p-3 sm:p-4">
+          <span class="text-[13px] font-medium leading-5 text-neutral-800 sm:text-[15px]">
+            Warning
+          </span>
+          <strong id="kpiWarning" class="mt-2 text-[clamp(18px,1.8vw,29px)] font-bold leading-tight tracking-tight text-neutral-700">
+            78.901
+          </strong>
+          <small id="kpiWarningPct" class="mt-0.5 text-[11px] font-medium text-amber-600">
+            3,9%
+          </small>
+          <small class="mt-1 text-[11px] leading-relaxed text-slate-500">
+            Lengkap dan taat aturan tertulis, tetapi angkanya janggal
+          </small>
         </div>
-        <div class="kpi-card">
-          <span>Duplikat</span>
-          <strong id="kpiDup">1.206</strong>
-          <small id="kpiDupPct">penerbangan tercatat ganda</small>
+
+        <!-- Duplikat -->
+        <div class="flex min-h-[144px] min-w-0 flex-col items-start overflow-hidden rounded-lg border border-slate-300 bg-white p-3 sm:p-4">
+          <span class="text-[13px] font-medium leading-5 text-neutral-800 sm:text-[15px]">
+            Duplikat
+          </span>
+          <strong id="kpiDup" class="mt-2 text-[clamp(18px,1.8vw,29px)] font-bold leading-tight tracking-tight text-neutral-700">
+            1.206
+          </strong>
+          <small id="kpiDupPct" class="mt-0.5 text-[11px] font-medium text-blue-800">
+            2,6% dari total
+          </small>
+          <small class="mt-1 text-[11px] leading-relaxed text-slate-500">
+            Penerbangan yang sama tercatat lebih dari sekali
+          </small>
         </div>
+
       </section>
+
 
         <!-- Score + Trend -->
     <section class="dashboard-card mt-6 px-5 py-5 md:px-7 md:py-6">
@@ -156,7 +346,7 @@
 
         <!-- Score Kualitas Data -->
         <div class="md:border-r md:border-slate-200 md:pr-7">
-          <h2 class="section-title text-center">
+          <h2 class="section-title text-center text-black">
             Skor Kualitas Data
           </h2>
           <p id="gaugeScope" class="mt-0.5 text-center text-[11px] text-slate-500">Semua maskapai</p>
@@ -175,7 +365,7 @@
 
         <!-- Trend Kualitas Data -->
         <div class="md:pl-7">
-          <h2 class="section-title text-center">
+          <h2 class="section-title text-center text-black">
             Tren Kualitas Data
           </h2>
           <p id="kualitasScope" class="mt-0.5 text-center text-[11px] text-slate-500">Semua maskapai</p>
@@ -191,11 +381,11 @@
             </span>
             <span class="flex items-center gap-1">
               <i class="legend-dot bg-[#39737a]"></i>
-              Validitas Data
+              Kesesuaian Data
             </span>
             <span class="flex items-center gap-1">
               <i class="legend-dot bg-[#9c92a3]"></i>
-              Konsistensi Data
+              Kewajaran Data
             </span>
             <span class="flex items-center gap-1">
               <i class="legend-dot bg-[#1e152a]"></i>
@@ -210,7 +400,7 @@
 
         <!-- Score details -->
     <section class="dashboard-card mt-6">
-      <h2 class="section-title">Rincian Skor <span id="scoreScope" class="ml-1 text-[11px] font-normal text-slate-500">semua maskapai</span></h2>
+      <h2 class="section-title text-black">Rincian Skor <span id="scoreScope" class="ml-1 text-[11px] font-normal text-slate-500">semua maskapai</span></h2>
       <div class="mt-2 space-y-2">
         <div class="score-row" data-metric="kelengkapan">
           <span>Kelengkapan</span>
@@ -219,21 +409,26 @@
           </div>
           <b>95</b>
         </div>
+        <p id="infoKelengkapan" class="pl-0 text-[11px] text-slate-400"></p>
 
-        <div class="score-row" data-metric="validitas">
-          <span>Validitas</span>
+        <div class="score-row" data-metric="kesesuaian">
+          <span>Kesesuaian</span>
           <div class="score-line">
             <i style="width:100%"></i>
           </div>
           <b>100</b>
         </div>
-        <div class="score-row" data-metric="konsistensi">
-          <span>Konsistensi</span>
+        <p id="infoKesesuaian" class="pl-0 text-[11px] text-slate-400"></p>
+
+        <div class="score-row" data-metric="kewajaran">
+          <span>Kewajaran</span>
           <div class="score-line">
             <i style="width:73%"></i>
           </div>
           <b>73</b>
         </div>
+        <p id="infoKewajaran" class="pl-0 text-[11px] text-slate-400"></p>
+
         <div class="score-row" data-metric="keunikan">
           <span>Keunikan</span>
           <div class="score-line">
@@ -241,106 +436,419 @@
           </div>
           <b>80</b>
         </div>
+        <p id="infoKeunikan" class="pl-0 text-[11px] text-slate-400"></p>
       </div>
     </section>
 
          <!-- Lower charts -->
-      <section class="mt-3 grid gap-3 md:grid-cols-2">
-        <div class="dashboard-card">
-          <h2 class="section-title">Tren Kualitas per Hari</h2>
-          <p id="harianScope" class="text-[10px] text-slate-500">Semua maskapai</p>
-          <div class="mt-2"><canvas id="dailyTrend" height="160"></canvas></div>
-        </div>
+          <section class="mt-3 grid grid-cols-1 gap-3 md:grid-cols-3">
+            <div class="dashboard-card md:col-span-2">
+              <h2 class="section-title text-black">Tren Kualitas per Hari</h2>
+              <p id="harianScope" class="text-[10px] text-slate-500"> Semua maskapai </p>
+              <div class="mt-2">
+              <canvas id="dailyTrend" height="150"></canvas>
+              </div>
+            </div>
 
-        <div class="dashboard-card">
-          <h2 class="section-title">Skor Kualitas Data per Maskapai</h2>
-          <p class="text-[10px] text-slate-500">Peringkat 5 tertinggi berdasarkan skor kualitas data</p>
-          <div class="mt-1"><canvas id="airlineVolume" height="160"></canvas></div>
-        </div>
-      </section>
+            <!-- Insight Otomatis: 1/3 lebar -->
+            <div class="dashboard-card md:col-span-1">
+              <h2 class="section-title text-black">Insight Otomatis</h2>
+              <p id="insightText" class="mt-1 text-sm leading-relaxed text-slate-600">
+                Kualitas rata-rata berada pada 93–95. Penurunan terendah terjadi
+                pada pertengahan Maret, dengan skor 89 yang dipengaruhi oleh
+                banyaknya data nationality kosong.
+              </p>
+            </div>
 
-      <!-- Insight -->
-      <section class="dashboard-card mt-3">
-        <h2 class="section-title">Insight Otomatis</h2>
-        <p id="insightText" class="mt-1 text-sm leading-relaxed text-slate-600">
-          Kualitas rata-rata berada pada 93–95. Penurunan terendah terjadi pada pertengahan Maret, dengan skor 89 yang dipengaruhi oleh banyaknya data nationality kosong.
-        </p>
-      </section>
+          </section>
 
       <!-- Analysis -->
       <section class="dashboard-card mt-3">
-        <h2 class="section-title">Analisis</h2>
+        <h2 class="section-title text-black">Analisis</h2>
         <p id="analysisText" class="mt-1 text-sm leading-relaxed text-slate-600">
           Ditemukan beberapa data yang perlu diperiksa lebih lanjut berdasarkan aspek validitas, konsistensi, dan kelengkapan informasi. Beberapa temuan menunjukkan adanya ketidaksesuaian antara jumlah penumpang, kapasitas penerbangan, serta data identitas yang tercatat.
         </p>
       </section>
 
-      <!-- Findings -->
-      <section class="dashboard-card mt-3">
-        <div class="flex flex-wrap items-center gap-4">
-          <h2 class="section-title">Detail Temuan</h2>
-          <div class="flex gap-1 text-[11px]">
-            <button type="button" class="finding-tab active" aria-pressed="true" data-filter="all"> Semua </button>
-            <button type="button" class="finding-tab" aria-pressed="false" data-filter="invalid">  Invalid </button>
-            <button  type="button" class="finding-tab"  aria-pressed="false" data-filter="warning">  Warning  </button>
-          </div>
-          
-        <div class="ml-auto">
-          <select
-            id="findingLimit"
-            class="h-[26px] min-w-[82px] rounded-md border border-slate-400
-                  bg-white px-2 text-[11px] text-slate-700
-                  outline-none focus:border-[#273c45] focus:ring-1
-                  focus:ring-[#273c45]"
-          >
-            <option value="10">10 Baris</option>
-            <option value="20" selected>20 Baris</option>
-            <option value="50">50 Baris</option>
-            <option value="100">100 Baris</option>
-          </select>
+            
+      <!-- Card Skor Kualitas Data per Maskapai -->
+      <section class="mt-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
 
-          <button id="findPrev" type="button"
-            class="h-[26px] rounded-md border border-slate-400 bg-white px-2 text-[11px] text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40">
-            Sebelumnya
-          </button>
-          <span id="findPage" class="min-w-[42px] text-center text-[11px] text-slate-600">1 / 1</span>
-          <button id="findNext" type="button"
-            class="h-[26px] rounded-md border border-slate-400 bg-white px-2 text-[11px] text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40">
-            Berikutnya
-          </button>
-        </div>
-        </div>
+        <!-- Header Card -->
+        <div class="mb-4 flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+          <h2 class="section-title text-center text-black sm:text-left">
+            Skor Kualitas Data per Maskapai
+          </h2>
 
-        <div class="mt-1 border-t border-slate-300"></div>
+          <div class="flex items-center gap-2">
 
-        <div id="findings" class="divide-y divide-slate-200">
-          <div class="finding-row" data-status="invalid">
-            <div>
-              <p class="text-base font-medium text-navy">EY473 – 31 Agustus</p>
-              <p class="text-[11px] text-slate-500">Total penumpang sebanyak 311, melebihi kapasitas kursi 299</p>
+
+          <!-- Tombol Urutkan dan Filter -->
+          <div class="flex items-center gap-2">
+
+            <!-- Urutkan -->
+            <div class="relative">
+              <button id="sortButton" type="button"
+                class="h-[28px] rounded-md border border-slate-300 bg-white px-3 text-[11px] text-slate-700 hover:bg-slate-50">
+                Urutkan ▾
+              </button>
+
+              <div id="sortMenu"
+                class="absolute right-0 z-50 mt-1 hidden w-28 rounded-md border border-slate-200 bg-white py-1 shadow-lg">
+                <button data-sort="desc" class="block w-full px-3 py-2 text-left text-xs hover:bg-slate-100">Tertinggi</button>
+                <button data-sort="asc" class="block w-full px-3 py-2 text-left text-xs hover:bg-slate-100">Terendah</button>
+                <button data-sort="az" class="block w-full px-3 py-2 text-left text-xs hover:bg-slate-100">A–Z</button>
+                <button data-sort="za" class="block w-full px-3 py-2 text-left text-xs hover:bg-slate-100">Z–A</button>
+              </div>
             </div>
-            <span class="status-pill invalid">Invalid</span>
+
+            <!-- Filter -->
+            <div class="relative">
+              <button id="filterButton" type="button"
+                class="h-[28px] rounded-md border border-slate-300 bg-white px-3 text-[11px] text-slate-700 hover:bg-slate-50">
+                Filter ▾
+              </button>
+
+              <div id="filterMenu"
+                class="absolute right-0 z-50 mt-1 hidden w-32 rounded-md border border-slate-200 bg-white py-1 shadow-lg">
+                <button data-field="completeness" class="block w-full px-3 py-2 text-left text-xs hover:bg-slate-100">Kelengkapan</button>
+                <button data-field="conformity" class="block w-full px-3 py-2 text-left text-xs hover:bg-slate-100">Kesesuaian</button>
+                <button data-field="reasonableness" class="block w-full px-3 py-2 text-left text-xs hover:bg-slate-100">Kewajaran</button>
+                <button data-field="uniqueness" class="block w-full px-3 py-2 text-left text-xs hover:bg-slate-100">Keunikan</button>
+                <button data-field="validity" class="block w-full px-3 py-2 text-left text-xs hover:bg-slate-100">Validitas</button>
+              </div>
+            </div>
+
           </div>
 
-          <div class="finding-row" data-status="warning">
-            <div>
-              <p class="text-base font-medium text-navy">JQ128– 31 Agustus</p>
-              <p class="text-[11px] text-slate-500">Total nationality 209, penumpang 207</p>
-            </div>
-            <span class="status-pill warning">Warning</span>
-          </div>
 
-          <div class="finding-row" data-status="warning">
-            <div>
-              <p class="text-base font-medium text-navy">A2145 – 01 Agustus</p>
-              <p class="text-[11px] text-slate-500">9 penumpang tanpa kode negara</p>
+            <!-- Pencarian -->
+              <div class="w-full sm:w-[235px]">
+              <div class="relative">
+                <svg xmlns="http://www.w3.org/2000/svg" class="pointer-events-none absolute left-3 top-1/2 h-4 w-4   -translate-y-1/2 text-slate-400" fill="none"
+                  viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" >
+                  <circle cx="11" cy="11" r="7" />
+                  <path
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    d="m16 16 4 4"
+                  />
+                </svg>
+
+                <!-- Input Pencarian -->
+                <input
+                  type="search"
+                  id="airlineScoreSearch"
+                  placeholder="Cari Kode Maskapai..."
+                  class="h-[28px] w-full rounded-md border border-slate-300
+                        bg-white pl-9 pr-3 text-[11px] text-slate-700
+                        placeholder:text-slate-400 outline-none
+                        focus:border-blue-500 focus:ring-1 focus:ring-blue-100"
+                />
+              </div>
             </div>
-            <span class="status-pill warning">Warning</span>
+
+            <!-- Save As Dropdown -->
+              <div class="relative shrink-0">
+              <button
+                type="button"
+                onclick="document.getElementById('saveAsMenu').style.display =
+                  document.getElementById('saveAsMenu').style.display === 'block' ? 'none' : 'block'"
+                class="inline-flex items-center gap-2 rounded-md bg-green-500 px-3 py-1 text-xs font-medium text-white hover:bg-green-600"
+              >
+                Save As
+                <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"  stroke-linejoin="round">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                  <path d="m7 10 5 5 5-5"/>
+                  <path d="M12 15V3"/>
+                </svg>
+              </button>
+
+             <!-- Pilihan Format -->
+             <div id="saveAsMenu"
+                style="display:none; position:absolute; right:0; top:100%; z-index:99999;"
+                class="mt-2 w-24 rounded-lg border border-gray-200 bg-white py-1 shadow-lg">
+
+                <button type="button" id="exportCSV"
+                  class="block w-full px-2 py-2 text-left text-sm text-gray-700 hover:bg-gray-100">
+                  <span class="font-semibold text-green-600">.csv</span>
+                </button>
+
+                <button type="button" id="exportXLSX"
+                  class="block w-full px-2 py-2 text-left text-sm text-gray-700 hover:bg-gray-100">
+                  <span class="font-semibold text-blue-600">.xlsx</span>
+                </button>
+              </div>
+            </div>
           </div>
         </div>
 
-        <p id="findingCount" class="mt-1 text-[11px] text-slate-400">Menampilkan 3 dari 199 temuan</p>
+      
+
+
+
+        <!-- Tabel -->
+        <div class="overflow-x-auto">
+          <table class="w-full min-w-[760px] border-collapse text-sm text-gray-800"
+            id="airlineScoreTable">
+
+            <thead>
+              <tr class="border-y border-gray-300 text-center text-gray-600">
+                <th class="px-3 py-2 font-medium">No.</th>
+                <th class="px-3 py-2 font-medium">Kode Maskapai</th>
+                <th class="px-3 py-2 font-medium">Kelengkapan</th>
+                <th class="px-3 py-2 font-medium">Kesesuaian</th>
+                <th class="px-3 py-2 font-medium">Kewajaran</th>
+                <th class="px-3 py-2 font-medium">Keunikan</th>
+                <th class="px-3 py-2 font-medium">Skor</th>
+              </tr>
+            </thead>
+
+            <tbody id="airlineScoreBody">
+              <!-- Baris diisi dari data scorecard backend melalui JavaScript -->
+            </tbody>
+
+          </table>
+
+          <p id="airlineScoreEmpty" class="hidden py-6 text-center text-sm text-gray-500">
+            Data maskapai tidak ditemukan.
+          </p>
+        </div>
+
+        <!-- Footer: Pagination -->
+        <div class="mt-4 flex flex-col justify-between gap-4 text-xs text-gray-700 sm:flex-row sm:items-center">
+
+          <!-- Jumlah Baris -->
+          <div class="flex items-center justify-center gap-2">
+            <label for="airlineRowsPerPage">Baris per Halaman</label>
+
+            <select
+              id="airlineRowsPerPage"
+              class="rounded-md border border-gray-300 bg-white px-2 py-1 outline-none focus:border-blue-500"
+            >
+              <option value="5" selected>5</option>
+              <option value="20">20</option>
+              <option value="50">50</option>
+              <option value="100">100</option>
+            </select>
+          </div>
+
+          <!-- Navigasi Halaman -->
+          <div class="flex flex-wrap items-center justify-center gap-2">
+            <span>Halaman</span>
+
+            <input type="number" id="airlinePageInput"min="1" value="1"
+              class="w-14 rounded-md border border-gray-300 px-2 py-1 text-center outline-none focus:border-blue-500"
+              aria-label="Nomor halaman"
+            />
+
+            <span id="airlinePageInfo">dari 1</span>
+
+            <div class="ml-1 flex items-center gap-1">
+              <button type="button" id="airlineFirstPage"
+                class="px-1 text-lg leading-none text-gray-500 hover:text-navy"
+                aria-label="Halaman pertama" title="Halaman pertama">«</button>
+
+              <button type="button" id="airlinePrevPage"
+                class="px-1 text-lg leading-none text-gray-500 hover:text-navy"
+                aria-label="Halaman sebelumnya" title="Halaman sebelumnya">‹</button>
+
+              <button type="button" id="airlineNextPage"
+                class="px-1 text-lg leading-none text-gray-500 hover:text-navy"
+                aria-label="Halaman berikutnya" title="Halaman berikutnya">›</button>
+
+              <button type="button" id="airlineLastPage"
+                class="px-1 text-lg leading-none text-gray-500 hover:text-navy"
+                aria-label="Halaman terakhir" title="Halaman terakhir">»</button>
+            </div>
+          </div>
+
+        </div>
       </section>
+
+
+      <!-- Detail kualitas maskapai: muncul saat satu maskapai dipilih; semua
+           angka nyata dari run terbaru (breakdown, skor metrik, vs armada,
+           tren harian, dan pesan untuk maskapai di bagian bawah). -->
+        <section id="airlineDetailCard"
+          class="dashboard-card mt-3 hidden px-5 py-5 md:px-7 md:py-6">
+          <div class="mb-4">
+            <h2 class="section-title text-black">Detail Kualitas Data Maskapai</h2>
+            <p id="airlineDetailSubtitle" class="mt-1 text-xs text-slate-500">Analisis kualitas data maskapai terpilih</p>
+          </div>
+          <div class="grid grid-cols-1 gap-6 md:grid-cols-2">
+            <div class="rounded-xl border border-slate-200 bg-white p-4">
+              <h3 class="text-sm font-semibold text-navy">Breakdown Jenis Masalah</h3>
+              <div id="airlineBreakdownChartBox" class="mt-3"><canvas id="airlineBreakdownChart"></canvas></div>
+              <div id="airlineBreakdown" class="mt-3 space-y-2"></div>
+            </div>
+            <div class="rounded-xl border border-slate-200 bg-white p-4">
+              <h3 class="text-sm font-semibold text-navy">Perbandingan dengan Rata-rata Semua Maskapai</h3>
+              <div id="airlineVsFleetChartBox" class="mt-3"><canvas id="airlineVsFleetChart"></canvas></div>
+              <div id="airlineVsFleet" class="mt-3"></div>
+            </div>
+            <div class="rounded-xl border border-slate-200 bg-white p-4">
+              <h3 class="text-sm font-semibold text-navy">Kemunculan Masalah per Hari</h3>
+              <p id="airlineCadenceNote" class="mt-3 hidden text-xs text-slate-500">Kemunculan masalah per hari membutuhkan server pemeriksaan yang hidup.</p>
+              <div id="airlineCadenceChartBox" class="mt-3 hidden"><canvas id="airlineCadenceChart"></canvas></div>
+              <div id="airlineCadence" class="mt-3 space-y-2"></div>
+            </div>
+            <div class="rounded-xl border border-slate-200 bg-white p-4">
+              <h3 class="text-sm font-semibold text-navy">Kode Kebangsaan Paling Sering Salah</h3>
+              <div id="airlineNatChartBox" class="mt-3"><canvas id="airlineNatChart"></canvas></div>
+              <div id="airlineNat" class="mt-3 space-y-2"></div>
+            </div>
+          </div>
+          <div class="mt-6 rounded-xl border border-blue-100 bg-blue-50/60 p-4">
+            <h3 class="text-sm font-semibold text-navy">Pesan untuk Maskapai</h3>
+            <div id="airlineMessage" class="mt-2 text-sm leading-relaxed text-slate-700"></div>
+          </div>
+        </section>
+
+
+      <!-- Detail Penerbangan -->
+      <section class="dashboard-card mt-3 [overflow-anchor:none]">
+        <!-- Header -->
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div class="flex items-center gap-3">
+            <div>
+              <h2 class="section-title text-black">Detail Penerbangan</h2>
+              <button type="button" id="caraMembacaToggle"
+                class="text-[10px] text-blue-600 underline transition hover:text-blue-800"
+                aria-expanded="false" aria-controls="caraMembacaIsi">
+                Cara membaca
+              </button>
+            </div>
+
+            <select
+              id="findingStatus"
+              class="h-[26px] mb-5 rounded-md border border-slate-300 bg-white px-2 text-[11px] text-slate-600 outline-none focus:border-blue-500" >
+              <option value="all" selected>Semua</option>
+              <option value="lengkap">Lengkap</option>
+              <option value="tidak-lengkap">Tidak Lengkap</option>
+              <option value="valid">Valid</option>
+              <option value="tidak-sesuai">Tidak Sesuai</option>
+              <option value="warning">Warning</option>
+            </select>
+          </div>
+
+    <!-- Search -->
+    <div class="w-full sm:w-[235px]">
+    <div class="relative">
+      <svg xmlns="http://www.w3.org/2000/svg"  class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" fill="none" viewBox="0 0 24 24" stroke="currentColor"   stroke-width="1.8" >
+        <circle cx="11" cy="11" r="7" />
+        <path
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          d="m16 16 4 4"
+        />
+      </svg>
+
+      <!-- Input Pencarian -->
+      <input
+        type="search"
+        id="findingSearch"
+        placeholder="Cari Penerbangan..."
+        class="h-[28px] w-full rounded-md border border-slate-300 bg-white pl-9 pr-3 text-[11px] text-slate-700 placeholder:text-slate-400 outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-100"
+      />
+    </div>
+  </div>
+
+
+  </div>
+
+  <div id="caraMembacaIsi" class="mt-2 hidden rounded-lg border border-slate-200 bg-slate-50 p-3 text-[11px] leading-relaxed text-slate-600">
+    <p>Setiap baris membawa <b>dua tanda yang berdiri sendiri</b>: pil pertama adalah penanda kelengkapan, pil kedua adalah penanda isi.</p>
+    <ul class="mt-1.5 flex flex-col gap-1">
+      <li class="flex items-start gap-2">
+        <span class="status-pill lengkap">Lengkap</span><span class="status-pill tidak-lengkap">Tidak Lengkap</span>
+        <span>Semua isian wajib terisi; belum menilai kebenarannya.</span>
+      </li>
+      <li class="flex items-start gap-2">
+        <span class="status-pill valid">Valid</span>
+        <span><b>Valid:</b> lengkap, taat aturan tertulis, dan angkanya masuk akal.</span>
+      </li>
+      <li class="flex items-start gap-2">
+        <span class="status-pill tidak-sesuai">Tidak Sesuai</span>
+        <span><b>Tidak Sesuai:</b> melanggar aturan tertulis, misal kode kebangsaan bukan ISO2.</span>
+      </li>
+      <li class="flex items-start gap-2">
+        <span class="status-pill warning">Warning</span>
+        <span><b>Warning:</b> taat aturan tertulis, tetapi angkanya janggal.</span>
+      </li>
+      <li class="flex items-start gap-2">
+        <span class="status-pill tidak-dinilai">Tidak Dinilai</span>
+        <span><b>Tidak Dinilai:</b> belum lengkap dan tak ada pelanggaran yang terbaca; lengkapi dulu, penilaian isi menyusul.</span>
+      </li>
+    </ul>
+    <p class="mt-1.5">Duplikat tercatat ganda dihitung <b>terpisah</b> dan tidak memengaruhi kedua tanda di atas.</p>
+  </div>
+
+  <div class="mt-2 border-t border-slate-300"></div>
+
+  <!-- Table -->
+  <div class="mt-1 overflow-x-auto">
+    <table class="w-full min-w-[700px] table-fixed border-collapse text-center
+                  text-xs text-slate-800">
+      <thead>
+        <tr class="border-b border-slate-300 text-[12px] text-slate-600">
+          <th class="w-[10%] px-2 py-2 font-medium">Kode Penerbangan</th>
+          <th class="w-[11%] px-2 py-2 font-medium">Tanggal</th>
+          <th class="w-[7%] px-2 py-2 font-medium">Kode Maskapai</th>
+          <th class="w-[47%] px-2 py-2 font-medium">Ringkasan</th>
+          <th class="w-[16%] px-2 py-2 font-medium">Keterangan Data</th>
+          <th class="w-[9%] px-2 py-2 font-medium">Aksi</th>
+        </tr>
+      </thead>
+
+      <tbody id="findings" class="divide-y divide-slate-300">
+        <!-- Baris tabel diisi melalui JavaScript -->
+      </tbody>
+    </table>
+  </div>
+
+  <!-- Footer pagination -->
+  <div class="mt-4 flex flex-wrap items-center justify-between gap-3 px-1 pb-1">
+    <div class="flex items-center gap-2 text-[11px] text-slate-700">
+      <label for="findingLimit">Baris per Halaman</label>
+      <select
+        id="findingLimit"
+        class="h-[25px] w-[58px] rounded border border-slate-400 bg-white px-1 text-[11px] outline-none focus:border-blue-500"
+      >
+        <option value="10">10</option>
+        <option value="20" selected>20</option>
+        <option value="50">50</option>
+        <option value="100">100</option>
+      </select>
+    </div>
+
+    <div class="flex items-center gap-2 text-[11px] text-slate-700">
+      <span>Halaman</span>
+      <input
+        type="number"
+        id="findPageInput"
+        min="1"
+        value="1"
+        class="h-[25px] w-[58px] rounded border border-slate-400 px-1 text-center text-[11px] outline-none focus:border-blue-500"
+      />
+      <span id="findPageTotal">dari 1</span>
+
+      <div class="flex items-center gap-1">
+        <button id="findFirst" type="button" title="Halaman pertama"
+          class="flex h-8 w-8 items-center justify-center rounded-md text-xl leading-none text-slate-500 transition hover:bg-slate-100 hover:text-blue-600 disabled:pointer-events-none">«</button>
+        <button id="findPrev" type="button" title="Sebelumnya"
+          class="flex h-8 w-8 items-center justify-center rounded-md text-xl leading-none text-slate-500 transition hover:bg-slate-100 hover:text-blue-600 disabled:pointer-events-none">‹</button>
+        <span id="findPage" class="min-w-[12px] text-center">1</span>
+        <button id="findNext" type="button" title="Berikutnya"
+          class="flex h-8 w-8 items-center justify-center rounded-md text-xl leading-none text-slate-500 transition hover:bg-slate-100 hover:text-blue-600 disabled:pointer-events-none">›</button>
+        <button id="findLast" type="button" title="Halaman terakhir"
+          class="flex h-8 w-8 items-center justify-center rounded-md text-xl leading-none text-slate-500 transition hover:bg-slate-100 hover:text-blue-600 disabled:pointer-events-none">»</button>
+      </div>
+    </div>
+  </div>
+
+  <p id="findingCount" class="mt-1 text-[10px] text-slate-400"></p>
+</section>
     </main>
 
     <!-- Footer -->
@@ -387,3 +895,4 @@
   <script src="assets/js/app.js"></script>
 </body>
 </html>
+
