@@ -693,21 +693,27 @@
 
 
       <!-- Detail Penerbangan -->
-      <section class="dashboard-card mt-3">
+      <section class="dashboard-card mt-3 [overflow-anchor:none]">
         <!-- Header -->
         <div class="flex flex-wrap items-center justify-between gap-3">
           <div class="flex items-center gap-3">
             <div>
               <h2 class="section-title text-black">Detail Penerbangan</h2>
-              <a href="#" class="text-[10px] text-blue-600 underline">Read More</a>
+              <button type="button" id="caraMembacaToggle"
+                class="text-[10px] text-blue-600 underline transition hover:text-blue-800"
+                aria-expanded="false" aria-controls="caraMembacaIsi">
+                Cara membaca
+              </button>
             </div>
 
             <select
               id="findingStatus"
               class="h-[26px] mb-5 rounded-md border border-slate-300 bg-white px-2 text-[11px] text-slate-600 outline-none focus:border-blue-500" >
-              <option value="all">Semua Status</option>
+              <option value="all" selected>Semua</option>
+              <option value="lengkap">Lengkap</option>
+              <option value="tidak-lengkap">Tidak Lengkap</option>
               <option value="valid">Valid</option>
-              <option value="invalid">Invalid</option>
+              <option value="tidak-sesuai">Tidak Sesuai</option>
               <option value="warning">Warning</option>
             </select>
           </div>
@@ -737,6 +743,33 @@
 
   </div>
 
+  <div id="caraMembacaIsi" class="mt-2 hidden rounded-lg border border-slate-200 bg-slate-50 p-3 text-[11px] leading-relaxed text-slate-600">
+    <p>Setiap baris membawa <b>dua tanda yang berdiri sendiri</b>: pil pertama adalah penanda kelengkapan, pil kedua adalah penanda isi.</p>
+    <ul class="mt-1.5 flex flex-col gap-1">
+      <li class="flex items-start gap-2">
+        <span class="status-pill lengkap">Lengkap</span><span class="status-pill tidak-lengkap">Tidak Lengkap</span>
+        <span>Semua isian wajib terisi; belum menilai kebenarannya.</span>
+      </li>
+      <li class="flex items-start gap-2">
+        <span class="status-pill valid">Valid</span>
+        <span><b>Valid:</b> lengkap, taat aturan tertulis, dan angkanya masuk akal.</span>
+      </li>
+      <li class="flex items-start gap-2">
+        <span class="status-pill tidak-sesuai">Tidak Sesuai</span>
+        <span><b>Tidak Sesuai:</b> melanggar aturan tertulis, misal kode kebangsaan bukan ISO2.</span>
+      </li>
+      <li class="flex items-start gap-2">
+        <span class="status-pill warning">Warning</span>
+        <span><b>Warning:</b> taat aturan tertulis, tetapi angkanya janggal.</span>
+      </li>
+      <li class="flex items-start gap-2">
+        <span class="status-pill tidak-dinilai">Tidak Dinilai</span>
+        <span><b>Tidak Dinilai:</b> belum lengkap dan tak ada pelanggaran yang terbaca; lengkapi dulu, penilaian isi menyusul.</span>
+      </li>
+    </ul>
+    <p class="mt-1.5">Duplikat tercatat ganda dihitung <b>terpisah</b> dan tidak memengaruhi kedua tanda di atas.</p>
+  </div>
+
   <div class="mt-2 border-t border-slate-300"></div>
 
   <!-- Table -->
@@ -745,11 +778,11 @@
                   text-xs text-slate-800">
       <thead>
         <tr class="border-b border-slate-300 text-[12px] text-slate-600">
-          <th class="w-[18%] px-2 py-2 font-medium">Kode Penerbangan</th>
-          <th class="w-[13%] px-2 py-2 font-medium">Tanggal</th>
-          <th class="w-[15%] px-2 py-2 font-medium">Kode Maskapai</th>
-          <th class="w-[26%] px-2 py-2 font-medium">Ringkasan</th>
-          <th class="w-[19%] px-2 py-2 font-medium">Keterangan Data</th>
+          <th class="w-[10%] px-2 py-2 font-medium">Kode Penerbangan</th>
+          <th class="w-[11%] px-2 py-2 font-medium">Tanggal</th>
+          <th class="w-[7%] px-2 py-2 font-medium">Kode Maskapai</th>
+          <th class="w-[47%] px-2 py-2 font-medium">Ringkasan</th>
+          <th class="w-[16%] px-2 py-2 font-medium">Keterangan Data</th>
           <th class="w-[9%] px-2 py-2 font-medium">Aksi</th>
         </tr>
       </thead>
@@ -768,10 +801,10 @@
         id="findingLimit"
         class="h-[25px] w-[58px] rounded border border-slate-400 bg-white px-1 text-[11px] outline-none focus:border-blue-500"
       >
-        <option value="3" selected>3</option>
-        <option value="5">10</option>
-        <option value="10">50</option>
-        <option value="20">100</option>
+        <option value="10">10</option>
+        <option value="20" selected>20</option>
+        <option value="50">50</option>
+        <option value="100">100</option>
       </select>
     </div>
 
@@ -782,20 +815,20 @@
         id="findPageInput"
         min="1"
         value="1"
-        class="h-[25px] w-[58px] rounded border border-slate-400 px-1 text-center text-[11px] outline-nonefocus:border-blue-500"
+        class="h-[25px] w-[58px] rounded border border-slate-400 px-1 text-center text-[11px] outline-none focus:border-blue-500"
       />
       <span id="findPageTotal">dari 1</span>
 
       <div class="flex items-center gap-1">
         <button id="findFirst" type="button" title="Halaman pertama"
-          class="text-lg leading-none text-slate-500 hover:text-blue-600">«</button>
+          class="flex h-8 w-8 items-center justify-center rounded-md text-xl leading-none text-slate-500 transition hover:bg-slate-100 hover:text-blue-600 disabled:pointer-events-none">«</button>
         <button id="findPrev" type="button" title="Sebelumnya"
-          class="text-lg leading-none text-slate-500 hover:text-blue-600">‹</button>
+          class="flex h-8 w-8 items-center justify-center rounded-md text-xl leading-none text-slate-500 transition hover:bg-slate-100 hover:text-blue-600 disabled:pointer-events-none">‹</button>
         <span id="findPage" class="min-w-[12px] text-center">1</span>
         <button id="findNext" type="button" title="Berikutnya"
-          class="text-lg leading-none text-slate-500 hover:text-blue-600">›</button>
+          class="flex h-8 w-8 items-center justify-center rounded-md text-xl leading-none text-slate-500 transition hover:bg-slate-100 hover:text-blue-600 disabled:pointer-events-none">›</button>
         <button id="findLast" type="button" title="Halaman terakhir"
-          class="text-lg leading-none text-slate-500 hover:text-blue-600">»</button>
+          class="flex h-8 w-8 items-center justify-center rounded-md text-xl leading-none text-slate-500 transition hover:bg-slate-100 hover:text-blue-600 disabled:pointer-events-none">»</button>
       </div>
     </div>
   </div>
