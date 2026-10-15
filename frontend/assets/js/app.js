@@ -784,6 +784,8 @@ function renderAll() {
   renderGauge();
   renderScoreRows();
   renderCharts();
+  // Tabel Skor Kualitas per Maskapai ikut menyegarkan isi dari scorecard terbaru.
+  if (window.airlineScoreRefresh) window.airlineScoreRefresh();
   findingsState.filterKey = ''; // data baru: mulai dari halaman pertama
   loadFindings();
   renderInsights();
@@ -1542,33 +1544,28 @@ document.getElementById("applyDatePicker").addEventListener("click", () => {
 updateDateLabel();
 setActivePeriod("Bulan");
 
-const periodFilter = document.getElementById("periodFilter");
-const startDateWrapper = document.getElementById("startDateWrapper");
-const endDateWrapper = document.getElementById("endDateWrapper");
+// Catatan: UI periode lama (#periodFilter dan wrapper #startDateWrapper /
+// #endDateWrapper) sudah diganti dengan pemilih tanggal berbasis popup
+// (datePickerTrigger/Popup + tombol .period-option). Blok pengalih rentang
+// versi lama yang memakai ID itu sudah tidak ada di HTML; memanggilnya
+// melempar TypeError saat load dan menghentikan inisialisasi fitur lain
+// (termasuk tabel Skor Kualitas), jadi sudah dihapus.
 
-function updateDateFilter() {
-  if (periodFilter.value === "Hari") {
-    // Filter Hari: tampilkan satu tanggal saja
-    startDateWrapper.classList.remove("hidden");
-    endDateWrapper.classList.add("hidden");
 
-    document.querySelector(
-      '#startDateWrapper label'
-    ).textContent = "Pilih Tanggal";
-  } else {
-    // Filter rentang tanggal: tampilkan dua tanggal
-    startDateWrapper.classList.remove("hidden");
-    endDateWrapper.classList.remove("hidden");
 
-    document.querySelector(
-      '#startDateWrapper label'
-    ).textContent = "Tanggal Mulai";
-  }
+// Menu "Save As" tabel Skor Kualitas: tutup dipanggil dari handler export.
+function closeSaveAsMenu() {
+  const menu = document.getElementById("saveAsMenu");
+  if (menu) menu.style.display = "none";
 }
-
-periodFilter.addEventListener("change", updateDateFilter);
-updateDateFilter();
-
+// Klik di luar menu menutupnya; klik tombol/isi menu tidak (menggantung toggle inline).
+document.addEventListener("click", (event) => {
+  const menu = document.getElementById("saveAsMenu");
+  const wrapper = menu ? menu.closest(".relative") : null;
+  if (menu && menu.style.display === "block" && wrapper && !wrapper.contains(event.target)) {
+    menu.style.display = "none";
+  }
+});
 
 
 document.addEventListener("DOMContentLoaded", () => {
@@ -1607,9 +1604,39 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   let currentPage = 1;
+  let allRows = [];
 
-  // Simpan semua baris data awal.
-  const allRows = Array.from(tbody.querySelectorAll("tr"));
+  // Baris dibangun dari data scorecard backend (D.scorecard), bukan data
+  // statis di HTML. Tiap sel menampilkan persentase skor apa adanya (koma),
+  // "-" bila metrik tidak tersedia (null/NaN).
+  const cellPct = (v) =>
+    (v === null || v === undefined || Number.isNaN(v))
+      ? "-"
+      : `${String(v).replace(".", ",")}%`;
+
+  function buildRows() {
+    const rows = (D && Array.isArray(D.scorecard)) ? D.scorecard : [];
+    tbody.innerHTML = rows.map(r => `
+      <tr class="border-b border-gray-300 text-center hover:bg-slate-50" data-airline="${r.airline ?? ""}">
+        <td class="px-3 py-3"></td>
+        <td class="px-3 py-3 font-medium">${r.airline ?? "-"}</td>
+        <td class="px-3 py-3">${cellPct(r.kelengkapan)}</td>
+        <td class="px-3 py-3">${cellPct(r.kesesuaian)}</td>
+        <td class="px-3 py-3">${cellPct(r.kewajaran)}</td>
+        <td class="px-3 py-3">${cellPct(r.keunikan)}</td>
+        <td class="px-3 py-3">${cellPct(r.skor)}</td>
+      </tr>`).join("");
+    allRows = Array.from(tbody.querySelectorAll("tr"));
+  }
+
+  buildRows();
+
+  // Segarkan tabel setelah "Jalankan Pengecekan" selesai (scorecard diperbarui).
+  window.airlineScoreRefresh = () => {
+    buildRows();
+    currentPage = 1;
+    renderTable();
+  };
 
   // Ambil data sesuai kata kunci pencarian.
   function getFilteredRows() {
