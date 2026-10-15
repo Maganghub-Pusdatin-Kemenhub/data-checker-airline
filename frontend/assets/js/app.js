@@ -12,8 +12,8 @@ const commonGrid = {
   drawBorder: false
 };
 
-const fmt = (n) => Number(n).toLocaleString('id-ID');
-const pct = (n) => `${Number(n).toLocaleString('id-ID', { maximumFractionDigits: 1 })}%`;
+const fmt = (n) => Number(n).toLocaleString('en-US');
+const pct = (n) => `${Number(n).toLocaleString('en-US', { maximumFractionDigits: 1 })}%`;
 const BULAN_SINGKAT = ['', 'Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
 
 // Label nilai di atas batang (plugin kecil, tanpa pustaka tambahan)
@@ -140,7 +140,7 @@ let SCOPE_KPIS = null;
 function renderKpis(k = D?.kpis) {
   if (!k) return;
   SCOPE_KPIS = k;
-  const p = (v) => Number(v).toLocaleString('id-ID', { maximumFractionDigits: 1 });
+  const p = (v) => Number(v).toLocaleString('en-US', { maximumFractionDigits: 1 });
   const basis = Math.max(1, k.base);
   setText('kpiTotal', fmt(k.total));
   setText('kpiLengkap', fmt(k.lengkap));
@@ -172,7 +172,7 @@ function bandColor(v) {
 function renderGauge(m = D?.metrics) {
   if (!m || m.skor === undefined || m.skor === null) return;
   const v = m.skor;
-  setText('gaugeValue', `${v.toFixed(1).replace('.', ',')}%`);
+  setText('gaugeValue', `${v.toFixed(1)}%`);
   const label = document.getElementById('gaugeLabel');
   if (label) {
     label.textContent = bandLabel(v);
@@ -196,7 +196,7 @@ function renderScoreRows(m = D?.metrics) {
       if (b) b.textContent = '-';
     } else {
       if (bar) bar.style.width = `${Math.max(2, Math.min(100, v))}%`;
-      if (b) b.textContent = String(v).replace('.', ',');
+      if (b) b.textContent = String(v);
     }
   });
   // Rincian hitungan di bawah tiap batang: apa yang menahan skornya.
@@ -253,10 +253,13 @@ function renderCharts(rows = null) {
       animation: CHART_ANIM,
       interaction: { mode: 'index', intersect: false },
       hover: { mode: 'index', intersect: false },
-      plugins: { legend: { display: false } },
+      plugins: {
+        legend: { display: false },
+        tooltip: { callbacks: { label: (c) => `${c.dataset.label}: ${pct(c.parsed.y)}` } }
+      },
       scales: {
         x: { grid: { display: false }, ticks: { color: '#52657a', font: chartFont, maxTicksLimit: 8 } },
-        y: { suggestedMin: 40, suggestedMax: 100, ticks: { callback: v => v + '%', color: '#52657a', font: chartFont }, grid: commonGrid }
+        y: { suggestedMin: 40, suggestedMax: 100, ticks: { callback: v => pct(v), color: '#52657a', font: chartFont }, grid: commonGrid }
       }
     }
   });
@@ -284,10 +287,13 @@ function renderCharts(rows = null) {
     options: {
       responsive: true,
       animation: CHART_ANIM,
-      plugins: { legend: { display: false } },
+      plugins: {
+        legend: { display: false },
+        tooltip: { callbacks: { label: (c) => `Skor Kualitas: ${pct(c.parsed.y)}` } }
+      },
       scales: {
         x: { grid: { display: false }, ticks: { maxTicksLimit: 5, color: '#64748b', font: chartFont } },
-        y: { suggestedMin: 50, suggestedMax: 100, ticks: { callback: v => v + '%', color: '#64748b', font: chartFont }, grid: commonGrid }
+        y: { suggestedMin: 50, suggestedMax: 100, ticks: { callback: v => pct(v), color: '#64748b', font: chartFont }, grid: commonGrid }
       }
     }
   });
@@ -328,7 +334,7 @@ function renderCharts(rows = null) {
         y: {
           beginAtZero: true,
           max: 100,
-          ticks: { stepSize: 20, color: '#64748b', font: chartFont, callback: (v) => v + '%' },
+          ticks: { stepSize: 20, color: '#64748b', font: chartFont, callback: (v) => pct(v) },
           grid: commonGrid
         }
       }
@@ -663,7 +669,7 @@ function renderInsights() {
   if (skor === null || skor === undefined) {
     insight = `Kualitas data ${subjek} tidak dapat dinilai pada rentang ini.`;
   } else {
-    const skorTeks = ` (skor ${skor.toFixed(1).replace('.', ',')})`;
+    const skorTeks = ` (skor ${skor.toFixed(1)})`;
     insight = `Kualitas data ${subjek} tergolong ${tingkatSkor(skor)}${skorTeks}.`;
   }
   // Hambatan utama: metrik terendah dari 4 metrik jendela.
@@ -674,7 +680,7 @@ function renderInsights() {
       .map(([k, nama]) => ({ nama, nilai: v.metrics[k] }))
       .filter(x => x.nilai !== null && x.nilai !== undefined && !Number.isNaN(x.nilai) && x.nilai < 100)
       .sort((a, b) => a.nilai - b.nilai)[0];
-    if (terendah) insight += ` Hambatan utama: ${terendah.nama} (${terendah.nilai.toFixed(1).replace('.', ',')}%).`;
+    if (terendah) insight += ` Hambatan utama: ${terendah.nama} (${terendah.nilai.toFixed(1)}%).`;
   }
   setText('insightText', insight);
 
@@ -1268,7 +1274,7 @@ function renderVsArmada(row, kode) {
           }
         },
         scales: {
-          x: { beginAtZero: true, max: 100, ticks: { font: { size: 9 }, callback: (v) => v + '%' }, grid: { color: '#e9edf2' } },
+          x: { beginAtZero: true, max: 100, ticks: { font: { size: 9 }, callback: (v) => pct(v) }, grid: { color: '#e9edf2' } },
           y: { ticks: { font: { size: 10 } }, grid: { display: false } }
         },
         animation: CHART_ANIM
@@ -1282,7 +1288,7 @@ function renderVsArmada(row, kode) {
     if (a != null && b != null) {
       const beda = Math.round((a - b) * 10) / 10;
       const tanda = beda > 0 ? '+' : (beda < 0 ? '-' : '');
-      const teks = Math.abs(beda).toFixed(1).replace('.', ',');
+      const teks = Math.abs(beda).toFixed(1);
       teksBeda = 'selisih ' + tanda + teks + ' poin';
     }
     return '<div class="grid grid-cols-[104px_1fr] items-baseline gap-x-3 border-t border-slate-100 py-1.5 text-xs text-slate-600 first:border-t-0">' +
@@ -1323,7 +1329,7 @@ function renderCadenceMaskapai(kode) {
     daftar.map((d) => SINGKAT_FLAG[d.flag] || d.flag),
     daftar.map((d) => d.hari), '#366b8b', 'hari');
   box.innerHTML = daftar.map((d) => {
-    const rata = (Math.round(d.rata * 10) / 10).toString().replace('.', ',');
+    const rata = (Math.round(d.rata * 10) / 10).toString();
     return '<div class="flex items-center justify-between gap-2 text-xs text-slate-600">' +
       '<span>' + (ALASAN_FLAG[d.flag] || d.flag) + '</span>' +
       '<span class="shrink-0 font-semibold text-navy">' + d.hari + ' dari ' + totalHari +
@@ -1365,7 +1371,7 @@ function renderPesanMaskapai(row, kode) {
   const namaBulan = BULAN_PENUH[Number(periode[1])] || periode[1] || '';
   const buka = 'Periode ' + namaBulan + ' ' + (periode[0] || '') + ': ' + fmt(row.flights) +
     ' penerbangan tercatat dari maskapai ' + kode + ', skor kualitas data ' +
-    Number(row.skor).toFixed(1).replace('.', ',') + '.';
+    Number(row.skor).toFixed(1) + '.';
   const daftar = terdampak(row);
   if (!daftar.length) {
     box.innerHTML = '<p>' + buka + '</p><p class="mt-2">Tidak ada pesan perbaikan: tidak ada masalah berflag pada maskapai ini.</p>';
@@ -1605,34 +1611,143 @@ document.addEventListener("DOMContentLoaded", () => {
 
   let currentPage = 1;
   let allRows = [];
+  let barisData = [];
 
-  // Baris dibangun dari data scorecard backend (D.scorecard), bukan data
-  // statis di HTML. Tiap sel menampilkan persentase skor apa adanya (koma),
-  // "-" bila metrik tidak tersedia (null/NaN).
+  // Keadaan menu: Urutkan = arah (selalu aktif, bawaan Tertinggi);
+  // Filter = kolom dasar urutan (bawaan Skor). Tidak ada baris yang
+  // disembunyikan: semua maskapai selalu tampil.
+  let sortAktif = "desc";
+  let filterAktif = "skor";
+
+  const NAMA_KUNCI_FILTER = {
+    skor: "Skor Keseluruhan", total: "Total Data", completeness: "Kelengkapan",
+    conformity: "Kesesuaian", reasonableness: "Kewajaran",
+    uniqueness: "Keunikan", validity: "Valid"
+  };
+  const NAMA_SORT = { desc: "Tertinggi", asc: "Terendah", az: "A-Z", za: "Z-A" };
+
+  const angkaDari = (x) => {
+    const n = Number(x);
+    return (x == null || Number.isNaN(n)) ? -Infinity : n;
+  };
+  function dasarBersih(r) {
+    return Math.max(0, (Number(r.flights) || 0) - (Number(r.dup_rows) || 0));
+  }
+
+  // Nilai tiap kolom yang dipakai sebagai dasar urutan.
+  const NILAI_KOLOM = {
+    skor: (r) => angkaDari(r.skor),
+    total: (r) => angkaDari(r.flights),
+    completeness: (r) => angkaDari(r.kelengkapan),
+    conformity: (r) => angkaDari(r.kesesuaian),
+    reasonableness: (r) => angkaDari(r.kewajaran),
+    uniqueness: (r) => angkaDari(r.keunikan),
+    validity: (r) => {
+      const d = dasarBersih(r);
+      return d > 0 ? (Number(r.valid) || 0) / d * 100 : -Infinity;
+    }
+  };
+
+  function bandingkan(a, b) {
+    if (sortAktif === "az") return String(a.airline ?? "").localeCompare(String(b.airline ?? ""));
+    if (sortAktif === "za") return String(b.airline ?? "").localeCompare(String(a.airline ?? ""));
+    const nilai = NILAI_KOLOM[filterAktif] || NILAI_KOLOM.skor;
+    const va = nilai(a), vb = nilai(b);
+    return sortAktif === "asc" ? va - vb : vb - va;
+  }
+
+  // "-" bila metrik tidak tersedia.
   const cellPct = (v) =>
     (v === null || v === undefined || Number.isNaN(v))
       ? "-"
-      : `${String(v).replace(".", ",")}%`;
+      : `${String(v)}%`;
+
+  const angkaNum = (x) => {
+    const n = Number(x);
+    return Number.isFinite(n) ? fmt(n) : "-";
+  };
+  const persenSatu = (v) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? `${n.toFixed(1)}%` : "-";
+  };
+  // Sel kategori: jumlah rekaman yang taat berpasangan dengan persennya.
+  const selKategori = (count, persen) => `${angkaNum(count)} (${persenSatu(persen)})`;
 
   function buildRows() {
-    const rows = (D && Array.isArray(D.scorecard)) ? D.scorecard : [];
-    tbody.innerHTML = rows.map(r => `
+    const rows = ((D && Array.isArray(D.scorecard)) ? D.scorecard : []).slice().sort(bandingkan);
+    tbody.innerHTML = rows.map(r => {
+      const flights = Number(r.flights) || 0;
+      const dup = Number(r.dup_rows) || 0;
+      const dasar = dasarBersih(r);
+      const validPct = dasar > 0 ? (Number(r.valid) || 0) / dasar * 100 : null;
+      return `
       <tr class="border-b border-gray-300 text-center hover:bg-slate-50" data-airline="${r.airline ?? ""}">
         <td class="px-3 py-3"></td>
-        <td class="px-3 py-3 font-medium">${r.airline ?? "-"}</td>
-        <td class="px-3 py-3">${cellPct(r.kelengkapan)}</td>
-        <td class="px-3 py-3">${cellPct(r.kesesuaian)}</td>
-        <td class="px-3 py-3">${cellPct(r.kewajaran)}</td>
-        <td class="px-3 py-3">${cellPct(r.keunikan)}</td>
-        <td class="px-3 py-3">${cellPct(r.skor)}</td>
-      </tr>`).join("");
+        <td class="whitespace-nowrap px-3 py-3 font-medium">${r.airline ?? "-"}</td>
+        <td class="whitespace-nowrap px-3 py-3 text-right tabular-nums">${angkaNum(flights)}</td>
+        <td class="whitespace-nowrap px-3 py-3 text-right tabular-nums">${selKategori(r.lengkap, r.kelengkapan)}</td>
+        <td class="whitespace-nowrap px-3 py-3 text-right tabular-nums">${selKategori(dasar - (Number(r.tidak_sesuai) || 0), r.kesesuaian)}</td>
+        <td class="whitespace-nowrap px-3 py-3 text-right tabular-nums">${selKategori(dasar - (Number(r.warning) || 0), r.kewajaran)}</td>
+        <td class="whitespace-nowrap px-3 py-3 text-right tabular-nums">${selKategori(flights - dup, r.keunikan)}</td>
+        <td class="whitespace-nowrap px-3 py-3 text-right tabular-nums">${selKategori(r.valid, validPct)}</td>
+        <td class="whitespace-nowrap px-3 py-3 text-right tabular-nums">${cellPct(r.skor)}</td>
+      </tr>`;
+    }).join("");
     allRows = Array.from(tbody.querySelectorAll("tr"));
+    barisData = rows;
+  }
+
+  // Menu menandai keadaan: item aktip dapat tanda centang dan latar terang,
+  // label tombol menyebut keadaannya ("Urutkan: Tertinggi", "Filter: Total").
+  // Filter = pilih kolom dasar urutan; A-Z/Z-A mengabaikan kolom sehingga
+  // kontrol Filter disembunyikan saat itu.
+  function perbaruiTanda() {
+    document.querySelectorAll("#sortMenu [data-sort], #filterMenu [data-field]").forEach(b => {
+      if (!b.dataset.label) b.dataset.label = b.textContent.trim();
+      const kunci = b.dataset.sort !== undefined ? b.dataset.sort : b.dataset.field;
+      const keadaan = b.dataset.sort !== undefined ? sortAktif : filterAktif;
+      const aktip = kunci === keadaan;
+      b.classList.toggle("bg-slate-100", aktip);
+      b.classList.toggle("font-semibold", aktip);
+      b.classList.toggle("text-navy", aktip);
+      b.textContent = (aktip ? "✓ " : "") + b.dataset.label;
+    });
+    const set = (id, teks) => { const el = document.getElementById(id); if (el) el.textContent = teks; };
+    set("sortText", `Urutkan: ${NAMA_SORT[sortAktif]}`);
+    set("filterText", `Filter: ${NAMA_KUNCI_FILTER[filterAktif] || "Skor"}`);
+    const filterWrap = document.getElementById("filterWrap");
+    if (filterWrap) filterWrap.style.display = (sortAktif === "az" || sortAktif === "za") ? "none" : "";
+    if (filterWrap && (sortAktif === "az" || sortAktif === "za")) {
+      const menu = document.getElementById("filterMenu");
+      if (menu) menu.classList.add("hidden");
+    }
   }
 
   buildRows();
+  perbaruiTanda();
 
   // Segarkan tabel setelah "Jalankan Pengecekan" selesai (scorecard diperbarui).
   window.airlineScoreRefresh = () => {
+    buildRows();
+    currentPage = 1;
+    renderTable();
+  };
+
+  // Jembatan untuk handler menu yang berada di luar closure ini.
+  window.urutTabelSkor = (mode) => {
+    const sebelumnyaKode = (sortAktif === "az" || sortAktif === "za");
+    sortAktif = mode || "desc";
+    // Kolom hanya kembali ke Skor (bawaan) saat Urutkan balik dari A-Z/Z-A,
+    // bukan setiap kali arah berganti.
+    if (sebelumnyaKode && sortAktif !== "az" && sortAktif !== "za") filterAktif = "skor";
+    perbaruiTanda();
+    buildRows();
+    currentPage = 1;
+    renderTable();
+  };
+  window.saringTabelSkor = (kunci) => {
+    filterAktif = kunci || "skor";
+    perbaruiTanda();
     buildRows();
     currentPage = 1;
     renderTable();
@@ -1762,24 +1877,39 @@ document.addEventListener("DOMContentLoaded", () => {
 
 
 
-  // Siapkan seluruh data yang cocok dengan pencarian.
-  // Data ekspor tidak dibatasi oleh halaman aktif.
+  // Ekspor angka murni desimal TITIK (konvensi US), tanpa tanda %; kolom
+  // mengikuti tabel; mencakup filter, urutan, dan pencarian aktif.
   function getExportData() {
-    const headers = Array.from(
-      table.querySelectorAll("thead th")
-    ).map(th => th.innerText.trim());
-
-    const rows = getFilteredRows().map((row, index) => {
-      const values = Array.from(row.cells).map(cell =>
-        cell.innerText.trim()
-      );
-
-      // Nomor urut ekspor dimulai dari 1.
-      values[0] = String(index + 1);
-
-      return values;
+    const angka = (x) => {
+      const n = Number(x);
+      return (x == null || Number.isNaN(n)) ? 0 : n;
+    };
+    const satu = (v) => Number.isFinite(Number(v)) ? Number(Number(v).toFixed(1)) : "";
+    const rows = barisData.map((r, i) => {
+      const flights = angka(r.flights);
+      const dasar = Math.max(0, flights - angka(r.dup_rows));
+      const validPct = dasar > 0 ? angka(r.valid) / dasar * 100 : null;
+      return [
+        i + 1,
+        String(r.airline ?? ""),
+        flights,
+        angka(r.lengkap), satu(r.kelengkapan),
+        dasar - angka(r.tidak_sesuai), satu(r.kesesuaian),
+        dasar - angka(r.warning), satu(r.kewajaran),
+        flights - angka(r.dup_rows), satu(r.keunikan),
+        angka(r.valid), satu(validPct),
+        angka(r.skor)
+      ];
     });
-
+    const headers = [
+      "No.", "Kode Maskapai", "Total",
+      "Kelengkapan (jumlah)", "Kelengkapan (%)",
+      "Kesesuaian (jumlah)", "Kesesuaian (%)",
+      "Kewajaran (jumlah)", "Kewajaran (%)",
+      "Keunikan (jumlah)", "Keunikan (%)",
+      "Valid (jumlah)", "Valid (%)",
+      "Skor"
+    ];
     return [headers, ...rows];
   }
 
@@ -1845,13 +1975,15 @@ document.addEventListener("DOMContentLoaded", () => {
     const worksheet = XLSX.utils.aoa_to_sheet(data);
 
     worksheet["!cols"] = [
-      { wch: 8 },
-      { wch: 18 },
-      { wch: 18 },
-      { wch: 18 },
-      { wch: 18 },
-      { wch: 18 },
-      { wch: 18 }
+      { wch: 6 },
+      { wch: 15 },
+      { wch: 9 },
+      { wch: 16 }, { wch: 14 },
+      { wch: 16 }, { wch: 14 },
+      { wch: 16 }, { wch: 14 },
+      { wch: 15 }, { wch: 13 },
+      { wch: 12 }, { wch: 10 },
+      { wch: 8 }
     ];
 
     const workbook = XLSX.utils.book_new();
@@ -1891,6 +2023,14 @@ function toggleMenu(menu) {
 
 sortButton.addEventListener("click", () => toggleMenu(sortMenu));
 filterButton.addEventListener("click", () => toggleMenu(filterMenu));
+
+// Didelegasikan ke bridge yang dipasang saat init tabel skor di atas.
+function sortAirlineTable(mode) {
+  window.urutTabelSkor?.(mode);
+}
+function sortAirlineByField(field) {
+  window.saringTabelSkor?.(field);
+}
 
 document.querySelectorAll("[data-sort]").forEach(button => {
   button.addEventListener("click", () => {

@@ -490,7 +490,7 @@
             <div class="relative">
               <button id="sortButton" type="button"
                 class="h-[28px] rounded-md border border-slate-300 bg-white px-3 text-[11px] text-slate-700 hover:bg-slate-50">
-                Urutkan ▾
+                <span id="sortText">Urutkan</span> ▾
               </button>
 
               <div id="sortMenu"
@@ -503,19 +503,21 @@
             </div>
 
             <!-- Filter -->
-            <div class="relative">
+            <div class="relative" id="filterWrap">
               <button id="filterButton" type="button"
                 class="h-[28px] rounded-md border border-slate-300 bg-white px-3 text-[11px] text-slate-700 hover:bg-slate-50">
-                Filter ▾
+                <span id="filterText">Filter</span> ▾
               </button>
 
               <div id="filterMenu"
                 class="absolute right-0 z-50 mt-1 hidden w-32 rounded-md border border-slate-200 bg-white py-1 shadow-lg">
+                <button data-field="skor" class="block w-full px-3 py-2 text-left text-xs hover:bg-slate-100">Skor Keseluruhan</button>
+                <button data-field="total" class="block w-full px-3 py-2 text-left text-xs hover:bg-slate-100">Total Data</button>
                 <button data-field="completeness" class="block w-full px-3 py-2 text-left text-xs hover:bg-slate-100">Kelengkapan</button>
                 <button data-field="conformity" class="block w-full px-3 py-2 text-left text-xs hover:bg-slate-100">Kesesuaian</button>
                 <button data-field="reasonableness" class="block w-full px-3 py-2 text-left text-xs hover:bg-slate-100">Kewajaran</button>
                 <button data-field="uniqueness" class="block w-full px-3 py-2 text-left text-xs hover:bg-slate-100">Keunikan</button>
-                <button data-field="validity" class="block w-full px-3 py-2 text-left text-xs hover:bg-slate-100">Validitas</button>
+                <button data-field="validity" class="block w-full px-3 py-2 text-left text-xs hover:bg-slate-100">Valid</button>
               </div>
             </div>
 
@@ -589,18 +591,20 @@
 
         <!-- Tabel -->
         <div class="overflow-x-auto">
-          <table class="w-full min-w-[760px] border-collapse text-sm text-gray-800"
+          <table class="w-full min-w-[940px] border-collapse text-sm text-gray-800"
             id="airlineScoreTable">
 
             <thead>
               <tr class="border-y border-gray-300 text-center text-gray-600">
-                <th class="px-3 py-2 font-medium">No.</th>
-                <th class="px-3 py-2 font-medium">Kode Maskapai</th>
-                <th class="px-3 py-2 font-medium">Kelengkapan</th>
-                <th class="px-3 py-2 font-medium">Kesesuaian</th>
-                <th class="px-3 py-2 font-medium">Kewajaran</th>
-                <th class="px-3 py-2 font-medium">Keunikan</th>
-                <th class="px-3 py-2 font-medium">Skor</th>
+                <th class="whitespace-nowrap px-3 py-2 font-medium">No.</th>
+                <th class="whitespace-nowrap px-3 py-2 font-medium">Kode Maskapai</th>
+                <th class="whitespace-nowrap px-3 py-2 text-right font-medium">Total Data</th>
+                <th class="whitespace-nowrap px-3 py-2 text-right font-medium">Kelengkapan</th>
+                <th class="whitespace-nowrap px-3 py-2 text-right font-medium">Kesesuaian</th>
+                <th class="whitespace-nowrap px-3 py-2 text-right font-medium">Kewajaran</th>
+                <th class="whitespace-nowrap px-3 py-2 text-right font-medium">Keunikan</th>
+                <th class="whitespace-nowrap px-3 py-2 text-right font-medium">Valid</th>
+                <th class="whitespace-nowrap px-3 py-2 text-right font-medium">Skor Keseluruhan</th>
               </tr>
             </thead>
 
@@ -646,19 +650,19 @@
 
             <div class="ml-1 flex items-center gap-1">
               <button type="button" id="airlineFirstPage"
-                class="px-1 text-lg leading-none text-gray-500 hover:text-navy"
+                class="flex h-8 w-8 items-center justify-center rounded-md text-xl leading-none text-gray-500 transition hover:bg-slate-100 hover:text-blue-600 disabled:pointer-events-none"
                 aria-label="Halaman pertama" title="Halaman pertama">«</button>
 
               <button type="button" id="airlinePrevPage"
-                class="px-1 text-lg leading-none text-gray-500 hover:text-navy"
+                class="flex h-8 w-8 items-center justify-center rounded-md text-xl leading-none text-gray-500 transition hover:bg-slate-100 hover:text-blue-600 disabled:pointer-events-none"
                 aria-label="Halaman sebelumnya" title="Halaman sebelumnya">‹</button>
 
               <button type="button" id="airlineNextPage"
-                class="px-1 text-lg leading-none text-gray-500 hover:text-navy"
+                class="flex h-8 w-8 items-center justify-center rounded-md text-xl leading-none text-gray-500 transition hover:bg-slate-100 hover:text-blue-600 disabled:pointer-events-none"
                 aria-label="Halaman berikutnya" title="Halaman berikutnya">›</button>
 
               <button type="button" id="airlineLastPage"
-                class="px-1 text-lg leading-none text-gray-500 hover:text-navy"
+                class="flex h-8 w-8 items-center justify-center rounded-md text-xl leading-none text-gray-500 transition hover:bg-slate-100 hover:text-blue-600 disabled:pointer-events-none"
                 aria-label="Halaman terakhir" title="Halaman terakhir">»</button>
             </div>
           </div>
