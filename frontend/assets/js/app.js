@@ -1205,6 +1205,15 @@ document.getElementById('runCheck').addEventListener('click', async () => {
   }
 });
 
+// Clone baru tanpa API dan tanpa snapshot: tunjukkan arahan, bukan angka placeholder HTML.
+function tampilkanDataKosong() {
+  document.getElementById('dataKosong')?.classList.remove('hidden');
+  ['kpiTotal', 'kpiLengkap', 'kpiValid', 'kpiWarning', 'kpiDup'].forEach((id) => setText(id, '-'));
+  ['kpiLengkapPct', 'kpiValidPct', 'kpiWarningPct', 'kpiDupPct'].forEach((id) => setText(id, ''));
+  setText('gaugeValue', '-');
+  setText('gaugeLabel', '');
+}
+
 // --- Start: render instan dari snapshot, lalu tarik data live bila API hidup ---
 (async () => {
   if (D) {
@@ -1215,6 +1224,8 @@ document.getElementById('runCheck').addEventListener('click', async () => {
   if (D) {
     renderAll();
     applyFilter();
+  } else {
+    tampilkanDataKosong();
   }
   // Data pertama "tiba", bukan tergantikan: cross-fade halus sekali di boot.
   if (!REDUCED_MOTION) {

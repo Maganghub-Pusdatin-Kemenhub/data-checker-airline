@@ -64,6 +64,11 @@
   <h2 class="text-lg font-semibold text-black">Dashboard</h2>
   <h3 class="mb-4 text-sm font-semibold text-grey transparent">Pemantauan dan evaluasi kualitas data penerbangan untuk memastikan kelengkapan, validitas, dan akurasi data.</h3>
 
+  <div id="dataKosong" class="mb-4 hidden rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm leading-relaxed text-amber-900">
+    Data belum tersedia. Jalankan backend sekali supaya hasil pemeriksaan terbangun, misalnya
+    <code class="font-mono text-[12px]">python backend/jobs/export_snapshot.py</code>, lalu muat ulang halaman ini.
+  </div>
+
   <!-- Filter dalam satu baris -->
   <div class="grid grid-cols-1 items-center gap-3 md:grid-cols-3">
 
