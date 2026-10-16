@@ -1,3 +1,4 @@
+import hashlib
 import os
 from pathlib import Path
 
@@ -25,14 +26,40 @@ RESULTS_DIR = Path(os.environ.get("RESULTS_DIR") or BACKEND_DIR / "results")
 FRONTEND_DIR = REPO_DIR / "frontend"
 SNAPSHOT_PATH = FRONTEND_DIR / "assets" / "js" / "dashboard-data.js"
 
-# Versi bentuk hasil pemeriksaan dan snapshot. Naikkan saat bentuknya berubah
-# supaya penjaga kesegaran startup tidak pernah menyajikan hasil bentuk lama.
+# Label bentuk hasil pemeriksaan dan snapshot, untuk dibaca manusia.
+# Penjaga kesegaran startup tidak memakai angka ini; lihat cap_bentuk().
 # v3: penanda Isi "Valid" menuntut LENGKAP; nilai keempat "Tidak Dinilai";
 #     metrik Kesesuaian/Kewajaran dihitung hanya dari rekaman yang dapat diperiksa.
 # v4: tiap baris temuan membawa blok teknis (nilai kiriman apa adanya, kode
 #     kebangsaan, identitas rekaman) dan rincian kiriman ganda; baris duplikat
 #     ikut masuk daftar temuan supaya panelnya bisa dibuka.
 SCHEMA_VERSI = 4
+
+
+def cap_bentuk():
+    """Sidik jari masukan: isi berkas data + seluruh kode backend + requirements.
+
+    Penjaga kesegaran startup menyajikan hasil lama hanya bila masukan yang
+    menghasilkannya identik; tidak ada angka yang perlu diingat manusia.
+    """
+    h = hashlib.sha256()
+    for p in sorted(SRC_DIR.rglob("*.py"), key=lambda x: x.as_posix()):
+        h.update(p.relative_to(SRC_DIR).as_posix().encode("utf-8"))
+        h.update(b"\0")
+        h.update(p.read_bytes())
+        h.update(b"\0")
+    req = BACKEND_DIR / "requirements.txt"
+    if req.exists():
+        h.update(b"requirements.txt\0")
+        h.update(req.read_bytes())
+        h.update(b"\0")
+    h.update(b"data\0")
+    if DATA_FILE.exists():
+        with open(DATA_FILE, "rb") as f:
+            for bagian in iter(lambda: f.read(1 << 20), b""):
+                h.update(bagian)
+    return h.hexdigest()
+
 
 HUBNET_BASE_URL = os.environ.get("HUBNET_BASE_URL", "https://hubnet.kemenhub.go.id/backend/api")
 HUBNET_USER = os.environ.get("HUBNET_USER", "")

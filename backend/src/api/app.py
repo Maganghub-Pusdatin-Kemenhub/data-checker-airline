@@ -11,14 +11,12 @@ from services import report_service
 
 
 def _build_data_on_startup():
-    """Bangun data sebelum melayani, kecuali hasil lama masih segar.
+    """Bangun data sebelum melayani, kecuali hasil lama dibuat dari masukan identik.
 
-    Sejak rilis taksonomi: bila latest.json ada, versi skemanya cocok, dan
-    catatan berkas sumber (mtime + ukuran) masih sama, build dilewati dan
-    server langsung melayani hasil lama. Berkas data hilang tetap menolak
-    start; tanpa hasil sama sekali tetap build wajib. Pemeriksaan memakai
-    mtime hanya sebagai deteksi perubahan berkas; identitas keluaran tetap
-    stempel isi data (sumber_stempel).
+    Penjaga memakai cap (sidik jari isi berkas data + kode backend) yang
+    tersimpan di latest.json dan dihitung ulang di sini; tidak ada nomor versi
+    manual. Berkas data hilang tetap menolak start; tanpa hasil sama sekali
+    tetap build wajib.
     """
     logger = logging.getLogger("uvicorn.error")
     if not Path(config.DATA_FILE).exists():
@@ -32,14 +30,13 @@ def _build_data_on_startup():
     from export.dashboard_data import build, snapshot_meta, write_snapshot
 
     lama = load_latest()
-    if lama and lama.get("schema") == config.SCHEMA_VERSI and lama.get("sumber_meta"):
-        st = Path(config.DATA_FILE).stat()
-        catatan = lama["sumber_meta"]
-        if catatan.get("file") == Path(config.DATA_FILE).name \
-                and catatan.get("mtime_ns") == st.st_mtime_ns \
-                and catatan.get("size") == st.st_size:
-            logger.info("Berkas data tidak berubah dan skema cocok; melewati build startup.")
-            return
+    cap_sekarang = config.cap_bentuk()
+    if lama and lama.get("cap") == cap_sekarang:
+        logger.info("Masukan tidak berubah (sidik jari sama); melewati build startup.")
+        return
+    if lama:
+        logger.info("Sidik jari masukan berubah (%s menjadi %s); membangun ulang."
+                    % ((lama.get("cap") or "-")[:8], cap_sekarang[:8]))
 
     result = run_check(source="startup")
     write_snapshot(build(result, snapshot_meta(result)), config.SNAPSHOT_PATH)

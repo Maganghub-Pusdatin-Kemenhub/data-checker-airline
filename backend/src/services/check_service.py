@@ -118,6 +118,7 @@ def run_check(data_path=None, df=None, source="file"):
             "started": started,
             "source": source,
             "schema": config.SCHEMA_VERSI,
+            "cap": config.cap_bentuk(),
             "sumber_stempel": sumber_stempel,
             "sumber_meta": sumber_meta,
             "kpis": kpis,
