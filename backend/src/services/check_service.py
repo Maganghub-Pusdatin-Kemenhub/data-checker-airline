@@ -65,8 +65,8 @@ def run_check(data_path=None, df=None, source="file"):
         daily = scorecard_mod.daily(df, F)
         daily_by_airline = scorecard_mod.daily_by_airline(df, F)
         _progress("Menyusun temuan", 70)
-        finds, finds_by_airline = findings_mod.build(df, F)
-        valid_rows = findings_mod.build_valid(df, F)
+        finds, finds_by_airline = findings_mod.build(df, F, nat)
+        valid_rows = findings_mod.build_valid(df, F, nat)
         _progress("Menyusun insight", 85)
         insights = insights_mod.build(df, F, metrics, sc)
 
@@ -83,7 +83,7 @@ def run_check(data_path=None, df=None, source="file"):
             "duplikat": int(F["DUP"].sum()),
             "pax": int(df["PASSENGER_N"].sum()),
             "periode": f"{df['FLT_DATE'].min():%Y-%m}",
-            "total_findings": int((((~F["LENGKAP"]) | (F["ISI"] != "Valid")) & base).sum()),
+            "total_findings": int(((~F["LENGKAP"]) | (F["ISI"] != "Valid") | F["DUP"]).sum()),
         }
 
         # flag_counts dan nationality_top berupa kontainer utuh: dilewatkan

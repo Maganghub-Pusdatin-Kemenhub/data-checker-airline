@@ -423,7 +423,226 @@ const IKON_PANEL = {
   'Tidak Dinilai': 'bg-slate-100 text-slate-500',
   Valid: 'bg-green-100 text-green-600'
 };
-const findingsState = { offset: 0, limit: 20, total: 0, pages: 1, sampleOnly: false, filterKey: '', token: 0, q: '' };
+
+// --- Rincian Teknis: nilai kiriman apa adanya, kode aturan, kiriman ganda ---
+// Lapisan lanjutan di dalam panel (tertutup secara bawaan) dan Mode teknis
+// yang mengganti kolom Ringkasan dengan pasangan field=nilai untuk dipindai.
+const KIRIM_KOSONG = '(kosong)';
+const FLAG_FIELD = {
+  MISS_FLT_NUMBER: ['FLT_NUMBER'], MISS_FLT_DATE: ['FLT_DATE'],
+  MISS_ORI: ['ORI'], MISS_DEST: ['DEST'],
+  MISS_HOUR: ['AIRCRAFT_HOUR'], FORMAT_HOUR: ['AIRCRAFT_HOUR'],
+  MISS_DIST: ['DISTANCE'], FORMAT_NUM_DIST: ['DISTANCE'], WARN_DIST_ZERO: ['DISTANCE'],
+  MISS_PCF: ['PCF'], FORMAT_NUM_PCF: ['PCF'], WARN_PCF_ZERO: ['PCF'],
+  MISS_SEAT: ['PASSENGER_SEAT'], FORMAT_NUM_SEAT: ['PASSENGER_SEAT'],
+  MISS_PAX: ['PASSENGER'], FORMAT_NUM_PAX: ['PASSENGER'],
+  MISS_DETAIL: ['PASSENGER_DETAIL'], MISS_PAXNAT: ['PASSENGER_DETAIL'],
+  FORMAT_NAT: ['PASSENGER_DETAIL'], FORMAT_NUM_PAXNAT: ['PASSENGER_DETAIL'],
+  WARN_PAXNAT_NEG: ['PASSENGER_DETAIL'],
+  WARN_PAX_OVER_SEAT: ['PASSENGER', 'PASSENGER_SEAT'],
+  WARN_SUM_MISMATCH: ['PASSENGER', 'PASSENGER_DETAIL']
+};
+
+function nilaiKiriman(t, k) {
+  const v = t && t.nilai ? t.nilai[k] : '';
+  return v === null || v === undefined || v === '' ? KIRIM_KOSONG : v;
+}
+
+function kodeKebangsaan(nat, uji) {
+  return nat
+    .filter((pasangan) => uji(String(pasangan[1])))
+    .map(([k, v]) => (k || '(kosong)') + '=' + (v === '' ? KIRIM_KOSONG : v))
+    .join(', ');
+}
+
+function segmenTeknis(f) {
+  const t = f.teknis || {};
+  const nat = Array.isArray(t.nat) ? t.nat : [];
+  const peta = {
+    MISS_FLT_NUMBER: () => 'FLT_NUMBER=' + nilaiKiriman(t, 'FLT_NUMBER'),
+    MISS_FLT_DATE: () => 'FLT_DATE=' + nilaiKiriman(t, 'FLT_DATE'),
+    MISS_ORI: () => 'ORI=' + nilaiKiriman(t, 'ORI'),
+    MISS_DEST: () => 'DEST=' + nilaiKiriman(t, 'DEST'),
+    MISS_HOUR: () => 'AIRCRAFT_HOUR=' + nilaiKiriman(t, 'AIRCRAFT_HOUR'),
+    FORMAT_HOUR: () => 'AIRCRAFT_HOUR=' + nilaiKiriman(t, 'AIRCRAFT_HOUR'),
+    MISS_DIST: () => 'DISTANCE=' + nilaiKiriman(t, 'DISTANCE'),
+    FORMAT_NUM_DIST: () => 'DISTANCE=' + nilaiKiriman(t, 'DISTANCE'),
+    WARN_DIST_ZERO: () => 'DISTANCE=' + nilaiKiriman(t, 'DISTANCE'),
+    MISS_PCF: () => 'PCF=' + nilaiKiriman(t, 'PCF'),
+    FORMAT_NUM_PCF: () => 'PCF=' + nilaiKiriman(t, 'PCF'),
+    WARN_PCF_ZERO: () => 'PCF=' + nilaiKiriman(t, 'PCF'),
+    MISS_SEAT: () => 'PASSENGER_SEAT=' + nilaiKiriman(t, 'PASSENGER_SEAT'),
+    FORMAT_NUM_SEAT: () => 'PASSENGER_SEAT=' + nilaiKiriman(t, 'PASSENGER_SEAT'),
+    MISS_PAX: () => 'PASSENGER=' + nilaiKiriman(t, 'PASSENGER'),
+    FORMAT_NUM_PAX: () => 'PASSENGER=' + nilaiKiriman(t, 'PASSENGER'),
+    MISS_DETAIL: () => 'PASSENGER_DETAIL=' + (nat.length ? nat.length + ' entri' : KIRIM_KOSONG),
+    MISS_PAXNAT: () => 'PAX_NATIONALITY=' + (kodeKebangsaan(nat, (v) => v.trim() === '') || KIRIM_KOSONG),
+    FORMAT_NAT: () => 'NATIONALITY=' + ((t.nat_bad || []).join(', ') || KIRIM_KOSONG),
+    FORMAT_NUM_PAXNAT: () => 'PAX_NATIONALITY=' + (kodeKebangsaan(nat, (v) => v !== '' && Number.isNaN(Number(v))) || KIRIM_KOSONG),
+    WARN_PAXNAT_NEG: () => 'PAX_NATIONALITY=' + (kodeKebangsaan(nat, (v) => v !== '' && Number(v) < 0) || KIRIM_KOSONG),
+    WARN_PAX_OVER_SEAT: () => 'PASSENGER=' + nilaiKiriman(t, 'PASSENGER') + ' > PASSENGER_SEAT=' + nilaiKiriman(t, 'PASSENGER_SEAT'),
+    WARN_SUM_MISMATCH: () => 'jumlah rincian=' + (t.nat_total === null || t.nat_total === undefined ? KIRIM_KOSONG : fmt(t.nat_total)) + ' vs PASSENGER=' + nilaiKiriman(t, 'PASSENGER')
+  };
+  const segs = (Array.isArray(f.flags) ? f.flags : []).map((k) => (peta[k] ? peta[k]() : k));
+  if (f.dup) segs.push('GANDA ×' + f.dup.jumlah);
+  return segs;
+}
+
+function statusField(f, kode) {
+  const fl = Array.isArray(f.flags) ? f.flags : [];
+  const cocok = fl.filter((k) => (FLAG_FIELD[k] || []).includes(kode));
+  if (!cocok.length) return '<span class="text-[10px] text-slate-400">OK</span>';
+  return cocok.map((k) => {
+    const warna = k.startsWith('WARN') ? 'text-amber-700' : k.startsWith('FORMAT') ? 'text-sky-700' : 'text-slate-600';
+    return `<span class="font-mono text-[10px] ${warna}" title="${ALASAN_FLAG[k] || k}">${k}</span>`;
+  }).join('<br>');
+}
+
+function blokTeknisPanel(f) {
+  const t = f.teknis || {};
+  const nat = Array.isArray(t.nat) ? t.nat : [];
+  const bad = new Set(Array.isArray(t.nat_bad) ? t.nat_bad : []);
+  const nilai = (k) => {
+    const v = t.nilai ? t.nilai[k] : '';
+    const kosong = v === null || v === undefined || v === '';
+    return `<span class="font-mono text-[11px] tabular-nums ${kosong ? 'italic text-slate-400' : 'text-slate-800'}">${kosong ? '(kosong)' : v}</span>`;
+  };
+  const baris = (label, isi, kode) => `
+            <tr class="border-t border-slate-200/80 align-top">
+              <td class="whitespace-nowrap py-1 pr-3 font-mono text-[10px] text-slate-500">${label}</td>
+              <td class="py-1 pr-3">${isi}</td>
+              <td class="whitespace-nowrap py-1">${statusField(f, kode)}</td>
+            </tr>`;
+  const rincian = nat.length
+    ? `<div class="mt-1 flex flex-wrap gap-1">${nat.map(([k, v]) => {
+        const kelas = bad.has(k) ? 'bg-red-50 text-red-700 ring-red-200' : 'bg-white text-slate-600 ring-slate-200';
+        return `<span class="rounded px-1.5 py-0.5 font-mono text-[10px] tabular-nums ring-1 ${kelas}">${k || '(kosong)'}${v === '' ? '' : ' ' + v}</span>`;
+      }).join('')}</div>`
+    : '<div class="mt-1 text-[11px] italic text-slate-400">(kosong)</div>';
+  const total = t.nat_total === null || t.nat_total === undefined ? '-' : fmt(t.nat_total);
+  return `
+          <div class="mt-4 rounded-lg border border-slate-200 bg-slate-50/80">
+            <button type="button" class="finding-teknis-btn flex w-full items-center justify-between gap-2 rounded-lg px-3 py-2 text-left transition-colors hover:bg-slate-100/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-200" aria-expanded="false">
+              <span class="text-sm font-semibold text-navy">Rincian Teknis</span>
+              <svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" class="finding-teknis-chev h-4 w-4 shrink-0 text-slate-400 transition-transform duration-300 ease-out motion-reduce:transition-none" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
+                <path stroke-linecap="round" stroke-linejoin="round" d="m6 9 6 6 6-6" />
+              </svg>
+            </button>
+            <div class="finding-teknis-isi grid grid-rows-[0fr] transition-[grid-template-rows] duration-300 ease-out motion-reduce:transition-none">
+              <div class="overflow-hidden">
+                <div class="border-t border-slate-200 px-3 pb-3 pt-2.5">
+                  <div class="flex flex-wrap gap-x-5 gap-y-1 text-[11px] text-slate-500">
+                    <span>ID rekaman <span class="font-mono text-slate-700">${t.id || '-'}</span></span>
+                    <span>Dikirim ke HUBNET <span class="font-mono text-slate-700">${t.kirim || '-'}</span></span>
+                  </div>
+                  <table class="mt-2 w-full border-collapse text-left">
+                    <tbody>
+                      ${baris('FLT_NUMBER', nilai('FLT_NUMBER'), 'FLT_NUMBER')}
+                      ${baris('FLT_DATE', nilai('FLT_DATE'), 'FLT_DATE')}
+                      ${baris('ORI', nilai('ORI'), 'ORI')}
+                      ${baris('DEST', nilai('DEST'), 'DEST')}
+                      ${baris('AIRCRAFT_HOUR', nilai('AIRCRAFT_HOUR'), 'AIRCRAFT_HOUR')}
+                      ${baris('DISTANCE', nilai('DISTANCE'), 'DISTANCE')}
+                      ${baris('PCF', nilai('PCF'), 'PCF')}
+                      ${baris('PASSENGER_SEAT', nilai('PASSENGER_SEAT'), 'PASSENGER_SEAT')}
+                      ${baris('PASSENGER', nilai('PASSENGER'), 'PASSENGER')}
+                      ${baris('IS_INTERNATIONAL', nilai('IS_INTERNATIONAL'), 'IS_INTERNATIONAL')}
+                    </tbody>
+                  </table>
+                  <div class="mt-2">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                      <span class="font-mono text-[10px] text-slate-500">PASSENGER_DETAIL</span>
+                      <span class="flex items-center gap-2 text-[10px] text-slate-500">${nat.length} entri, jumlah terurai <span class="font-mono tabular-nums">${total}</span> ${statusField(f, 'PASSENGER_DETAIL')}</span>
+                    </div>
+                    ${rincian}
+                  </div>
+                  ${f.dup ? blokDupPanel(f) : ''}
+                  <button type="button" class="finding-salin-btn mt-3 inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-600 transition hover:border-slate-400 hover:text-slate-800 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-200">
+                    <svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
+                      <path stroke-linecap="round" stroke-linejoin="round" d="M8 8V5.5A1.5 1.5 0 0 1 9.5 4h9A1.5 1.5 0 0 1 20 5.5v9a1.5 1.5 0 0 1-1.5 1.5H16M5.5 8h9A1.5 1.5 0 0 1 16 9.5v9a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 4 18.5v-9A1.5 1.5 0 0 1 5.5 8Z" />
+                    </svg>
+                    <span>Salin rincian</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>`;
+}
+
+function blokDupPanel(f) {
+  const d = f.dup || {};
+  const anggota = Array.isArray(d.anggota) ? d.anggota : [];
+  const field = ['PASSENGER', 'PASSENGER_SEAT', 'PCF', 'AIRCRAFT_HOUR', 'DISTANCE'];
+  const beda = {};
+  field.forEach((k) => { beda[k] = new Set(anggota.map((a) => a[k])).size > 1; });
+  const adaBeda = Object.values(beda).some(Boolean);
+  const kartu = anggota.map((a, i) => `
+            <div class="rounded-md bg-white px-2 py-1.5 ring-1 ring-amber-200/70">
+              <div class="flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-500">
+                <span class="font-semibold text-amber-900">Kiriman ${i + 1}</span>
+                <span class="font-mono">${a.kirim || '-'}</span>
+              </div>
+              <div class="mt-1 font-mono text-[11px] tabular-nums text-slate-700">${field.map((k) => {
+                const v = a[k] === null || a[k] === undefined || a[k] === '' ? '(kosong)' : a[k];
+                return `<span class="${beda[k] ? 'text-amber-700' : ''}">${k}=${v}</span>`;
+              }).join(' · ')}</div>
+              <div class="mt-0.5 font-mono text-[10px] text-slate-400">${a.id || '-'}</div>
+            </div>`).join('');
+  return `
+          <div class="mt-3 rounded-lg border border-amber-200 bg-amber-50/70 p-2.5">
+            <p class="text-[11px] font-semibold text-amber-900">Pencatatan Ganda: penerbangan ini tercatat ${d.jumlah} kali untuk kode dan tanggal yang sama.</p>
+            <div class="mt-1.5 flex flex-col gap-1.5">${kartu}</div>
+            <p class="mt-1.5 text-[10px] leading-relaxed text-amber-800/90">${adaBeda ? 'Nilai yang berbeda antar kiriman ditandai kuning.' : 'Muatan identik, hanya waktu kirim yang berbeda.'} Pedoman v7.1 mengatur penggantian kiriman hanya untuk data kargo; untuk data penumpang tidak ada aturan penggantian.</p>
+          </div>`;
+}
+
+function teksRincian(f) {
+  const t = f.teknis || {};
+  const n = t.nilai || {};
+  const field = ['FLT_NUMBER', 'FLT_DATE', 'ORI', 'DEST', 'AIRCRAFT_HOUR', 'DISTANCE', 'PCF', 'PASSENGER_SEAT', 'PASSENGER', 'IS_INTERNATIONAL'];
+  const nat = Array.isArray(t.nat) ? t.nat : [];
+  const baris = field.map((k) => k + '=' + (n[k] === null || n[k] === undefined || n[k] === '' ? '(kosong)' : n[k]));
+  const isi = [
+    `Rekaman ${f.title || '-'} (${f.airline || '-'}) ${f.route || '-'}`,
+    'ID rekaman: ' + (t.id || '-'),
+    'Dikirim ke HUBNET: ' + (t.kirim || '-'),
+    baris.join('  '),
+    'NATIONALITY: ' + (nat.length ? nat.map(([k, v]) => (k || '(kosong)') + '=' + (v === '' ? '(kosong)' : v)).join(', ') : '(kosong)'),
+    'Jumlah terurai: ' + (t.nat_total === null || t.nat_total === undefined ? '-' : t.nat_total),
+    'Temuan: ' + ((Array.isArray(f.problems) && f.problems.length ? f.problems.join('; ') : f.detail) || '-'),
+    'Kode: ' + (Array.isArray(f.flags) && f.flags.length ? f.flags.join(', ') : '-')
+  ];
+  if (f.dup) {
+    isi.push('Pencatatan ganda: ' + f.dup.jumlah + ' kiriman');
+    (f.dup.anggota || []).forEach((a, i) => isi.push(
+      `  ${i + 1}) ${a.kirim || '-'} | ${a.id || '-'} | PASSENGER=${a.PASSENGER || '(kosong)'} PASSENGER_SEAT=${a.PASSENGER_SEAT || '(kosong)'} PCF=${a.PCF || '(kosong)'} AIRCRAFT_HOUR=${a.AIRCRAFT_HOUR || '(kosong)'} DISTANCE=${a.DISTANCE || '(kosong)'}`
+    ));
+  }
+  return isi.join('\n');
+}
+
+function salinRincianTeknis(btn) {
+  const panelRow = btn.closest('.finding-panel-row');
+  const data = panelRow ? findingsRowsSaatIni[Number(panelRow.dataset.row)] : null;
+  const label = btn.querySelector('span') || btn;
+  const balik = (pesan) => {
+    const lama = label.textContent;
+    label.textContent = pesan;
+    setTimeout(() => { label.textContent = lama; }, 1600);
+  };
+  if (!data) {
+    balik('Tidak ada data');
+    return;
+  }
+  if (!navigator.clipboard || !navigator.clipboard.writeText) {
+    balik('Gagal menyalin');
+    return;
+  }
+  navigator.clipboard.writeText(teksRincian(data)).then(() => balik('Tersalin')).catch(() => balik('Gagal menyalin'));
+}
+const findingsState = { offset: 0, limit: 20, total: 0, pages: 1, sampleOnly: false, filterKey: '', token: 0, q: '', teknis: false };
+// Baris halaman aktif untuk tombol salin rincian pada panel.
+let findingsRowsSaatIni = [];
 
 async function loadFindings() {
   const wrap = document.getElementById('findings');
@@ -500,7 +719,8 @@ async function loadFindings() {
   findingsState.pages = pages;
   findingsState.sampleOnly = sampleOnly;
 
-  wrap.innerHTML = rows.map(f => {
+  findingsRowsSaatIni = rows;
+  wrap.innerHTML = rows.map((f, i) => {
     // Dua penanda: kelengkapan (netral/merah) dan isi (hijau/biru/amber).
     // Semua masalah setara: dijalankan sebagai daftar, tanpa yang disebut utama.
     const masalah = Array.isArray(f.problems) && f.problems.length ? f.problems : [String(f.detail || f.isi || '')];
@@ -513,12 +733,15 @@ async function loadFindings() {
     const ikon = IKON_PANEL[f.isi] || IKON_PANEL.Warning;
     const [kode = '-', tgl = '-'] = String(f.title || '-').split(' - ').map(s => s.trim());
     const pil = (cls, teks) => `<span class="status-pill ${cls} block w-full text-center">${teks}</span>`;
+    const segs = findingsState.teknis && f.teknis ? segmenTeknis(f) : null;
     return `
     <tr class="finding-item hover:bg-slate-50" data-lengkap="${!!f.lengkap}" data-isi="${f.isi || 'Valid'}">
       <td class="px-2 py-2.5 text-sm font-medium text-navy">${kode}</td>
       <td class="px-2 py-2.5 text-sm">${tgl}</td>
       <td class="px-2 py-2.5 text-sm">${f.airline || '-'}</td>
-      <td class="px-2 py-2 text-left text-[12px] leading-relaxed">${f.detail || '-'}</td>
+      <td class="px-2 py-2 text-left text-[12px] leading-relaxed">${segs
+        ? `<span class="font-mono text-[11px] tabular-nums text-slate-600">${segs.length ? segs.join(' · ') : 'bersih'}</span>`
+        : (f.detail || '-')}</td>
       <td class="px-2 py-2">
         <span class="flex flex-col gap-1 px-2">
           ${pil(pilKel, f.lengkap ? 'Lengkap' : 'Tidak Lengkap')}
@@ -534,7 +757,7 @@ async function loadFindings() {
         </button>
       </td>
     </tr>
-    <tr class="finding-panel-row">
+    <tr class="finding-panel-row" data-row="${i}">
       <td colspan="6" class="p-0">
         <div class="finding-panel hidden mb-2 rounded-xl border border-slate-200 bg-white p-4 text-left">
         <div class="flex flex-wrap items-start justify-between gap-3">
@@ -588,6 +811,7 @@ async function loadFindings() {
           </div>
           <ul class="mt-2 space-y-1 list-disc pl-5 text-sm leading-relaxed text-slate-700">${daftarRek.map(r => `<li>${r}</li>`).join('')}</ul>
         </div>` : ''}
+        ${f.teknis ? blokTeknisPanel(f) : ''}
         </div>
       </td>
     </tr>`;
@@ -1008,6 +1232,28 @@ const findingsContainer = document.getElementById('findings');
 // Detail hanya terbuka lewat tombol ikon info di kolom Aksi baris tabel;
 // klik di bagian lain baris tidak membuka apa pun. Satu panel terbuka.
 findingsContainer.addEventListener('click', function (event) {
+  // Tombol blok Rincian Teknis: buka tutup isinya tanpa menutup panel.
+  const teknisBtn = event.target.closest('.finding-teknis-btn');
+  if (teknisBtn && findingsContainer.contains(teknisBtn)) {
+    const kotak = teknisBtn.parentElement.querySelector('.finding-teknis-isi');
+    if (kotak) {
+      const akanTerbuka = kotak.classList.contains('grid-rows-[0fr]');
+      kotak.classList.toggle('grid-rows-[0fr]', !akanTerbuka);
+      kotak.classList.toggle('grid-rows-[1fr]', akanTerbuka);
+      teknisBtn.setAttribute('aria-expanded', String(akanTerbuka));
+      const chev = teknisBtn.querySelector('.finding-teknis-chev');
+      if (chev) chev.classList.toggle('rotate-180', akanTerbuka);
+    }
+    return;
+  }
+
+  // Tombol salin rincian: teks teknis rekaman ke papan klip.
+  const salinBtn = event.target.closest('.finding-salin-btn');
+  if (salinBtn && findingsContainer.contains(salinBtn)) {
+    salinRincianTeknis(salinBtn);
+    return;
+  }
+
   const button = event.target.closest('.finding-detail-btn');
 
   if (!button || !findingsContainer.contains(button)) {
@@ -1071,6 +1317,20 @@ document.getElementById('caraMembacaToggle')?.addEventListener('click', () => {
   isi.classList.toggle('hidden', !akanTerbuka);
   toggle.setAttribute('aria-expanded', String(akanTerbuka));
   document.getElementById('caraMembacaChev')?.classList.toggle('rotate-180', akanTerbuka);
+});
+
+// --- Mode teknis: kolom Ringkasan menampilkan nilai kiriman dan kode temuan ---
+document.getElementById('modeTeknis')?.addEventListener('click', () => {
+  findingsState.teknis = !findingsState.teknis;
+  const btn = document.getElementById('modeTeknis');
+  const track = document.getElementById('modeTeknisTrack');
+  const knob = document.getElementById('modeTeknisKnob');
+  btn.setAttribute('aria-checked', String(findingsState.teknis));
+  track.classList.toggle('bg-slate-300', !findingsState.teknis);
+  track.classList.toggle('bg-navy', findingsState.teknis);
+  knob.classList.toggle('translate-x-[2px]', !findingsState.teknis);
+  knob.classList.toggle('translate-x-[14px]', findingsState.teknis);
+  loadFindings();
 });
 
 // --- Detail Kualitas Data Maskapai: kartu yang muncul saat maskapai dipilih ---

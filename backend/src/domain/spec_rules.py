@@ -61,10 +61,11 @@ def evaluate(df):
                 "raw": str(d.get("NATIONALITY", "")).strip(),
                 "pax": pd.to_numeric(pv, errors="coerce"),
                 "pax_present": pax_present,
+                "pax_raw": str(pv).strip() if pax_present else "",
             })
     nat = pd.DataFrame(rows)
     if nat.empty:
-        nat = pd.DataFrame(columns=["idx", "raw", "pax", "pax_present"])
+        nat = pd.DataFrame(columns=["idx", "raw", "pax", "pax_present", "pax_raw"])
     nat["spec_ok"] = nat["raw"].str.upper().isin(ISO2)
     nat["mapped"] = nat["raw"].map(map_nationality)
     nat["pax_notnum"] = nat["pax_present"] & nat["pax"].isna()

@@ -73,8 +73,10 @@ def findings(mark=None, airline=None, q=None, from_date=None, to_date=None, offs
     Filter (mark, maskapai, rentang tanggal, pencarian) dijalankan atas daftar
     lengkap, jadi `total` adalah angka sebenarnya, bukan sampel. `mark` adalah
     nilai penanda: lengkap, tidak-lengkap, valid, tidak-sesuai, warning.
-    Tab valid membaca daftar valid_rows (isi Valid, termasuk baris yang tidak
-    lengkap tetapi isinya bersih); mark lain membaca daftar masalah.
+    Tab valid membaca daftar valid_rows (LENGKAP dan penanda isi Valid).
+    Daftar masalah kini juga memuat baris tercatat ganda; tiap baris membawa
+    blok `teknis` (nilai kiriman apa adanya) dan `dup` (rincian kiriman ganda)
+    untuk panel detail.
     """
     run = _latest()
     if not run:
@@ -106,7 +108,7 @@ def findings(mark=None, airline=None, q=None, from_date=None, to_date=None, offs
             continue
         if to_date and tgl and tgl > to_date:
             continue
-        out.append({
+        row = {
             "title": f.get("title", ""),
             "flt_date": tgl,
             "airline": f["airline"],
@@ -116,7 +118,12 @@ def findings(mark=None, airline=None, q=None, from_date=None, to_date=None, offs
             "detail": f["detail"],
             "flags": f.get("flags", []),
             "problems": f.get("problems", []),
-        })
+        }
+        if f.get("teknis"):
+            row["teknis"] = f["teknis"]
+        if f.get("dup"):
+            row["dup"] = f["dup"]
+        out.append(row)
     total = len(out)
     if total and offset >= total:
         offset = max(0, total - limit)  # offset lewat batas: pakai halaman terakhir
