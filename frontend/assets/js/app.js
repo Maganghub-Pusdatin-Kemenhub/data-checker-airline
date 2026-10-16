@@ -1753,6 +1753,12 @@ function toLocalISODate(date) {
 }
 
 dateTrigger.addEventListener("click", () => {
+  // Klik ulang tombol tanggal = tutup sekaligus batalkan, sama seperti X dan Batal.
+  if (!datePopup.classList.contains("hidden")) {
+    closePopup();
+    return;
+  }
+
   previousDates = {
     start: startDate.value,
     end: endDate.value
