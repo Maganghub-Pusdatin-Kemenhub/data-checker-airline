@@ -14,5 +14,6 @@ venv/
 backend/results/
 backend/logs/
 
-# hasil generate lokal (diabaikan git); berkas contoh di dashboard-data.js dibekukan
+# hasil generate, keduanya diabaikan git: berkas lama (dibekukan) dan berkas lokal baru
+frontend/assets/js/dashboard-data.js
 frontend/assets/js/dashboard-data.local.js
