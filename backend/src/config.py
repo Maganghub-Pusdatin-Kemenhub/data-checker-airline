@@ -24,7 +24,8 @@ _load_env_file()
 DATA_FILE = Path(os.environ.get("DATA_FILE") or BACKEND_DIR / "data" / "dummy_passanger_airlines_export_202508.json")
 RESULTS_DIR = Path(os.environ.get("RESULTS_DIR") or BACKEND_DIR / "results")
 FRONTEND_DIR = REPO_DIR / "frontend"
-SNAPSHOT_PATH = FRONTEND_DIR / "assets" / "js" / "dashboard-data.js"
+# Hasil generate lokal (diabaikan git); berkas contoh di dashboard-data.js dibekukan.
+SNAPSHOT_PATH = FRONTEND_DIR / "assets" / "js" / "dashboard-data.local.js"
 
 # Label bentuk hasil pemeriksaan dan snapshot, untuk dibaca manusia.
 # Penjaga kesegaran startup tidak memakai angka ini; lihat cap_bentuk().

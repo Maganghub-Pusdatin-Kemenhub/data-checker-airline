@@ -14,5 +14,5 @@ venv/
 backend/results/
 backend/logs/
 
-# snapshot frontend hasil generate; dibangun lokal oleh backend/jobs/export_snapshot.py
-frontend/assets/js/dashboard-data.js
+# hasil generate lokal (diabaikan git); berkas contoh di dashboard-data.js dibekukan
+frontend/assets/js/dashboard-data.local.js
