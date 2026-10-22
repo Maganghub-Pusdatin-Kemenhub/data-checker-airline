@@ -298,9 +298,14 @@ function renderCharts(rows = null) {
     }
   });
 
-  // Peringkat maskapai: selalu dari run penuh terakhir, bukan irisan rentang
+  // Peringkat maskapai: selalu dari run penuh terakhir, bukan irisan rentang.
+  // Canvas #airlineVolume sudah tidak ada di dashboard (digantikan kartu rincian
+  // maskapai), jadi pembuatan chart dijaga agar tidak melempar error saat render.
+  const volumeCanvas = document.getElementById('airlineVolume');
+  if (!volumeCanvas) return;
+
   const top5 = [...D.scorecard].sort((a, b) => b.skor - a.skor).slice(0, 5);
-  charts.maskapai = new Chart(document.getElementById('airlineVolume'), {
+  charts.maskapai = new Chart(volumeCanvas, {
     type: 'bar',
     data: {
       labels: top5.map(a => a.airline),
