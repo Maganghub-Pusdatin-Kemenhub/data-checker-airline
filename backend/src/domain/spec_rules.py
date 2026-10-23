@@ -50,14 +50,14 @@ def evaluate(df):
     F["MISS_DETAIL"] = ~ada_detail
 
     rows = []
-    for idx, det in enumerate(detail):
+    for row_idx, det in detail.items():
         if not isinstance(det, list):
             continue
         for d in det:
             pv = d.get("PAX_NATIONALITY")
             pax_present = pv is not None and str(pv).strip() not in ("", "nan", "NaN")
             rows.append({
-                "idx": idx,
+                "idx": row_idx,
                 "raw": str(d.get("NATIONALITY", "")).strip(),
                 "pax": pd.to_numeric(pv, errors="coerce"),
                 "pax_present": pax_present,
@@ -70,11 +70,11 @@ def evaluate(df):
     nat["mapped"] = nat["raw"].map(map_nationality)
     nat["pax_notnum"] = nat["pax_present"] & nat["pax"].isna()
     nat["pax_negatif"] = nat["pax"].notna() & (nat["pax"] < 0)
-    idx = nat["idx"] if len(nat) else pd.Series(dtype=int)
-    iso_all = nat["spec_ok"].groupby(idx).all().reindex(df.index).eq(True)
-    pax_all = nat["pax_present"].groupby(idx).all().reindex(df.index).eq(True)
-    pax_notnum = nat["pax_notnum"].groupby(idx).any().reindex(df.index).eq(True)
-    pax_neg = nat["pax_negatif"].groupby(idx).any().reindex(df.index).eq(True)
+    nat_idx = nat["idx"] if len(nat) else pd.Series(dtype=df.index.dtype)
+    iso_all = nat["spec_ok"].groupby(nat_idx).all().reindex(df.index).eq(True)
+    pax_all = nat["pax_present"].groupby(nat_idx).all().reindex(df.index).eq(True)
+    pax_notnum = nat["pax_notnum"].groupby(nat_idx).any().reindex(df.index).eq(True)
+    pax_neg = nat["pax_negatif"].groupby(nat_idx).any().reindex(df.index).eq(True)
 
     # Penanda Isi: pelanggaran aturan tertulis. NATIONALITY kosong juga masuk
     # FORMAT_NAT karena aturan tertulisnya menuntut kode ISO2 pada field wajib.
@@ -91,7 +91,8 @@ def evaluate(df):
                                & (df["PASSENGER_N"] > df["PASSENGER_SEAT_N"]))
     F["WARN_PAXNAT_NEG"] = ada_detail & pax_neg
 
-    det_sum = nat["pax"].groupby(idx).sum().reindex(df.index) if len(nat) else pd.Series(index=df.index, dtype=float)
+    det_sum = (nat["pax"].groupby(nat_idx).sum().reindex(df.index)
+               if len(nat) else pd.Series(index=df.index, dtype=float))
     F["WARN_SUM_MISMATCH"] = ada_detail & (det_sum.fillna(-1) != df["PASSENGER_N"])
 
     return F, nat

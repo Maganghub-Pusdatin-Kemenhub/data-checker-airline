@@ -94,10 +94,8 @@ def _nationality_top(df, nat, airlines, top_n=5):
     salah = nat[~nat["spec_ok"]].copy()
     if salah.empty:
         return [[] for _ in airlines], [0 for _ in airlines]
-    # idx = posisi baris; ambil maskapai lewat posisi supaya aman terhadap
-    # indeks non-berurutan (mis. hasil potongan backfill).
-    kode_maskapai = df["airlines_id"].to_numpy()
-    salah["airline"] = kode_maskapai[salah["idx"].to_numpy()]
+    # idx menyimpan indeks baris asli agar rincian tetap sejajar setelah filter.
+    salah["airline"] = salah["idx"].map(df["airlines_id"])
     hasil, total = {}, {}
     for airline, sub in salah.groupby("airline"):
         counts = sub["raw"].str.upper().replace("", "(kosong)").value_counts()
