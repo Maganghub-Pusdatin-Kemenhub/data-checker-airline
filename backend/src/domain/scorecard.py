@@ -1,6 +1,7 @@
 import pandas as pd
 
 from domain.findings import PRIORITY
+from domain.spec_rules import WARN_FLAGS
 
 FLAG_COLS = [p[0] for p in PRIORITY]
 
@@ -25,11 +26,71 @@ def runnable(F):
     return run_sesuai, run_wajar
 
 
-def _share(s, base):
-    """Persentase dari basis yang dipilih; 0 basis berarti NaN (bukan 0)."""
-    if not base.any():
-        return float("nan")
-    return float(round(s[base].mean() * 100, 1))
+def _metric_masks(F):
+    """Mask tiap metrik; Kewajaran dihitung terpisah dari prioritas label Isi."""
+    base = ~F["DUP"]
+    run_sesuai, run_wajar = runnable(F)
+    tidak_sesuai = F["ISI"] == "Tidak Sesuai"
+    ada_warning = F[WARN_FLAGS].any(axis=1)
+    return {
+        "kelengkapan": (F["LENGKAP"] & base, base),
+        "kesesuaian": ((~tidak_sesuai) & base & run_sesuai, base & run_sesuai),
+        "kewajaran": (~ada_warning & base & run_wajar, base & run_wajar),
+        "keunikan": (~F["DUP"], pd.Series(True, index=F.index)),
+    }
+
+
+def _count(passed, eligible):
+    return {"passed": int(passed.sum()), "eligible": int(eligible.sum())}
+
+
+def _round_ratio(numerator, denominator):
+    """Bulatkan rasio bilangan bulat ke genap saat tepat setengah."""
+    quotient, remainder = divmod(numerator, denominator)
+    if remainder * 2 > denominator or (remainder * 2 == denominator and quotient % 2):
+        quotient += 1
+    return quotient
+
+
+def metric_percentage(counts):
+    if not counts["eligible"]:
+        return None
+    return _round_ratio(counts["passed"] * 1000, counts["eligible"]) / 10
+
+
+def _values(metric_counts):
+    values = {name: metric_percentage(metric_counts[name]) for name in METRIK}
+    available = [value for value in values.values() if value is not None]
+    tenths = sum(round(value * 10) for value in available)
+    values["skor"] = _round_ratio(tenths, len(available)) / 10 if available else None
+    return values
+
+
+def _grouped_metric_counts(F, groupers):
+    """Hitung pembilang dan penyebut per kelompok dengan kunci posisi baris."""
+    masks = _metric_masks(F)
+    key_cols = [f"_group_{i}" for i in range(len(groupers))]
+    key_frame = pd.DataFrame(
+        {name: series.to_numpy() for name, series in zip(key_cols, groupers)}
+    )
+    result = {}
+    for metric, (passed, eligible) in masks.items():
+        work = key_frame.copy()
+        work["passed"] = passed.to_numpy(dtype=bool).astype(int)
+        work["eligible"] = eligible.to_numpy(dtype=bool).astype(int)
+        grouped = work.groupby(key_cols, sort=False, dropna=False)[["passed", "eligible"]].sum()
+        for index, row in grouped.iterrows():
+            key_values = index if isinstance(index, tuple) else (index,)
+            key = tuple(key_values)
+            result.setdefault(key, {})[metric] = {
+                "passed": int(row["passed"]),
+                "eligible": int(row["eligible"]),
+            }
+    return result
+
+
+def _all_group_metrics(metric_counts):
+    return {**_values(metric_counts), "metric_counts": metric_counts}
 
 
 def build(df, F, nat=None):
@@ -39,18 +100,12 @@ def build(df, F, nat=None):
     """
     g = df["airlines_id"]
     base = ~F["DUP"]
-    run_sesuai, run_wajar = runnable(F)
     isi_valid = F["ISI"] == "Valid"
     tidak_sesuai = F["ISI"] == "Tidak Sesuai"
     tidak_wajar = F["ISI"] == "Warning"
 
     def grup(s):
         return s.groupby(g)
-
-    def bagian(mask, subset):
-        num = (mask & subset).groupby(g).sum()
-        den = subset.groupby(g).sum().replace(0, float("nan"))
-        return num / den * 100
 
     sc = pd.DataFrame({
         "flights": g.value_counts(),
@@ -61,12 +116,18 @@ def build(df, F, nat=None):
         "tidak_sesuai": grup(tidak_sesuai & base).sum().astype(int),
         "warning": grup(tidak_wajar & base).sum().astype(int),
         "dup_rows": grup(F["DUP"]).sum().astype(int),
-        "kelengkapan": grup(F["LENGKAP"] & base).sum() / grup(base).sum() * 100,
-        "kesesuaian": bagian((~tidak_sesuai) & base, base & run_sesuai),
-        "kewajaran": bagian((~tidak_wajar) & base, base & run_wajar),
-        "keunikan": 100 - grup(F["DUP"]).mean() * 100,
+        "kelengkapan": float("nan"),
+        "kesesuaian": float("nan"),
+        "kewajaran": float("nan"),
+        "keunikan": float("nan"),
     })
-    sc["skor"] = sc[METRIK].mean(axis=1)
+    counts_by_airline = _grouped_metric_counts(F, [g])
+    for airline in sc.index:
+        counts = counts_by_airline.get((airline,), {})
+        for metric in METRIK:
+            counts.setdefault(metric, {"passed": 0, "eligible": 0})
+            sc.at[airline, metric] = metric_percentage(counts[metric])
+    sc["skor"] = [_values(counts_by_airline[(airline,)])["skor"] for airline in sc.index]
     sc = sc.round(1)
     sc.index.name = "airline"
     out = sc.reset_index().sort_values(["pax", "airline"], ascending=[False, True],
@@ -76,6 +137,12 @@ def build(df, F, nat=None):
     out["flag_counts"] = [
         {c: int(flag_counts.at[a, c]) for c in FLAG_COLS}
         for a in out["airline"]
+    ]
+    out["metric_counts"] = [
+        counts_by_airline.get((airline,), {
+            metric: {"passed": 0, "eligible": 0} for metric in METRIK
+        })
+        for airline in out["airline"]
     ]
     out["nationality_top"], out["nationality_bad_total"] = _nationality_top(
         df, nat, list(out["airline"]))
@@ -115,30 +182,17 @@ def global_metrics(df, F):
     tertulis; Kewajaran = porsi bebas masalah kewajaran (termasuk jumlah
     kebangsaan tidak cocok); Keunikan = porsi tanpa duplikat.
     """
-    base = ~F["DUP"]
-    run_sesuai, run_wajar = runnable(F)
-    m = {
-        "kelengkapan": _share(F["LENGKAP"], base),
-        "kesesuaian": _share(F["ISI"] != "Tidak Sesuai", base & run_sesuai),
-        "kewajaran": _share(F["ISI"] != "Warning", base & run_wajar),
-        "keunikan": float(round((~F["DUP"]).mean() * 100, 1)),
+    metric_counts = {
+        name: _count(passed, eligible)
+        for name, (passed, eligible) in _metric_masks(F).items()
     }
-    bagian = [v for v in m.values() if v is not None and not pd.isna(v)]
-    m["skor"] = float(round(sum(bagian) / len(bagian), 1)) if bagian else None
-    return m
+    return _all_group_metrics(metric_counts)
 
 
 def daily(df, F):
     day = df["FLT_DATE"].dt.date
     base = ~F["DUP"]
-    run_sesuai, run_wajar = runnable(F)
-    tidak_sesuai = F["ISI"] == "Tidak Sesuai"
-    tidak_wajar = F["ISI"] == "Warning"
-
-    def bagian(mask, subset):
-        num = (mask & subset).groupby(day).sum()
-        den = subset.groupby(day).sum().replace(0, float("nan"))
-        return num / den * 100
+    grouped_counts = _grouped_metric_counts(F, [day])
 
     out = pd.DataFrame({
         "total": F.groupby(day).size(),
@@ -149,17 +203,35 @@ def daily(df, F):
         "tidak_sesuai": ((F["ISI"] == "Tidak Sesuai") & base).groupby(day).sum(),
         "warning": ((F["ISI"] == "Warning") & base).groupby(day).sum(),
         "duplikat": F["DUP"].groupby(day).sum(),
-        "kelengkapan": (F["LENGKAP"] & base).groupby(day).sum() / base.groupby(day).sum() * 100,
-        "kesesuaian": bagian((~tidak_sesuai) & base, base & run_sesuai),
-        "kewajaran": bagian((~tidak_wajar) & base, base & run_wajar),
-        "keunikan": 100 - F["DUP"].groupby(day).mean() * 100,
+        "kelengkapan": float("nan"),
+        "kesesuaian": float("nan"),
+        "kewajaran": float("nan"),
+        "keunikan": float("nan"),
     }).reset_index().rename(columns={"FLT_DATE": "tanggal"})
     out["tanggal"] = out["tanggal"].astype(str)
-    return out.round(1).to_dict("records")
+    counts_by_day = {str(key[0]): value for key, value in grouped_counts.items()}
+    out["metric_counts"] = [
+        counts_by_day.get(tanggal, {
+            metric: {"passed": 0, "eligible": 0} for metric in METRIK
+        })
+        for tanggal in out["tanggal"]
+    ]
+    for metric in METRIK:
+        out[metric] = [
+            metric_percentage(counts[metric]) for counts in out["metric_counts"]
+        ]
+    return _sanitize(out.round(1).to_dict("records"))
 
 
 def _sanitize(rows):
-    return [{k: (None if pd.isna(v) else v) for k, v in r.items()} for r in rows]
+    def bersih(value):
+        if isinstance(value, dict):
+            return {key: bersih(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [bersih(item) for item in value]
+        return None if pd.isna(value) else value
+
+    return [{k: bersih(v) for k, v in r.items()} for r in rows]
 
 
 GRID_INT = ["total", "pax", "lengkap", "tidak_lengkap", "valid", "tidak_sesuai",
@@ -178,14 +250,7 @@ def daily_by_airline(df, F):
     day = df["FLT_DATE"].dt.date
     grp = df["airlines_id"]
     base = ~F["DUP"]
-    run_sesuai, run_wajar = runnable(F)
-    tidak_sesuai = F["ISI"] == "Tidak Sesuai"
-    tidak_wajar = F["ISI"] == "Warning"
-
-    def bagian(mask, subset):
-        num = (mask & subset).groupby([grp, day]).sum()
-        den = subset.groupby([grp, day]).sum().replace(0, float("nan"))
-        return num / den * 100
+    grouped_counts = _grouped_metric_counts(F, [grp, day])
 
     airlines = sorted(df["airlines_id"].dropna().unique())
     grid = pd.MultiIndex.from_product(
@@ -200,10 +265,10 @@ def daily_by_airline(df, F):
         "tidak_sesuai": ((F["ISI"] == "Tidak Sesuai") & base).groupby([grp, day]).sum(),
         "warning": ((F["ISI"] == "Warning") & base).groupby([grp, day]).sum(),
         "duplikat": F["DUP"].groupby([grp, day]).sum(),
-        "kelengkapan": (F["LENGKAP"] & base).groupby([grp, day]).sum() / base.groupby([grp, day]).sum() * 100,
-        "kesesuaian": bagian((~tidak_sesuai) & base, base & run_sesuai),
-        "kewajaran": bagian((~tidak_wajar) & base, base & run_wajar),
-        "keunikan": 100 - F["DUP"].groupby([grp, day]).mean() * 100,
+        "kelengkapan": float("nan"),
+        "kesesuaian": float("nan"),
+        "kewajaran": float("nan"),
+        "keunikan": float("nan"),
     }
     for flag in FLAG_COLS:
         dasar["flag_" + flag.lower()] = F[flag].groupby([grp, day]).sum()
@@ -216,6 +281,16 @@ def daily_by_airline(df, F):
     out = out.reset_index()
     out["tanggal"] = out["tanggal"].astype(str)
     out = out.rename(columns={"airlines_id": "airline"})
+    out["metric_counts"] = [
+        grouped_counts.get((airline, pd.Timestamp(tanggal).date()), {
+            metric: {"passed": 0, "eligible": 0} for metric in METRIK
+        })
+        for airline, tanggal in zip(out["airline"], out["tanggal"])
+    ]
+    for metric in METRIK:
+        out[metric] = [
+            metric_percentage(counts[metric]) for counts in out["metric_counts"]
+        ]
     kolom_flag = ["flag_" + f.lower() for f in FLAG_COLS]
-    out = out[["airline", "tanggal"] + GRID_INT + METRIK + kolom_flag]
+    out = out[["airline", "tanggal"] + GRID_INT + METRIK + ["metric_counts"] + kolom_flag]
     return _sanitize(out.round(1).to_dict("records"))

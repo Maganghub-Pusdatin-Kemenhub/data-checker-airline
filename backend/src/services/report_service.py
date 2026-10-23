@@ -1,5 +1,6 @@
 import pandas as pd
 
+from domain.scorecard import metric_percentage
 from storage import load_latest
 
 
@@ -41,16 +42,36 @@ def trends(period="day"):
         tidak_sesuai=("tidak_sesuai", "sum"), warning=("warning", "sum"),
         duplikat=("duplikat", "sum"),
     )
-    # Metrik persen dirata-rata berbobot jumlah record per hari (cara hitung
-    # yang sama seperti frontend); hari tanpa nilai metrik (null) terabaikan,
-    # bukan dianggap 0.
-    for col in ("kelengkapan", "kesesuaian", "kewajaran", "keunikan"):
-        w = df["total"].where(df[col].notna(), 0)
-        num = (df[col].fillna(0) * w).groupby(df["kunci"]).sum()
-        den = w.groupby(df["kunci"]).sum().replace(0, float("nan"))
-        agg[col] = num / den
+    metrik = ("kelengkapan", "kesesuaian", "kewajaran", "keunikan")
+    hitungan = {}
+    for row, key in zip(daily, df["kunci"]):
+        bucket = hitungan.setdefault(key, {
+            "counts": {name: {"passed": 0, "eligible": 0} for name in metrik},
+            "missing": set(),
+        })
+        per_row = row.get("metric_counts")
+        for name in metrik:
+            count = per_row.get(name) if isinstance(per_row, dict) else None
+            if not isinstance(count, dict) or "passed" not in count or "eligible" not in count:
+                bucket["missing"].add(name)
+                continue
+            bucket["counts"][name]["passed"] += int(count["passed"])
+            bucket["counts"][name]["eligible"] += int(count["eligible"])
+
     agg = agg.reset_index().rename(columns={"kunci": "tanggal"}).round(1)
-    return agg.to_dict("records")
+    records = agg.to_dict("records")
+    for row in records:
+        bucket = hitungan[row["tanggal"]]
+        row["metric_counts"] = {}
+        for name in metrik:
+            if name in bucket["missing"]:
+                row["metric_counts"][name] = None
+                row[name] = None
+                continue
+            count = bucket["counts"][name]
+            row["metric_counts"][name] = count
+            row[name] = metric_percentage(count)
+    return records
 
 
 ALL_AIRLINES = ("", "Semua Maskapai")
