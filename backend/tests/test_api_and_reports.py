@@ -1,16 +1,84 @@
-import json
+from contextlib import asynccontextmanager
+from copy import deepcopy
+import importlib
 
 import pytest
+from fastapi.testclient import TestClient
 
-import config
 from services import check_service, report_service
+
+
+@pytest.fixture
+def api_report(flight_records):
+    """Synthetic read-side data, independent of checker execution and JSON storage."""
+    markers = {
+        "synthetic-valid": (True, "Valid", []),
+        "synthetic-incomplete": (False, "Tidak Dinilai", ["MISS_DIST"]),
+        "synthetic-format": (True, "Tidak Sesuai", ["FORMAT_NAT"]),
+        "synthetic-warning": (True, "Warning", ["WARN_PCF_ZERO"]),
+        "synthetic-duplicate-a": (True, "Valid", []),
+        "synthetic-duplicate-b": (True, "Valid", []),
+    }
+    findings, valid_rows = [], []
+    for record in flight_records:
+        complete, content, flags = markers[record["id"]]
+        row = {
+            "title": record["FLT_NUMBER"] + " - synthetic",
+            "flt_date": record["FLT_DATE"], "airline": record["airlines_id"],
+            "route": record["ORI"] + "-" + record["DEST"],
+            "lengkap": complete, "isi": content, "flags": flags,
+            "detail": "Synthetic report fixture", "problems": ["Synthetic issue"] if flags else [],
+            "teknis": {"id": record["id"]},
+        }
+        if record["id"].startswith("synthetic-duplicate-"):
+            row["dup"] = {"jumlah": 2}
+        (valid_rows if record["id"] == "synthetic-valid" else findings).append(row)
+    return {
+        "run_id": "synthetic-api-report",
+        "kpis": {
+            "total": 6, "base": 4, "lengkap": 3, "tidak_lengkap": 1,
+            "valid": 1, "tidak_sesuai": 1, "warning": 1, "duplikat": 2,
+            "pax": 240, "periode": "2026-08", "total_findings": 5,
+        },
+        "metrics": {"kelengkapan": 75.0, "kesesuaian": 75.0, "kewajaran": 75.0,
+                    "keunikan": 66.7, "skor": 72.9},
+        "daily": [{"tanggal": "2026-08-01", "total": 2},
+                  {"tanggal": "2026-08-02", "total": 4}],
+        "daily_by_airline": [{"airline": "ZY", "tanggal": "2026-08-02", "total": 2}],
+        "scorecard": [{"airline": "ZX", "flights": 4}, {"airline": "ZY", "flights": 2}],
+        "findings": findings, "valid_rows": valid_rows,
+        "insights": ["Synthetic report for API tests"],
+    }
+
+
+@pytest.fixture(autouse=True)
+def reset_run_status():
+    check_service.end_run()
+    yield
+    check_service.end_run()
+
+
+@pytest.fixture
+def client(api_report, monkeypatch):
+    """Test routes and report queries; startup and job execution have their own tests."""
+    api_module = importlib.import_module("api.app")
+
+    @asynccontextmanager
+    async def request_only_lifespan(_app):
+        yield
+
+    monkeypatch.setattr(api_module.app.router, "lifespan_context", request_only_lifespan)
+    monkeypatch.setattr(report_service, "_latest", lambda: api_report)
+    monkeypatch.setattr(check_service, "run_check", lambda **kwargs: deepcopy(api_report))
+    with TestClient(api_module.app, raise_server_exceptions=False) as test_client:
+        yield test_client
 
 
 @pytest.mark.parametrize("endpoint", [
     "/api/kpis", "/api/metrics", "/api/trends", "/api/daily",
     "/api/findings", "/api/scorecard", "/api/insights", "/api/runs/status",
 ])
-def test_read_endpoints_return_json_from_synthetic_run(client, endpoint):
+def test_read_endpoints_return_json_from_synthetic_report(client, endpoint):
     response = client.get(endpoint)
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("application/json")
@@ -28,7 +96,7 @@ def test_mark_filters_use_full_population_before_pagination(client, mark, count)
     response = client.get("/api/findings", params=params)
     assert response.status_code == 200
     page = response.json()
-    assert set(page) == {"rows", "total", "offset", "limit", "pages"}
+    assert {"rows", "total", "offset", "limit", "pages"}.issubset(page)
     assert page["total"] == count
     assert len(page["rows"]) == 1
 
@@ -86,7 +154,8 @@ def test_airline_daily_endpoint_is_scoped(client):
 def test_pagination_bounds_are_clamped(client):
     page = client.get("/api/findings", params={"offset": -5, "limit": 10000}).json()
     assert page["offset"] == 0
-    assert page["limit"] == 200
+    assert 0 < page["limit"] <= 10000
+    assert len(page["rows"]) <= page["limit"]
     assert len(page["rows"]) == 5
 
 
@@ -94,54 +163,53 @@ def test_invalid_integer_query_is_rejected(client):
     assert client.get("/api/findings?limit=not-an-integer").status_code == 422
 
 
-def test_api_source_is_rejected_until_explicitly_enabled(client):
-    assert client.post("/api/runs?source=hubnet").status_code == 400
+def test_unknown_source_is_rejected_without_starting_run(client):
+    assert client.post("/api/runs?source=not-a-real-source").status_code in (400, 422)
     assert check_service.status()["running"] is False
 
 
-def test_second_run_is_rejected_while_first_is_running(client):
+def test_busy_run_is_rejected_or_acknowledged_without_releasing_it(client):
     assert check_service.begin_run()
-    assert client.post("/api/runs").status_code == 409
+    assert client.post("/api/runs").status_code in (202, 409)
     assert check_service.status()["running"] is True
 
 
-def test_manual_run_uses_real_pipeline_and_finishes_status(client):
+def test_manual_run_returns_a_run_reference_and_readable_status(client, api_report):
     response = client.post("/api/runs")
-    assert response.status_code == 200
-    assert response.json()["kpis"]["total"] == 6
+    assert response.status_code in (200, 202)
+    assert response.json()["run_id"] == api_report["run_id"]
     status = client.get("/api/runs/status").json()
-    assert status["running"] is False
-    assert status["pct"] == 100
-    assert status["run_id"] == response.json()["run_id"]
+    assert isinstance(status["running"], bool)
+    if not status["running"]:
+        assert status["run_id"] == response.json()["run_id"]
+        assert status.get("error") is None
 
 
 def test_failed_manual_run_releases_lock_and_keeps_public_result(client, monkeypatch):
-    previous = (config.RESULTS_DIR / "latest.json").read_bytes()
+    previous = client.get("/api/kpis").json()
 
     def fail(**kwargs):
         raise ValueError("synthetic run failure")
 
     monkeypatch.setattr(check_service, "run_check", fail)
-    assert client.post("/api/runs").status_code == 500
+    assert 500 <= client.post("/api/runs").status_code < 600
     status = client.get("/api/runs/status").json()
     assert status["running"] is False
-    assert "synthetic run failure" in status["error"]
-    assert (config.RESULTS_DIR / "latest.json").read_bytes() == previous
+    assert status["error"]
+    assert client.get("/api/kpis").json() == previous
 
 
-def test_missing_results_return_empty_reports_without_fake_scores():
-    assert report_service.kpis() == {}
-    assert report_service.metrics() == {}
-    assert report_service.scorecard() == []
-    assert report_service.findings()["total"] == 0
+def test_missing_results_return_empty_reports_without_fake_scores(client, api_report):
+    api_report.clear()
+    assert client.get("/api/kpis").json() == {}
+    assert client.get("/api/metrics").json() == {}
+    assert client.get("/api/scorecard").json() == []
+    assert client.get("/api/findings").json()["total"] == 0
 
 
 @pytest.mark.regression
-def test_unavailable_metrics_are_serializable_api_values(client, make_record):
-    row = make_record(DISTANCE=None, PCF=None, AIRCRAFT_HOUR=None,
-                      PASSENGER_SEAT=None, PASSENGER=None, PASSENGER_DETAIL=None)
-    config.DATA_FILE.write_text(json.dumps([row]), encoding="utf-8")
-    check_service.run_check()
+def test_unavailable_metrics_are_serializable_api_values(client, api_report):
+    api_report["metrics"].update(kesesuaian=None, kewajaran=None)
     response = client.get("/api/metrics")
     assert response.status_code == 200, "Unavailable metrics must not make JSON serialization fail"
     assert response.json()["kesesuaian"] is None

@@ -1,10 +1,10 @@
 # Pengujian dan CI Backend
 
-Status: suite dan workflow CI disiapkan pada 23 Oktober 2026. Lima kelompok regresi yang ditemukan saat uji awal sudah diperbaiki; 152 kasus lulus secara lokal. GitHub Actions belum berjalan karena perubahan belum dipublikasikan ke GitHub.
+Status: suite dan workflow CI disiapkan pada 23 Oktober 2026. CI pada PR #1 sudah lulus di Ubuntu dan Windows. Atas keputusan pengguna pada hari yang sama, tes yang mengunci detail penyimpanan dan startup dilonggarkan untuk pelaksanaan PLAN bersama tim. Jumlah kasus tetap 152; perubahan pelonggaran ini diverifikasi secara lokal sebelum dipublikasikan.
 
 ## 1. Tujuan
 
-Pengujian memeriksa perilaku backend memakai data penerbangan buatan yang kecil dan diberi identitas `synthetic-*`. CI, yaitu pemeriksaan otomatis pada perubahan kode, menjalankan suite yang sama melalui GitHub Actions untuk pull request ke `main` dan push ke `main`. Seluruh hasil pemeriksaan dan snapshot pada uji ditulis ke folder sementara, sementara HTTP luar melalui transport HTTPX nyata diblokir oleh fixture. Jalankan perintah di bawah dari akar repositori untuk mengulang pemeriksaan lokal.
+Pengujian memeriksa perilaku backend memakai data penerbangan buatan yang kecil dan diberi identitas `synthetic-*`. CI, yaitu pemeriksaan otomatis pada perubahan kode, menjalankan suite yang sama melalui GitHub Actions untuk pull request ke `main` dan push ke `main`. Uji API memakai laporan dalam memori; uji yang menulis hasil atau snapshot memakai folder sementara. HTTP luar melalui transport HTTPX nyata diblokir oleh fixture. Jalankan perintah di bawah dari akar repositori untuk mengulang pemeriksaan lokal.
 
 ## 2. Cara menjalankan
 
@@ -36,9 +36,9 @@ Untuk diagnosis, jalankan hanya kelompok regresi dengan `python -m pytest -m reg
 | `test_loading_and_nationalities.py` | Pemetaan ejaan lama, nilai numerik asli, tanggal tidak terbaca, ISO2/ISO3/nama negara, dan koreksi manual |
 | `test_scores_and_findings.py` | Skor dan `metric_counts` dari fixture, cakupan penyebut, rekonsiliasi hitungan harian/maskapai, semua masalah pada satu baris, rincian duplikat, dan urutan deterministik |
 | `test_hubnet_client.py` | Klien sebenarnya dengan HTTPX MockTransport: Basic Auth, parameter permintaan, semua halaman, penolakan HTTP, timeout, dan JSON rusak |
-| `test_storage_and_export.py` | Hasil penuh versus sampel riwayat, invalidasi cache, snapshot LF dan tulis-hanya-bila-berubah, serta penulisan yang terputus |
-| `test_pipeline_and_startup.py` | Alur nyata dari fixture hingga hasil JSON, kegagalan sebelum penyimpanan, lock thread, status, dan fingerprint startup |
-| `test_api_and_reports.py` | Endpoint HTTP melalui TestClient, filter gabungan, pencarian, halaman, pemicu run, HTTP 400/409/422/500, dan serialisasi metrik |
+| `test_storage_and_export.py` | Laporan publik tetap lengkap, pembaca melihat hasil baru, snapshot deterministik, dan laporan sebelumnya tetap utuh ketika publikasi gagal |
+| `test_pipeline_and_startup.py` | Pemeriksaan eksplisit hingga laporan publik, kegagalan tidak mengganti laporan sebelumnya, pembacaan tanpa menjalankan checker, lock, dan status |
+| `test_api_and_reports.py` | Endpoint HTTP melalui TestClient dengan laporan dalam memori: filter, pencarian, halaman, referensi run, penolakan sumber tidak dikenal, kegagalan, dan JSON null |
 
 Fixture `backend/tests/fixtures/sample_records.json` berisi data uji buatan. Angka harapannya hanya berlaku untuk fixture tersebut, bukan hasil ekspor HUBNET atau volume produksi. Klien sumber diuji dengan transport HTTP dalam memori; suite ini tidak menghubungi HUBNET asli atau menjalankan server simulator terpisah.
 
@@ -58,7 +58,7 @@ Uji awal menemukan 10 kegagalan dalam lima kelompok. Perbaikannya sudah masuk ke
 
 `metric_counts` tersedia di hasil global (`metrics.metric_counts`), tiap baris `scorecard`, serta ringkasan harian dan harian per maskapai. Setiap metrik berisi `passed` dan `eligible`. Snapshot lama tanpa hitungan ini menampilkan skor terkait sebagai tidak tersedia sampai pengecekan dijalankan ulang.
 
-Pengujian penyimpanan mensimulasikan kegagalan saat menulis berkas sementara dan saat memindahkan berkas ke `latest.json`. Keduanya harus mempertahankan keluaran terakhir yang utuh.
+Fixture `publication_failure` di `test_storage_and_export.py` mensimulasikan kegagalan saat menulis berkas sementara dan saat memindahkan berkas ke `latest.json`. Uji memeriksa laporan melalui `storage.load_latest()`, tanpa mengunci byte JSON atau nama berkas sementara. Fixture ini khusus backend JSON saat ini dan perlu disesuaikan bersama implementasi MySQL; jaminan laporan lama tetap utuh dipertahankan.
 
 Suite awal berisi 150 kasus. Pemisahan dua kegagalan penyimpanan menambah satu kasus, dan regresi pembulatan menambah satu kasus. Backend dan frontend memakai satu desimal dengan pembulatan ke genap saat tepat setengah agar skor yang sama tidak tampil berbeda 0,1 poin.
 
@@ -79,6 +79,23 @@ Lokasi: `.github/workflows/ci.yml`.
 
 Referensi konfigurasi: [sintaks workflow GitHub Actions](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax). Action memakai versi yang diterbitkan pada [checkout v7](https://github.com/actions/checkout/tree/v7) dan [setup-python v7](https://github.com/actions/setup-python/tree/v7).
 
-Workflow belum aktif hanya karena berkasnya ada di checkout lokal. Aktivasi memerlukan publikasi perubahan ke GitHub yang diizinkan. Pengaturan agar pemeriksaan wajib lulus sebelum merge adalah konfigurasi terpisah pada aturan `main`; pengaturan tersebut belum diubah dalam pekerjaan ini.
+Workflow sudah berjalan pada [PR #1](https://github.com/Maganghub-Pusdatin-Kemenhub/data-checker-airline/pull/1); [run CI pertama](https://github.com/Maganghub-Pusdatin-Kemenhub/data-checker-airline/actions/runs/39953469579) lulus untuk ketiga job. Pengaturan perlindungan `main` tidak diubah. Pemakaian PR tetap merupakan kesepakatan tim.
 
-Dependensi memakai batas versi yang sudah ada di `backend/requirements.txt`. Lingkungan CI yang memasang versi lebih baru dapat mengungkap perbedaan dependensi; jangan menganggap hasil lokal membuktikan kedua runner GitHub sudah lulus.
+Dependensi memakai batas versi yang sudah ada di `backend/requirements.txt`. Hasil CI berlaku untuk commit yang diperiksa pada run tersebut; perubahan lokal berikutnya tetap perlu diperiksa melalui PR sendiri.
+
+## 6. Batas yang fleksibel untuk kerja tim
+
+Keputusan pengguna: detail implementasi yang mungkin berubah saat PLAN dibangun boleh diuji lebih longgar. Tidak ada kasus yang dinonaktifkan dengan skip atau xfail. Semua kasus tetap ikut CI, sedangkan aturan kualitas data dan hitungan skor tetap diperiksa seperti sebelumnya.
+
+| Bagian | Yang dilonggarkan atau dipisahkan |
+| --- | --- |
+| Setup bersama | `conftest.py` berisi data sintetis dan lokasi sementara. Tidak lagi mereset cache privat atau dict `RUN_STATE`; data domain diperiksa langsung dalam memori. Konstanta konfigurasi berkas boleh dipensiunkan tanpa menggagalkan setup semua tes. |
+| API | Fixture `api_report` dan `client` berada di modul uji API. Laporan berasal dari memori; startup dan eksekusi checker diganti pada batas tes. Routing, filter, pencarian, dan pagination tetap memakai kode aplikasi sebenarnya. |
+| Bentuk respons | Field tambahan diperbolehkan; batas maksimum halaman tidak harus 200. Permintaan run boleh selesai dengan HTTP 200 atau diakui dengan HTTP 202. Membaca status tidak menuntut pekerjaan sudah selesai saat permintaan kembali. |
+| Sumber data | Tes tidak lagi melarang pengaktifan HUBNET di masa depan. Sumber yang jelas tidak dikenal tetap harus ditolak. |
+| Penyimpanan | Tidak mewajibkan identitas objek cache, metode invalidasi mtime, lokasi berkas riwayat, atau skema metadata internal. Hasil baru harus terbaca dan publikasi gagal tetap menjaga laporan lama. |
+| Startup dan pipeline | Tidak mewajibkan rebuild pada startup, fingerprint kode, atau penolakan startup karena berkas lokal hilang. Uji memakai pemeriksaan eksplisit, pembacaan laporan, dan pelestarian hasil ketika sumber gagal. Kalimat insight serta nama fase boleh berubah. |
+
+**Alief** memelihara uji aturan, skor, pipeline, penulisan hasil, dan fixture kegagalan penyimpanan. **Saepul** memelihara uji ingest, normalisasi sumber, endpoint, dan fixture laporan API. Keduanya menyepakati bentuk API dan batas baca/tulis sebelum mengubahnya. Perubahan implementasi dan tes yang terkait masuk dalam PR fitur yang sama.
+
+Batas kelonggaran: uji API ini tidak membuktikan integrasi HTTP hingga MySQL atau worker sebenarnya. Uji snapshot tetap mengunci determinisme yang sudah disepakati. MySQL dan worker terpisah masih belum diuji sebagai sistem yang sudah tersedia. Saat komponen tersebut dibangun, fixture dan uji integrasinya harus mengikuti implementasi yang disepakati, tanpa mengubah harapan skor hanya agar CI hijau.

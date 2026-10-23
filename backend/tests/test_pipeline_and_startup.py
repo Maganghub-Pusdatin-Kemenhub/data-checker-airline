@@ -2,42 +2,46 @@ from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 import json
 import os
-from pathlib import Path
 
 import pytest
 
 import config
 import storage
 from export import dashboard_data
-from services import check_service
+from services import check_service, report_service
+
+
+@pytest.fixture(autouse=True)
+def reset_run_status():
+    check_service.end_run()
+    yield
+    check_service.end_run()
 
 
 def test_complete_pipeline_uses_only_synthetic_source(saved_run):
-    assert saved_run["kpis"] == {
+    expected = {
         "total": 6, "base": 4, "lengkap": 3, "tidak_lengkap": 1,
         "valid": 1, "tidak_sesuai": 1, "warning": 1, "duplikat": 2,
         "pax": 240, "periode": "2026-08", "total_findings": 5,
     }
+    assert all(saved_run["kpis"][key] == value for key, value in expected.items())
     assert saved_run["kpis"]["total"] == len(saved_run["findings"]) + len(saved_run["valid_rows"])
-    assert saved_run["cap"] == config.cap_bentuk()
-    assert saved_run["sumber_meta"]["file"] == "source.json"
-    assert saved_run["insights"][0] == (
-        "4 rekaman diperiksa: 3 lengkap, 1 tidak lengkap; "
-        "isi 1 valid, 1 tidak sesuai, 1 warning."
-    )
-    assert any("2 baris duplikat" in line for line in saved_run["insights"])
+    assert saved_run["insights"]
+    assert all(isinstance(line, str) and line.strip() for line in saved_run["insights"])
 
 
 def test_pipeline_error_before_save_keeps_previous_result(saved_run, monkeypatch):
-    before = (config.RESULTS_DIR / "latest.json").read_bytes()
+    before = deepcopy(storage.load_latest())
 
     def fail(_):
         raise ValueError("synthetic evaluation failure")
 
     monkeypatch.setattr(check_service.spec_rules, "evaluate", fail)
-    with pytest.raises(ValueError, match="synthetic evaluation failure"):
+    with pytest.raises(ValueError):
         check_service.run_check()
-    assert (config.RESULTS_DIR / "latest.json").read_bytes() == before
+    published = storage.load_latest()
+    for key in ("run_id", "kpis", "metrics"):
+        assert published[key] == before[key]
 
 
 def test_only_one_thread_can_acquire_a_run():
@@ -58,42 +62,46 @@ def test_status_returns_a_copy_and_success_resets_error():
     assert check_service.status()["error"] == "synthetic failure"
     check_service.begin_run()
     check_service.end_run(run_id="synthetic-recovery")
-    assert check_service.status() == {
-        "running": False, "pct": 100, "fase": "Selesai",
-        "run_id": "synthetic-recovery", "error": None,
-    }
+    recovered = check_service.status()
+    assert recovered["running"] is False
+    assert recovered["run_id"] == "synthetic-recovery"
+    assert recovered["error"] is None
 
 
-def test_startup_builds_missing_result_and_snapshot(flight_file, api_module):
-    api_module._build_data_on_startup()
-    assert storage.load_latest()["kpis"]["total"] == 6
-    assert config.SNAPSHOT_PATH.read_text(encoding="utf-8").startswith("window.DASHBOARD_DATA = ")
+def test_explicit_run_publishes_a_report_for_readers(flight_file):
+    result = check_service.run_check(data_path=flight_file)
+    assert report_service.kpis() == result["kpis"]
+    assert report_service.metrics() == result["metrics"]
+    assert report_service.findings()["total"] == 5
 
 
-def test_identical_fingerprint_skips_rebuild(saved_run, api_module, monkeypatch):
+def test_reading_reports_does_not_start_a_new_run(saved_run, monkeypatch):
     def unexpected_build(*args, **kwargs):
-        raise AssertionError("Unchanged input must not rebuild")
+        raise AssertionError("Reading a published report must not run the checker")
 
     monkeypatch.setattr(check_service, "run_check", unexpected_build)
-    api_module._build_data_on_startup()
+    assert report_service.kpis() == saved_run["kpis"]
+    assert report_service.metrics() == saved_run["metrics"]
 
 
-def test_changed_source_triggers_rebuild(saved_run, flight_records, api_module):
+def test_explicit_run_uses_changed_source(saved_run, flight_records):
     changed = deepcopy(flight_records)
-    changed[0]["DISTANCE"] = 701
-    before = config.DATA_FILE.stat()
+    changed[0]["DISTANCE"] = 0
     config.DATA_FILE.write_text(json.dumps(changed), encoding="utf-8")
-    os.utime(config.DATA_FILE, ns=(before.st_atime_ns, before.st_mtime_ns))
-    old_cap = saved_run["cap"]
-    api_module._build_data_on_startup()
-    assert storage.load_latest()["cap"] != old_cap
-    assert storage.load_latest()["cap"] == config.cap_bentuk()
+    updated = check_service.run_check(data_path=config.DATA_FILE)
+    assert updated["kpis"]["total"] == saved_run["kpis"]["total"]
+    assert updated["kpis"]["warning"] == saved_run["kpis"]["warning"] + 1
+    assert report_service.kpis() == updated["kpis"]
 
 
-def test_missing_source_refuses_start_even_with_saved_results(saved_run, api_module, monkeypatch, tmp_path):
-    monkeypatch.setattr(config, "DATA_FILE", tmp_path / "missing.json")
-    with pytest.raises(SystemExit, match="Berkas data tidak ditemukan"):
-        api_module._build_data_on_startup()
+def test_missing_source_keeps_previous_published_result(saved_run, tmp_path):
+    before = deepcopy(storage.load_latest())
+    with pytest.raises((OSError, ValueError)):
+        check_service.run_check(data_path=tmp_path / "missing.json")
+    published = storage.load_latest()
+    for key in ("run_id", "kpis", "metrics"):
+        assert published[key] == before[key]
+    assert report_service.kpis() == saved_run["kpis"]
 
 
 def test_source_stamp_does_not_depend_on_file_mtime(saved_run):
@@ -105,19 +113,15 @@ def test_source_stamp_does_not_depend_on_file_mtime(saved_run):
     assert meta["digenerate"] == dashboard_data.snapshot_meta(rebuilt)["digenerate"]
 
 
-def test_fingerprint_detects_backend_code_changes(tmp_path, monkeypatch, flight_file):
-    source = tmp_path / "backend-code"
-    source.mkdir()
-    code = source / "example.py"
-    code.write_text("VALUE = 1\n", encoding="utf-8")
-    monkeypatch.setattr(config, "SRC_DIR", source)
-    before = config.cap_bentuk()
-    code.write_text("VALUE = 2\n", encoding="utf-8")
-    assert config.cap_bentuk() != before
+def test_read_service_sees_newly_published_result(saved_run):
+    replacement = deepcopy(saved_run)
+    replacement["run_id"] = "synthetic-new-publication"
+    replacement["metrics"]["skor"] = 12.3
+    storage.save_result(replacement)
+    assert report_service.metrics()["skor"] == 12.3
 
 
-def test_schema_and_source_metadata_survive_result_roundtrip(saved_run):
-    stored = json.loads(Path(saved_run["results_file"]).read_text(encoding="utf-8"))
-    assert stored["schema"] == saved_run["schema"]
-    assert stored["sumber_meta"] == saved_run["sumber_meta"]
-    assert stored["cap"] == saved_run["cap"]
+def test_public_report_fields_survive_result_roundtrip(saved_run):
+    stored = storage.load_latest()
+    for key in ("run_id", "kpis", "metrics"):
+        assert stored[key] == saved_run[key]
