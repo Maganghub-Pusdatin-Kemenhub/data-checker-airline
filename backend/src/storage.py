@@ -1,9 +1,33 @@
 """Penyimpanan hasil pemeriksaan: berkas JSON di backend/results/, tanpa basis data."""
 
 import json
+import os
 from pathlib import Path
+import tempfile
 
 import config
+
+
+def _write_json_atomic(path, value):
+    """Tulis JSON utuh, lalu ganti tujuan dengan rename atomik satu direktori."""
+    path = Path(path)
+    payload = json.dumps(value, ensure_ascii=False, indent=1)
+    temp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", newline="\n", dir=path.parent,
+            prefix=f".{path.name}.", suffix=".tmp", delete=False,
+        ) as temporary:
+            temp_path = Path(temporary.name)
+            temporary.write(payload)
+        os.replace(temp_path, path)
+        temp_path = None
+    finally:
+        if temp_path is not None:
+            try:
+                temp_path.unlink()
+            except FileNotFoundError:
+                pass
 
 
 def save_result(result):
@@ -22,10 +46,8 @@ def save_result(result):
     history = dict(result)
     history["findings"] = result.get("findings_sample", result.get("findings", []))
     history["valid_rows"] = result.get("valid_sample", [])
-    path.write_text(json.dumps(history, ensure_ascii=False, indent=1), encoding="utf-8")
-    (Path(config.RESULTS_DIR) / "latest.json").write_text(
-        json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8"
-    )
+    _write_json_atomic(path, history)
+    _write_json_atomic(Path(config.RESULTS_DIR) / "latest.json", result)
     return path
 
 
