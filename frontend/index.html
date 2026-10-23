@@ -618,6 +618,9 @@
 
         <!-- Tabel -->
         <div class="overflow-x-auto">
+          <p id="airlineScoreMetricNote" class="hidden pb-2 text-xs text-amber-700">
+            Hitungan skor belum tersedia di data ini. Jalankan ulang pengecekan untuk menampilkan hasil.
+          </p>
           <table class="w-full min-w-[940px] border-collapse text-sm text-gray-800"
             id="airlineScoreTable">
 
@@ -626,10 +629,10 @@
                 <th class="whitespace-nowrap px-3 py-2 font-medium">No.</th>
                 <th class="whitespace-nowrap px-3 py-2 font-medium">Kode Maskapai</th>
                 <th class="whitespace-nowrap px-3 py-2 text-right font-medium">Total Data</th>
-                <th class="whitespace-nowrap px-3 py-2 text-right font-medium">Kelengkapan</th>
-                <th class="whitespace-nowrap px-3 py-2 text-right font-medium">Kesesuaian</th>
-                <th class="whitespace-nowrap px-3 py-2 text-right font-medium">Kewajaran</th>
-                <th class="whitespace-nowrap px-3 py-2 text-right font-medium">Keunikan</th>
+                <th title="Jumlah lengkap / jumlah diperiksa (persentase)" class="whitespace-nowrap px-3 py-2 text-right font-medium">Kelengkapan</th>
+                <th title="Jumlah sesuai / jumlah dapat diperiksa (persentase)" class="whitespace-nowrap px-3 py-2 text-right font-medium">Kesesuaian</th>
+                <th title="Jumlah wajar / jumlah dapat diperiksa (persentase)" class="whitespace-nowrap px-3 py-2 text-right font-medium">Kewajaran</th>
+                <th title="Jumlah unik / seluruh rekaman (persentase)" class="whitespace-nowrap px-3 py-2 text-right font-medium">Keunikan</th>
                 <th class="whitespace-nowrap px-3 py-2 text-right font-medium">Valid</th>
                 <th class="whitespace-nowrap px-3 py-2 text-right font-medium">Skor Keseluruhan</th>
               </tr>
