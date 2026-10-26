@@ -17,3 +17,8 @@ backend/logs/
 # hasil generate, keduanya diabaikan git: berkas lama (dibekukan) dan berkas lokal baru
 frontend/assets/js/dashboard-data.js
 frontend/assets/js/dashboard-data.local.js
+.workbuddy-ai/memory/2026-10-26.md
+AGENTS.md
+cara-kerja-sistem.html
+rencana-backend-saepul.md
+rencana-kerja-backend.md
