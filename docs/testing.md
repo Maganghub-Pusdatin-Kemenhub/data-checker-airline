@@ -42,7 +42,7 @@ Untuk diagnosis, jalankan hanya kelompok regresi dengan `python -m pytest -m reg
 
 Fixture `backend/tests/fixtures/sample_records.json` berisi data uji buatan. Angka harapannya hanya berlaku untuk fixture tersebut, bukan hasil ekspor HUBNET atau volume produksi. Klien sumber diuji dengan transport HTTP dalam memori; suite ini tidak menghubungi HUBNET asli atau menjalankan server simulator terpisah.
 
-MySQL dan worker terpisah masih rencana. Suite ini menguji JSON dan proses yang benar-benar ada saat ini. Uji integrasi MySQL ditambahkan bersama implementasinya, bukan dilaporkan seolah sudah tersedia.
+Suite awal menguji JSON dan proses lama. A3/A4 menambahkan lima tes batas writer/worker dan satu uji integrasi MySQL opsional; lihat catatan 26 Oktober di bawah. Uji opsional tidak dijalankan di CI tanpa server dan kredensial pengembangan.
 
 ## 4. Regresi yang sudah diperbaiki
 
@@ -98,4 +98,34 @@ Keputusan pengguna: detail implementasi yang mungkin berubah saat PLAN dibangun 
 
 **Alief** memelihara uji aturan, skor, pipeline, penulisan hasil, dan fixture kegagalan penyimpanan. **Saepul** memelihara uji ingest, normalisasi sumber, endpoint, dan fixture laporan API. Keduanya menyepakati bentuk API dan batas baca/tulis sebelum mengubahnya. Perubahan implementasi dan tes yang terkait masuk dalam PR fitur yang sama.
 
-Batas kelonggaran: uji API ini tidak membuktikan integrasi HTTP hingga MySQL atau worker sebenarnya. Uji snapshot tetap mengunci determinisme yang sudah disepakati. MySQL dan worker terpisah masih belum diuji sebagai sistem yang sudah tersedia. Saat komponen tersebut dibangun, fixture dan uji integrasinya harus mengikuti implementasi yang disepakati, tanpa mengubah harapan skor hanya agar CI hijau.
+Batas kelonggaran: uji API ini tidak membuktikan integrasi HTTP hingga MySQL atau worker sebenarnya. Uji snapshot tetap mengunci determinisme yang sudah disepakati. Uji A3/A4 terpisah dari uji API; penyambungan reader/API milik Saepul belum dilakukan. Harapan skor tidak diubah agar CI hijau.
+
+## A3/A4, 26 Oktober 2026
+
+Perbaikan A5: worker mencetak UUID ke stderr dengan flush langsung setelah usaha tercatat, sebelum memuat sumber. Kasus kegagalan yang sudah ada diperluas untuk memeriksa keluaran CLI ketika sumber maupun publikasi gagal, ID tetap tersedia, dan pesan mentah tidak bocor. Jumlah kasus tetap 158; verifikasi ulang menghasilkan 157 lulus dan satu integrasi opt-in dilewati, dengan lint serta pemeriksaan whitespace lulus. Atas permintaan Alief, integrasi MySQL kemudian dijalankan terpisah dan lulus dalam 7,13 detik pada database buatan `airline_checker_worker_test_9330a6c17a35`; keluaran UUID awal juga terlihat. Status koneksi/writer/worker pada rencana kerja dan panduan eksternal diselaraskan; reader dan pemicu API tetap belum disambungkan.
+
+Ditambahkan `test_worker_and_write.py` dengan lima kasus: identitas baris/duplikat/ringkasan, validasi bulan dan tanggal tak terbaca, worker sibuk, kegagalan sumber tanpa kebocoran pesan, serta rollback ketika penulisan anak gagal. Tes lama tidak dikurangi atau dilonggarkan melalui perubahan ini. Jumlah terkini: 158 kasus. Seluruhnya lulus secara lokal dengan MYSQL_INTEGRATION=1 pada MySQL 8.4.13. Tanpa opt-in, 157 lulus dan satu integrasi dilewati secara eksplisit. Lima kasus baru berjalan pada CI yang ada; tidak ada job MySQL baru melalui pekerjaan ini.
+
+`test_mysql_worker_integration.py` memakai MySQL sungguhan, bukan mock SQL. Aktifkan secara eksplisit dari akar repo setelah konfigurasi koneksi tersedia:
+
+```powershell
+$env:MYSQL_INTEGRATION='1'
+python -B -m pytest -v -s backend/tests/test_mysql_worker_integration.py
+Remove-Item Env:MYSQL_INTEGRATION
+```
+
+Uji memerlukan akun pengembangan dengan izin CREATE DATABASE. Uji membuat dan mempertahankan database terpisah `airline_checker_worker_test_<acak>`, mencetak namanya, menerapkan skema, dan memakai fixture buatan. Tidak ada DROP atau perubahan hasil di database asal. Jangan jalankan memakai akun/database produksi. Kegagalan autentikasi saat opt-in adalah kegagalan tes, bukan skip.
+
+Skenario integrasi: dua versi berhasil dengan hanya satu publik; kesetaraan KPI/metric_counts; penolakan retry run selesai; kegagalan saat menulis flag; kegagalan setelah versi lama ditandai superseded tetapi sebelum publikasi selesai; sumber kosong/bulan salah; worker kedua melalui proses OS berbeda; penghentian paksa proses pemegang pengunci; pemulihan run terputus dan publikasi run berikutnya. VERIFIED: uji integrasi aplikasi lulus pada MySQL 8.4.13. Database fixture pertama adalah `airline_checker_worker_test_8650c31ca78c`. Pemeriksaan SQL A1 di bagian berikut tetap bukti terpisah. Uji juga membuktikan nilai yang melebihi batas kolom ditolak oleh mode SQL ketat, tanpa menimpa hasil publik.
+
+## 7. Pemisahan perhitungan, 26 Oktober 2026
+
+`pipeline.rows.build(frame)` mengembalikan tabel, flag, dan kebangsaan yang sejajar; `pipeline.reports.build(checked)` menghitung laporan tanpa menyimpan. `check_service.run_check()` tetap menjadi adapter lama yang memuat sumber dan menyimpan JSON. Kontrak pemakaian dan draf MySQL ada pada [kontrak backend](kontrak-backend.md).
+
+VERIFIED pada pengembangan lokal: 152 kasus lulus dalam 8,85 detik; pemeriksaan Ruff untuk aplikasi, tes, dan modul yang diubah lulus. Tidak ada kasus baru atau kasus yang dinonaktifkan. Kasus pipeline yang sudah ada diperluas untuk membandingkan perhitungan terpisah dengan laporan yang dipublikasikan, menjaga input dan status pemanggil, menolak pemuatan/fingerprint/penyimpanan dari tahap perhitungan, serta memeriksa indeks unik yang tidak berurutan dan penolakan indeks berulang. Titik simulasi kegagalan aturan dipindahkan ke modul yang sekarang memanggil aturan; pemeriksaan pelestarian hasil lama tetap ada.
+
+Pada ekspor lokal 63.284 rekaman, hash SHA-256 JSON dengan kunci diurutkan cocok sebelum/sesudah untuk 12 bagian: KPI, metrik, harian, harian per maskapai, scorecard, temuan, sampel temuan, jumlah temuan per maskapai, baris Valid, sampel Valid, insight, dan stempel sumber. Metadata waktu/ID/fingerprint usaha tidak dibandingkan karena memang bukan hasil domain. Pemeriksaan dilakukan dalam memori tanpa menyimpan ulang hasil atau snapshot. Skor tetap 85,1, penumpang 8.791.159, temuan 31.073; ini angka ekspor pembanding, bukan volume produksi.
+
+Verifikasi lanjutan, 26 Oktober 2026: Alief menjalankan skema dan `development.sql` pada MySQL 8.4.13 lokal; log di `backend/results/mysql-schema-verify.log` diperiksa. Sembilan kelompok pemeriksaan SQL lulus: lima tabel; dua versi tersimpan dengan satu versi publik; KPI/skor/metric_counts; filter; bulan belum tersedia dan bukti duplikat; PK ganda; FK flag; larangan dua versi publik satu bulan; dan rollback kegagalan publikasi. Database uji adalah `airline_checker_dev_check_20261026_ecb05e82` dan hanya memuat fixture buatan. Pada tahap A1, ini hanya uji skema SQL dan belum menguji kode Python. Verifikasi A3/A4 di atas sekarang mencakup koneksi, writer, dan worker nyata; reader Saepul dan job CI MySQL tetap belum termasuk.
+
+Verifikasi ekspor pembanding A3/A4: worker nyata menerbitkan run `f6f7fff1-fa00-43a3-9659-cd9e8eda8300` pada database terpisah `airline_checker_worker_real_check_79280b155efd`. Tersimpan 63.284 penerbangan, 293.739 rincian kebangsaan, 46.584 flag, dan 2.080 ringkasan. KPI, metrics termasuk metric_counts, insights, dan findings_total_by_airline cocok dengan latest.json yang sudah ada; skor tetap 85,1. Ini data ekspor lokal, bukan volume produksi. API dan snapshot tidak dipindahkan ke MySQL melalui uji ini. Lint aplikasi/tes dan git diff --check lulus.
