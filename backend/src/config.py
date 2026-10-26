@@ -34,7 +34,9 @@ SNAPSHOT_PATH = FRONTEND_DIR / "assets" / "js" / "dashboard-data.local.js"
 # v4: tiap baris temuan membawa blok teknis (nilai kiriman apa adanya, kode
 #     kebangsaan, identitas rekaman) dan rincian kiriman ganda; baris duplikat
 #     ikut masuk daftar temuan supaya panelnya bisa dibuka.
-SCHEMA_VERSI = 4
+# v5: metrik menyimpan pembilang dan penyebut per kelompok agar agregasi skor
+#     memakai jumlah rekaman yang benar-benar dapat diperiksa.
+SCHEMA_VERSI = 5
 
 
 def cap_bentuk():

@@ -87,7 +87,7 @@ def _peta_nat(nat):
     if nat is None or len(nat) == 0:
         return peta
     for t in nat.itertuples(index=False):
-        rek = peta.setdefault(int(t.idx), {"entries": [], "bad": [], "sum": 0.0, "ada": False})
+        rek = peta.setdefault(t.idx, {"entries": [], "bad": [], "sum": 0.0, "ada": False})
         kode = str(t.raw) if t.raw is not None else ""
         rek["entries"].append([kode, str(t.pax_raw) if t.pax_raw is not None else ""])
         if not bool(t.spec_ok):
@@ -118,7 +118,7 @@ def _peta_dup(df, F):
                 **{c: _teks(r.get(c)) for c in FIELD_DUP},
             })
         for i in grup.index:
-            peta[int(i)] = {"jumlah": len(anggota), "anggota": anggota}
+            peta[i] = {"jumlah": len(anggota), "anggota": anggota}
     return peta
 
 
@@ -126,8 +126,8 @@ def _baris(row, Fsub, idx, nat_peta, dup_peta, dengan_teknis=True):
     hits = [p for p in PRIORITY if Fsub.at[idx, p[0]]]
     problems = [p[1] for p in hits]
     d = row["FLT_DATE"]
-    nrek = nat_peta.get(int(idx))
-    dup = dup_peta.get(int(idx))
+    nrek = nat_peta.get(idx)
+    dup = dup_peta.get(idx)
     if problems:
         detail = "; ".join(problems)
     elif dup:

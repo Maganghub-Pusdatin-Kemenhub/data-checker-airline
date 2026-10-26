@@ -74,6 +74,52 @@ function windowRows() {
     .sort((a, b) => a.tanggal.localeCompare(b.tanggal))
     .filter(r => (!start || r.tanggal >= start) && (!end || r.tanggal <= end));
 }
+
+const METRIC_KEYS = ['kelengkapan', 'kesesuaian', 'kewajaran', 'keunikan'];
+
+function sumMetricCounts(rows) {
+  return Object.fromEntries(METRIC_KEYS.map((key) => {
+    let passed = 0, eligible = 0;
+    for (const row of rows) {
+      const count = row.metric_counts?.[key];
+      if (!count || !Number.isFinite(Number(count.passed)) || !Number.isFinite(Number(count.eligible))) {
+        return [key, null];
+      }
+      passed += Number(count.passed);
+      eligible += Number(count.eligible);
+    }
+    return [key, { passed, eligible }];
+  }));
+}
+
+function roundMetricRatio(numerator, denominator) {
+  const quotient = Math.floor(numerator / denominator);
+  const remainder = numerator % denominator;
+  return quotient + (remainder * 2 > denominator || (remainder * 2 === denominator && quotient % 2) ? 1 : 0);
+}
+
+function metricPercent(count) {
+  return count && Number(count.eligible) > 0
+    ? roundMetricRatio(Number(count.passed) * 1000, Number(count.eligible)) / 10
+    : null;
+}
+
+function metricsFromCounts(metricCounts) {
+  const metrics = Object.fromEntries(METRIC_KEYS.map((key) => [key, metricPercent(metricCounts[key])]));
+  const available = Object.values(metrics).filter(value => value !== null);
+  metrics.skor = available.length
+    ? roundMetricRatio(available.reduce((sum, value) => sum + Math.round(value * 10), 0), available.length) / 10
+    : null;
+  metrics.metric_counts = metricCounts;
+  return metrics;
+}
+
+function hasMetricCounts(metricCounts) {
+  return METRIC_KEYS.every((key) => metricCounts?.[key]
+    && Number.isFinite(Number(metricCounts[key].passed))
+    && Number.isFinite(Number(metricCounts[key].eligible)));
+}
+
 // Tampilan terfilter: KPI/metrik dari ringkasan harian pada rentang terpilih,
 function windowView() {
   const scope = scopedDaily();
@@ -82,9 +128,12 @@ function windowView() {
 
   const flightDays = scope.rows.filter(r => Number(r.total) > 0).length;
   const fullRange = rows.length === flightDays;
-  if (!scope.scoped && fullRange) return D;
+  const metric_counts = sumMetricCounts(rows);
+  if (!scope.scoped && fullRange) {
+    if (hasMetricCounts(D.metrics?.metric_counts)) return D;
+    return { ...D, metrics: metricsFromCounts(metric_counts), daily: rows };
+  }
   if (scope.scoped && fullRange) {
-    const row = D.scorecard.find(a => a.airline === currentAirline());
     const sum = (k) => rows.reduce((s, r) => s + (Number(r[k]) || 0), 0);
     const total = sum('total'), dup = sum('duplikat');
     return {
@@ -93,12 +142,10 @@ function windowView() {
         lengkap: sum('lengkap'), tidak_lengkap: sum('tidak_lengkap'),
         valid: sum('valid'), tidak_sesuai: sum('tidak_sesuai'),
         warning: sum('warning'), duplikat: dup,
+        metric_counts,
         periode: 'seluruh periode'
       },
-      metrics: row ? {
-        kelengkapan: row.kelengkapan, kesesuaian: row.kesesuaian,
-        kewajaran: row.kewajaran, keunikan: row.keunikan, skor: row.skor
-      } : null,
+      metrics: metricsFromCounts(metric_counts),
       daily: rows
     };
   }
@@ -108,29 +155,15 @@ function windowView() {
   const valid = sum('valid'), tidakSesuai = sum('tidak_sesuai'), warning = sum('warning');
   const dup = sum('duplikat');
   const base = Math.max(0, total - dup);
-  // Rata-rata berbobot per record; metrik null (maskapai tanpa rincian
-  // kebangsaan) dilewati, jadi nilainya "-", bukan 0.
-  const wavg = (k) => {
-    let ws = 0, wt = 0;
-    for (const r of rows) {
-      const v = r[k];
-      if (v === null || v === undefined || Number.isNaN(v)) continue;
-      ws += Number(v) * (Number(r.total) || 0);
-      wt += Number(r.total) || 0;
-    }
-    return wt ? +(ws / wt).toFixed(1) : null;
-  };
-  const kelengkapan = wavg('kelengkapan'), kesesuaian = wavg('kesesuaian');
-  const kewajaran = wavg('kewajaran'), keunikan = wavg('keunikan');
-  const parts = [kelengkapan, kesesuaian, kewajaran, keunikan].filter(v => v !== null);
-  const skor = parts.length ? +(parts.reduce((a, b) => a + b, 0) / parts.length).toFixed(1) : null;
+  const metrics = metricsFromCounts(metric_counts);
   return {
     kpis: {
       total, base, pax, lengkap, tidak_lengkap: tidakLengkap,
       valid, tidak_sesuai: tidakSesuai, warning, duplikat: dup,
+      metric_counts,
       periode: `${rows[0].tanggal} s.d. ${rows[rows.length - 1].tanggal}`
     },
-    metrics: { kelengkapan, kesesuaian, kewajaran, keunikan, skor },
+    metrics,
     daily: rows
   };
 }
@@ -170,7 +203,13 @@ function bandColor(v) {
 }
 
 function renderGauge(m = D?.metrics) {
-  if (!m || m.skor === undefined || m.skor === null) return;
+  if (!m || m.skor === undefined || m.skor === null) {
+    setText('gaugeValue', '-');
+    setText('gaugeLabel', 'Jalankan ulang pengecekan');
+    const pointer = document.getElementById('gaugePointer');
+    if (pointer) pointer.style.transform = 'rotate(-90deg)';
+    return;
+  }
   const v = m.skor;
   setText('gaugeValue', `${v.toFixed(1)}%`);
   const label = document.getElementById('gaugeLabel');
@@ -199,18 +238,20 @@ function renderScoreRows(m = D?.metrics) {
       if (b) b.textContent = String(v);
     }
   });
-  // Rincian hitungan di bawah tiap batang: apa yang menahan skornya.
-  const k = SCOPE_KPIS || D?.kpis;
-  if (k) {
-    setText('infoKelengkapan',
-      `Tidak Lengkap karena isian wajib tidak terisi: ${fmt(k.tidak_lengkap)} rekaman`);
-    setText('infoKesesuaian',
-      `Tidak Sesuai karena melanggar aturan tertulis: ${fmt(k.tidak_sesuai)} rekaman`);
-    setText('infoKewajaran',
-      `Warning karena angkanya tidak wajar: ${fmt(k.warning)} rekaman`);
-    setText('infoKeunikan',
-      `Duplikat karena tercatat lebih dari sekali: ${fmt(k.duplikat)} baris`);
-  }
+  // Tampilkan pembilang dan penyebut yang benar-benar membentuk metrik.
+  const label = {
+    kelengkapan: 'Lengkap', kesesuaian: 'Sesuai aturan tertulis',
+    kewajaran: 'Wajar', keunikan: 'Unik'
+  };
+  METRIC_KEYS.forEach((key) => {
+    const count = m.metric_counts?.[key];
+    const text = !count
+      ? 'Hitungan metrik belum tersedia; jalankan ulang pengecekan.'
+      : Number(count.eligible) === 0
+        ? 'Tidak tersedia karena tidak ada rekaman yang dapat diperiksa.'
+        : `${label[key]}: ${fmt(count.passed)} dari ${fmt(count.eligible)} rekaman`;
+    setText(`info${key[0].toUpperCase()}${key.slice(1)}`, text);
+  });
 }
 
 let charts = {};
@@ -228,10 +269,10 @@ function renderCharts(rows = null) {
     const d = new Date(r.tanggal + 'T00:00:00');
     return `${d.getDate()} ${BULAN_SINGKAT[d.getMonth() + 1]}`;
   });
-  const lengkapPct = data.map(r => r.kelengkapan);
-  const kesesuaianPct = data.map(r => r.kesesuaian);
-  const kewajaranPct = data.map(r => r.kewajaran);
-  const unikPct = data.map(r => r.keunikan);
+  const lengkapPct = data.map(r => metricPercent(r.metric_counts?.kelengkapan));
+  const kesesuaianPct = data.map(r => metricPercent(r.metric_counts?.kesesuaian));
+  const kewajaranPct = data.map(r => metricPercent(r.metric_counts?.kewajaran));
+  const unikPct = data.map(r => metricPercent(r.metric_counts?.keunikan));
 
   charts.quality = new Chart(document.getElementById('qualityTrend'), {
     type: 'line',
@@ -298,14 +339,9 @@ function renderCharts(rows = null) {
     }
   });
 
-  // Peringkat maskapai: selalu dari run penuh terakhir, bukan irisan rentang.
-  // Canvas #airlineVolume sudah tidak ada di dashboard (digantikan kartu rincian
-  // maskapai), jadi pembuatan chart dijaga agar tidak melempar error saat render.
-  const volumeCanvas = document.getElementById('airlineVolume');
-  if (!volumeCanvas) return;
-
+  // Peringkat maskapai: selalu dari run penuh terakhir, bukan irisan rentang
   const top5 = [...D.scorecard].sort((a, b) => b.skor - a.skor).slice(0, 5);
-  charts.maskapai = new Chart(volumeCanvas, {
+  charts.maskapai = new Chart(document.getElementById('airlineVolume'), {
     type: 'bar',
     data: {
       labels: top5.map(a => a.airline),
@@ -872,9 +908,11 @@ const NAMA_METRIK = {
 const METRIK_KOSONG = { kelengkapan: null, kesesuaian: null, kewajaran: null, keunikan: null, skor: null };
 
 function skorHari(r) {
-  const parts = [r.kelengkapan, r.kesesuaian, r.kewajaran, r.keunikan]
-    .filter(x => x !== null && x !== undefined && !Number.isNaN(x));
-  return parts.length ? parts.reduce((a, b) => a + b, 0) / parts.length : null;
+  const parts = METRIC_KEYS.map(key => metricPercent(r.metric_counts?.[key]))
+    .filter(x => x !== null);
+  return parts.length
+    ? roundMetricRatio(parts.reduce((sum, value) => sum + Math.round(value * 10), 0), parts.length) / 10
+    : null;
 }
 
 function tingkatSkor(skor) {
@@ -1918,12 +1956,12 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // Nilai tiap kolom yang dipakai sebagai dasar urutan.
   const NILAI_KOLOM = {
-    skor: (r) => angkaDari(r.skor),
+    skor: (r) => hasMetricCounts(r.metric_counts) ? angkaDari(r.skor) : -Infinity,
     total: (r) => angkaDari(r.flights),
-    completeness: (r) => angkaDari(r.kelengkapan),
-    conformity: (r) => angkaDari(r.kesesuaian),
-    reasonableness: (r) => angkaDari(r.kewajaran),
-    uniqueness: (r) => angkaDari(r.keunikan),
+    completeness: (r) => hasMetricCounts(r.metric_counts) ? angkaDari(r.kelengkapan) : -Infinity,
+    conformity: (r) => hasMetricCounts(r.metric_counts) ? angkaDari(r.kesesuaian) : -Infinity,
+    reasonableness: (r) => hasMetricCounts(r.metric_counts) ? angkaDari(r.kewajaran) : -Infinity,
+    uniqueness: (r) => hasMetricCounts(r.metric_counts) ? angkaDari(r.keunikan) : -Infinity,
     validity: (r) => {
       const d = dasarBersih(r);
       return d > 0 ? (Number(r.valid) || 0) / d * 100 : -Infinity;
@@ -1945,34 +1983,42 @@ document.addEventListener("DOMContentLoaded", () => {
       : `${String(v)}%`;
 
   const angkaNum = (x) => {
+    if (x === null || x === undefined) return "-";
     const n = Number(x);
     return Number.isFinite(n) ? fmt(n) : "-";
   };
   const persenSatu = (v) => {
+    if (v === null || v === undefined) return "-";
     const n = Number(v);
     return Number.isFinite(n) ? `${n.toFixed(1)}%` : "-";
   };
-  // Sel kategori: jumlah rekaman yang taat berpasangan dengan persennya.
-  const selKategori = (count, persen) => `${angkaNum(count)} (${persenSatu(persen)})`;
+  const selMetrik = (row, key) => {
+    const count = row.metric_counts?.[key];
+    if (!count) return "-";
+    return `${angkaNum(count.passed)}/${angkaNum(count.eligible)} (${persenSatu(metricPercent(count))})`;
+  };
 
   function buildRows() {
     const rows = ((D && Array.isArray(D.scorecard)) ? D.scorecard : []).slice().sort(bandingkan);
+    const note = document.getElementById('airlineScoreMetricNote');
+    if (note) note.classList.toggle('hidden', !rows.length || rows.every(r => hasMetricCounts(r.metric_counts)));
     tbody.innerHTML = rows.map(r => {
       const flights = Number(r.flights) || 0;
       const dup = Number(r.dup_rows) || 0;
       const dasar = dasarBersih(r);
       const validPct = dasar > 0 ? (Number(r.valid) || 0) / dasar * 100 : null;
+      const skor = hasMetricCounts(r.metric_counts) ? r.skor : null;
       return `
       <tr class="border-b border-gray-300 text-center hover:bg-slate-50" data-airline="${r.airline ?? ""}">
         <td class="px-3 py-3"></td>
         <td class="whitespace-nowrap px-3 py-3 font-medium">${r.airline ?? "-"}</td>
         <td class="whitespace-nowrap px-3 py-3 text-right tabular-nums">${angkaNum(flights)}</td>
-        <td class="whitespace-nowrap px-3 py-3 text-right tabular-nums">${selKategori(r.lengkap, r.kelengkapan)}</td>
-        <td class="whitespace-nowrap px-3 py-3 text-right tabular-nums">${selKategori(dasar - (Number(r.tidak_sesuai) || 0), r.kesesuaian)}</td>
-        <td class="whitespace-nowrap px-3 py-3 text-right tabular-nums">${selKategori(dasar - (Number(r.warning) || 0), r.kewajaran)}</td>
-        <td class="whitespace-nowrap px-3 py-3 text-right tabular-nums">${selKategori(flights - dup, r.keunikan)}</td>
-        <td class="whitespace-nowrap px-3 py-3 text-right tabular-nums">${selKategori(r.valid, validPct)}</td>
-        <td class="whitespace-nowrap px-3 py-3 text-right tabular-nums">${cellPct(r.skor)}</td>
+        <td class="whitespace-nowrap px-3 py-3 text-right tabular-nums">${selMetrik(r, 'kelengkapan')}</td>
+        <td class="whitespace-nowrap px-3 py-3 text-right tabular-nums">${selMetrik(r, 'kesesuaian')}</td>
+        <td class="whitespace-nowrap px-3 py-3 text-right tabular-nums">${selMetrik(r, 'kewajaran')}</td>
+        <td class="whitespace-nowrap px-3 py-3 text-right tabular-nums">${selMetrik(r, 'keunikan')}</td>
+        <td class="whitespace-nowrap px-3 py-3 text-right tabular-nums">${angkaNum(r.valid)} (${persenSatu(validPct)})</td>
+        <td class="whitespace-nowrap px-3 py-3 text-right tabular-nums">${cellPct(skor)}</td>
       </tr>`;
     }).join("");
     allRows = Array.from(tbody.querySelectorAll("tr"));
@@ -2163,32 +2209,38 @@ document.addEventListener("DOMContentLoaded", () => {
   // mengikuti tabel; mencakup filter, urutan, dan pencarian aktif.
   function getExportData() {
     const angka = (x) => {
+      if (x === null || x === undefined) return "";
       const n = Number(x);
-      return (x == null || Number.isNaN(n)) ? 0 : n;
+      return Number.isFinite(n) ? n : "";
     };
-    const satu = (v) => Number.isFinite(Number(v)) ? Number(Number(v).toFixed(1)) : "";
+    const satu = (v) => v !== null && v !== undefined && Number.isFinite(Number(v))
+      ? Number(Number(v).toFixed(1)) : "";
+    const hitunganMetrik = (r, key) => {
+      const count = r.metric_counts?.[key];
+      return count ? [angka(count.passed), angka(count.eligible), satu(metricPercent(count))] : ["", "", ""];
+    };
     const rows = barisData.map((r, i) => {
       const flights = angka(r.flights);
-      const dasar = Math.max(0, flights - angka(r.dup_rows));
-      const validPct = dasar > 0 ? angka(r.valid) / dasar * 100 : null;
+      const dasar = Math.max(0, Number(r.flights || 0) - Number(r.dup_rows || 0));
+      const validPct = dasar > 0 ? Number(r.valid || 0) / dasar * 100 : null;
       return [
         i + 1,
         String(r.airline ?? ""),
         flights,
-        angka(r.lengkap), satu(r.kelengkapan),
-        dasar - angka(r.tidak_sesuai), satu(r.kesesuaian),
-        dasar - angka(r.warning), satu(r.kewajaran),
-        flights - angka(r.dup_rows), satu(r.keunikan),
+        ...hitunganMetrik(r, 'kelengkapan'),
+        ...hitunganMetrik(r, 'kesesuaian'),
+        ...hitunganMetrik(r, 'kewajaran'),
+        ...hitunganMetrik(r, 'keunikan'),
         angka(r.valid), satu(validPct),
-        angka(r.skor)
+        hasMetricCounts(r.metric_counts) ? angka(r.skor) : ""
       ];
     });
     const headers = [
       "No.", "Kode Maskapai", "Total",
-      "Kelengkapan (jumlah)", "Kelengkapan (%)",
-      "Kesesuaian (jumlah)", "Kesesuaian (%)",
-      "Kewajaran (jumlah)", "Kewajaran (%)",
-      "Keunikan (jumlah)", "Keunikan (%)",
+      "Kelengkapan (lolos)", "Kelengkapan (diperiksa)", "Kelengkapan (%)",
+      "Kesesuaian (lolos)", "Kesesuaian (diperiksa)", "Kesesuaian (%)",
+      "Kewajaran (lolos)", "Kewajaran (diperiksa)", "Kewajaran (%)",
+      "Keunikan (lolos)", "Keunikan (total)", "Keunikan (%)",
       "Valid (jumlah)", "Valid (%)",
       "Skor"
     ];
