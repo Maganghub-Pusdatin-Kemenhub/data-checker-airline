@@ -20,6 +20,13 @@ def main(start=None, end=None):
         df = df[df["FLT_DATE"] >= pd.Timestamp(start)]
     if end:
         df = df[df["FLT_DATE"] <= pd.Timestamp(end)]
+    # Rentang yang tidak memuat record ditolak dengan pesan jelas; hasil
+    # pemeriksaan sebelumnya tidak diganti.
+    if df.empty:
+        raise SystemExit(
+            f"Tidak ada record pada rentang {start or 'awal'} s.d. {end or 'akhir'}; "
+            "hasil lama tidak diubah."
+        )
     # filter duplikat dihitung ulang atas subset agar konsisten
     result = run_check(df=df, source="file:backfill")
     write_snapshot(build(result, {"periode": result["kpis"]["periode"], "sumber": "backfill berkas"}), config.SNAPSHOT_PATH)
