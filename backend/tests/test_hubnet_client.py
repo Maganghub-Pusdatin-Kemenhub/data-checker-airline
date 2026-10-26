@@ -117,3 +117,25 @@ def test_range_keeps_requested_date_order(monkeypatch):
         {"date": "2026-08-01"}, {"date": "2026-08-02"},
     ]
     assert requested == ["2026-08-01", "2026-08-02"]
+
+
+def test_missing_pagination_metadata_is_not_reported_as_complete(mock_hubnet):
+    """Tanpa metadata halaman, berhenti di halaman 1 tidak boleh tampak utuh."""
+    mock_hubnet(lambda request: httpx.Response(200, json={"data": [{"id": "satu"}]}))
+    with pytest.raises(hubnet_client.ResponsTidakLengkap, match="pagination"):
+        hubnet_client.fetch_pax("2026-08-01")
+
+
+@pytest.mark.parametrize("nilai", [None, 0, -2, "bukan-angka"])
+def test_invalid_last_page_is_rejected(mock_hubnet, nilai):
+    mock_hubnet(lambda request: httpx.Response(
+        200, json={"data": [], "pagination": {"last_page": nilai}}
+    ))
+    with pytest.raises(hubnet_client.ResponsTidakLengkap, match="last_page"):
+        hubnet_client.fetch_pax("2026-08-01")
+
+
+def test_response_without_data_list_is_rejected(mock_hubnet):
+    mock_hubnet(lambda request: httpx.Response(200, json={"pagination": {"last_page": 1}}))
+    with pytest.raises(hubnet_client.ResponsTidakLengkap, match="daftar data"):
+        hubnet_client.fetch_pax("2026-08-01")

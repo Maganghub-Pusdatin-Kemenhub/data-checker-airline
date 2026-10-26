@@ -8,6 +8,14 @@ import config
 PAGE_SIZE = 100
 
 
+class ResponsTidakLengkap(RuntimeError):
+    """Respons tidak cukup untuk menyatakan pengambilan seluruh halaman berhasil.
+
+    Dipakai supaya halaman yang gagal, atau respons yang tidak menyatakan jumlah
+    halaman, tidak pernah dilaporkan sebagai pengambilan lengkap.
+    """
+
+
 def _client():
     import httpx
 
@@ -18,6 +26,31 @@ def _client():
         auth=(config.HUBNET_USER, config.HUBNET_PASS),
         timeout=60,
     )
+
+
+def _halaman_terakhir(payload, page):
+    """Jumlah halaman dari respons, atau ResponsTidakLengkap bila tidak terbaca.
+
+    Tanpa angka ini, kelengkapan pengambilan tidak dapat dibuktikan: berhenti
+    di halaman pertama akan tampak seperti hasil yang utuh.
+    """
+    pagination = payload.get("pagination")
+    if not isinstance(pagination, dict):
+        raise ResponsTidakLengkap(
+            f"Halaman {page} tidak memuat metadata pagination; kelengkapan pengambilan tidak terbukti."
+        )
+    nilai = pagination.get("last_page")
+    try:
+        last_page = int(nilai)
+    except (TypeError, ValueError):
+        raise ResponsTidakLengkap(
+            f"Halaman {page} memuat last_page yang tidak sah: {nilai!r}."
+        )
+    if last_page < 1:
+        raise ResponsTidakLengkap(
+            f"Halaman {page} memuat last_page kurang dari 1: {last_page}."
+        )
+    return last_page
 
 
 def fetch_pax(flt_date):
@@ -32,10 +65,13 @@ def fetch_pax(flt_date):
             )
             resp.raise_for_status()
             payload = resp.json()
-            data = payload.get("data") or []
+            data = payload.get("data")
+            if not isinstance(data, list):
+                raise ResponsTidakLengkap(
+                    f"Halaman {page} tidak memuat daftar data."
+                )
             records.extend(data)
-            pagination = payload.get("pagination") or {}
-            if page >= int(pagination.get("last_page") or 1):
+            if page >= _halaman_terakhir(payload, page):
                 break
             page += 1
     return records

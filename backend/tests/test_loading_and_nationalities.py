@@ -33,9 +33,16 @@ def test_numeric_conversion_preserves_raw_input(tmp_path, make_record):
 
 
 def test_unreadable_date_does_not_become_an_invented_date(tmp_path, make_record):
+    # Normalisasi tidak pernah mengarang tanggal: nilai yang tidak terbaca NaT.
+    df = file_loader.normalize([make_record(FLT_DATE="not-a-date")])
+    assert pd.isna(df.at[0, "FLT_DATE"])
+
+    # Jalur berkas menolak sumber yang tidak punya satu pun tanggal terbaca,
+    # dengan pesan yang jelas, sebelum pemeriksaan dijalankan.
     path = tmp_path / "bad-date.json"
     path.write_text(json.dumps([make_record(FLT_DATE="not-a-date")]), encoding="utf-8")
-    assert pd.isna(file_loader.load(path).at[0, "FLT_DATE"])
+    with pytest.raises(file_loader.SumberKosong):
+        file_loader.load(path)
 
 
 @pytest.mark.parametrize(("raw", "expected"), [
