@@ -100,7 +100,15 @@ Keputusan pengguna: detail implementasi yang mungkin berubah saat PLAN dibangun 
 
 Batas kelonggaran: uji API ini tidak membuktikan integrasi HTTP hingga MySQL atau worker sebenarnya. Uji snapshot tetap mengunci determinisme yang sudah disepakati. Uji A3/A4 terpisah dari uji API; penyambungan reader/API milik Saepul belum dilakukan. Harapan skor tidak diubah agar CI hijau.
 
-## A3/A4, 26 Oktober 2026
+## Regresi pengambilan sumber setelah PR #3 dan #4
+
+Program pengambil data HUBNET (`backend/src/ingest/hubnet_client.py`) menolak perubahan `last_page` di tengah pengambilan dan nilai boolean atau pecahan yang sebelumnya dapat dibaca sebagai nomor halaman. Simulator menyaring `FLT_DATE` sebelum menghitung pembagian halaman, mengembalikan daftar kosong untuk tanggal tanpa data buatan, serta menolak tanggal yang tidak sah. Ini aturan simulator pengembangan; bentuk respons dan perilaku HUBNET asli tetap perlu diverifikasi.
+
+Enam kasus baru memeriksa metadata halaman; lima kasus baru pada `test_fake_hubnet_http.py` menjalankan program pengambil data dan simulator melalui HTTP sungguhan pada komputer yang sama. Port dipilih sistem operasi, pengecualian HTTP hanya mengizinkan port server tes itu, dan server dihentikan setelah tes. Blokir HTTP untuk tes lain tetap berlaku. Dataset tetap 230 rekaman buatan Agustus 2026; ukuran halaman 3 pada tes memaksa beberapa halaman setelah filter tanggal. Kasus mencakup tanggal cocok, tanggal di luar dataset, tidak ada kebocoran antarhari, tanggal salah, halaman kedua gagal, metadata hilang, dan penolakan autentikasi.
+
+Sebelum perbaikan, uji terarah mereproduksi tujuh kegagalan. Sesudah perbaikan, seluruh 190 kasus lulus dalam 19,60 detik dengan integrasi MySQL aktif; lint aplikasi/tes serta pemeriksaan whitespace lulus. Jumlah suite bertambah dari 179 menjadi 190 karena 11 kasus regresi tersebut, bukan perubahan harapan pada tes lama.
+
+## Riwayat verifikasi A3/A4
 
 Perbaikan A5: worker mencetak UUID ke stderr dengan flush langsung setelah usaha tercatat, sebelum memuat sumber. Kasus kegagalan yang sudah ada diperluas untuk memeriksa keluaran CLI ketika sumber maupun publikasi gagal, ID tetap tersedia, dan pesan mentah tidak bocor. Jumlah kasus tetap 158; verifikasi ulang menghasilkan 157 lulus dan satu integrasi opt-in dilewati, dengan lint serta pemeriksaan whitespace lulus. Atas permintaan Alief, integrasi MySQL kemudian dijalankan terpisah dan lulus dalam 7,13 detik pada database buatan `airline_checker_worker_test_9330a6c17a35`; keluaran UUID awal juga terlihat. Status koneksi/writer/worker pada rencana kerja dan panduan eksternal diselaraskan; reader dan pemicu API tetap belum disambungkan.
 

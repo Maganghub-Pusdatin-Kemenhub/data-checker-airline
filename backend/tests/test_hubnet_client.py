@@ -126,7 +126,7 @@ def test_missing_pagination_metadata_is_not_reported_as_complete(mock_hubnet):
         hubnet_client.fetch_pax("2026-08-01")
 
 
-@pytest.mark.parametrize("nilai", [None, 0, -2, "bukan-angka"])
+@pytest.mark.parametrize("nilai", [None, 0, -2, "bukan-angka", True, False, 1.5])
 def test_invalid_last_page_is_rejected(mock_hubnet, nilai):
     mock_hubnet(lambda request: httpx.Response(
         200, json={"data": [], "pagination": {"last_page": nilai}}
@@ -139,3 +139,19 @@ def test_response_without_data_list_is_rejected(mock_hubnet):
     mock_hubnet(lambda request: httpx.Response(200, json={"pagination": {"last_page": 1}}))
     with pytest.raises(hubnet_client.ResponsTidakLengkap, match="daftar data"):
         hubnet_client.fetch_pax("2026-08-01")
+
+
+@pytest.mark.parametrize("changed_last_page", [1, 2, 4])
+def test_pagination_change_rejected(mock_hubnet, changed_last_page):
+    pages = []
+    def respond(request):
+        page = int(parse_qs(request.content.decode())["page"][0])
+        pages.append(page)
+        return httpx.Response(200, json={
+            "data": [{"id": f"synthetic-page-{page}"}],
+            "pagination": {"last_page": 3 if page == 1 else changed_last_page},
+        })
+    mock_hubnet(respond)
+    with pytest.raises(hubnet_client.ResponsTidakLengkap):
+        hubnet_client.fetch_pax("2026-08-01")
+    assert pages == [1, 2]

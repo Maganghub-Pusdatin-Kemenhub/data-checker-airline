@@ -30,12 +30,18 @@ sebelum menjawab; ubah lewat FAKE_HUBNET_DELAY bila perlu.
 Skenario: ok, empty, unauthorized, fail_page2, slow, no_pagination, malformed.
 Skenario juga dapat diganti tanpa menghentikan proses: POST /_scenario/empty
 
+FLT_DATE menyaring data sebelum pagination. Fixture tetap 230 rekaman buatan
+yang tersebar pada Agustus 2026; tanggal di luar fixture menghasilkan data
+kosong. Untuk menguji beberapa halaman pada satu hari, tes memakai per_page=3;
+fail_page2 hanya aktif bila halaman kedua benar-benar diminta.
+
 Catatan lingkungan: bila mesin memakai proxy HTTP, arahkan NO_PROXY ke
 127.0.0.1 agar permintaan lokal tidak melewati proxy.
 """
 
 import argparse
 import asyncio
+from datetime import date
 import math
 import os
 import secrets
@@ -149,6 +155,12 @@ async def get_data_pax(request: Request, _=Depends(_cek_kredensial)):
     form = parse_qs((await request.body()).decode("utf-8"))
     if not form.get("FLT_DATE", [""])[0].strip():
         raise HTTPException(status_code=400, detail="FLT_DATE wajib diisi.")
+    requested_date = form["FLT_DATE"][0].strip()
+    try:
+        if date.fromisoformat(requested_date).isoformat() != requested_date:
+            raise ValueError
+    except ValueError:
+        raise HTTPException(status_code=400, detail="FLT_DATE harus tanggal sah YYYY-MM-DD.")
     page = _angka(form, "page", 1)
     per_page = _angka(form, "per_page", PER_PAGE_MAX)
     if page < 1:
@@ -159,7 +171,9 @@ async def get_data_pax(request: Request, _=Depends(_cek_kredensial)):
     if skenario == "fail_page2" and page == 2:
         raise HTTPException(status_code=503, detail="Halaman 2 gagal (skenario simulasi).")
 
-    data = [] if skenario == "empty" else RECORDS
+    data = [] if skenario == "empty" else [
+        record for record in RECORDS if record["FLT_DATE"][:10] == requested_date
+    ]
     last_page = max(1, math.ceil(len(data) / per_page))
     potong = data[(page - 1) * per_page: page * per_page]
 
