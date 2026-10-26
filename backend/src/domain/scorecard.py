@@ -254,7 +254,7 @@ def daily_by_airline(df, F):
 
     airlines = sorted(df["airlines_id"].dropna().unique())
     grid = pd.MultiIndex.from_product(
-        [pd.Index(airlines, name="airlines_id"), pd.Index(sorted(pd.unique(day)), name="tanggal")]
+        [pd.Index(airlines, name="airlines_id"), pd.Index(sorted(day.dropna().unique()), name="tanggal")]
     )
     dasar = {
         "total": F.groupby([grp, day]).size(),

@@ -3,11 +3,14 @@ from copy import deepcopy
 import json
 import os
 
+import pandas as pd
 import pytest
 
 import config
 import storage
 from export import dashboard_data
+from ingest import file_loader
+from pipeline import reports, rows
 from services import check_service, report_service
 
 
@@ -18,7 +21,7 @@ def reset_run_status():
     check_service.end_run()
 
 
-def test_complete_pipeline_uses_only_synthetic_source(saved_run):
+def test_complete_pipeline_uses_only_synthetic_source(saved_run, flight_file, monkeypatch):
     expected = {
         "total": 6, "base": 4, "lengkap": 3, "tidak_lengkap": 1,
         "valid": 1, "tidak_sesuai": 1, "warning": 1, "duplikat": 2,
@@ -29,6 +32,33 @@ def test_complete_pipeline_uses_only_synthetic_source(saved_run):
     assert saved_run["insights"]
     assert all(isinstance(line, str) and line.strip() for line in saved_run["insights"])
 
+    # Exercise the future worker's calculation stages without any publication.
+    frame = file_loader.load(flight_file)
+    frame = frame.drop(columns=[c for c in frame if c.endswith("_N")])
+    frame.index = [11, 24, 38, 52, 76, 99]
+    before = frame.copy(deep=True)
+    state = check_service.status()
+
+    def unexpected_io(*args, **kwargs):
+        raise AssertionError("Calculation stages must not load, fingerprint, or save")
+
+    monkeypatch.setattr(storage, "save_result", unexpected_io)
+    monkeypatch.setattr(file_loader, "load", unexpected_io)
+    monkeypatch.setattr(config, "cap_bentuk", unexpected_io)
+    checked = rows.build(frame)
+    report = reports.build(checked)
+    assert report == reports.build(checked)
+    for key, value in report.items():
+        assert value == saved_run[key], key
+    pd.testing.assert_frame_equal(frame, before)
+    assert checked.flags.index.equals(frame.index)
+    assert set(checked.nationalities["idx"]) == set(frame.index)
+    assert check_service.status() == state
+    repeated_index = frame.copy()
+    repeated_index.index = [11] * len(repeated_index)
+    with pytest.raises(ValueError, match="Indeks"):
+        rows.build(repeated_index)
+
 
 def test_pipeline_error_before_save_keeps_previous_result(saved_run, monkeypatch):
     before = deepcopy(storage.load_latest())
@@ -36,7 +66,7 @@ def test_pipeline_error_before_save_keeps_previous_result(saved_run, monkeypatch
     def fail(_):
         raise ValueError("synthetic evaluation failure")
 
-    monkeypatch.setattr(check_service.spec_rules, "evaluate", fail)
+    monkeypatch.setattr(rows.spec_rules, "evaluate", fail)
     with pytest.raises(ValueError):
         check_service.run_check()
     published = storage.load_latest()
