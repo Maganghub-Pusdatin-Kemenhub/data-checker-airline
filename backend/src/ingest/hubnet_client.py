@@ -40,6 +40,10 @@ def _halaman_terakhir(payload, page):
             f"Halaman {page} tidak memuat metadata pagination; kelengkapan pengambilan tidak terbukti."
         )
     nilai = pagination.get("last_page")
+    if isinstance(nilai, bool) or not isinstance(nilai, (int, str)):
+        raise ResponsTidakLengkap(
+            f"Halaman {page} memuat last_page yang bukan bilangan bulat: {nilai!r}."
+        )
     try:
         last_page = int(nilai)
     except (TypeError, ValueError):
@@ -57,6 +61,7 @@ def fetch_pax(flt_date):
     """Ambil seluruh record pax untuk satu tanggal (yyyy-mm-dd), dengan paginasi."""
     records = []
     page = 1
+    expected_last_page = None
     with _client() as client:
         while True:
             resp = client.post(
@@ -70,8 +75,16 @@ def fetch_pax(flt_date):
                 raise ResponsTidakLengkap(
                     f"Halaman {page} tidak memuat daftar data."
                 )
+            last_page = _halaman_terakhir(payload, page)
+            if expected_last_page is None:
+                expected_last_page = last_page
+            elif last_page != expected_last_page:
+                raise ResponsTidakLengkap(
+                    f"Jumlah halaman berubah dari {expected_last_page} menjadi {last_page} "
+                    f"pada halaman {page}; hasil tidak dianggap lengkap."
+                )
             records.extend(data)
-            if page >= _halaman_terakhir(payload, page):
+            if page == expected_last_page:
                 break
             page += 1
     return records
