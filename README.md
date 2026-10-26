@@ -35,3 +35,4 @@ Langkah 3 memeriksa data, menyimpan hasil ke `backend/results/`, dan memperbarui
 snapshot dasbor di `frontend/assets/js/dashboard-data.js`. Snapshot terbaru sudah
 disertakan di repositori, jadi untuk sekadar melihat dasbor cukup buka
 `frontend/index.html` tanpa menjalankan Python.
+ gua uji coba
