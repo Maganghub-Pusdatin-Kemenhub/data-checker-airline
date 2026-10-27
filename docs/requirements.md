@@ -1,27 +1,68 @@
-# Kebutuhan: Aturan Pemeriksaan dan Pelabelan
+# Aturan Pemeriksaan dan Pelabelan
 
-Sumber acuan: Application Integration Guidelines for Airlines v7.1, bagian 3.2.
+**Status snapshot: 27 Oktober 2026.** Ini mendokumentasikan aturan pemeriksaan yang dipakai kode saat ini. Sumber aturan resmi adalah *Application Integration Guidelines for Airlines Version 7.1*, bagian 3.2 (Data Penumpang). Warning kewajaran dibedakan dari pelanggaran yang memang tertulis dalam pedoman.
 
-## Aturan Field
+## Field dan aturan tertulis
 
 | Field | Aturan |
 |---|---|
-| FLT_NUMBER, FLT_DATE, ORI, DEST | wajib diisi |
-| DISTANCE | wajib, numerik, satuan km |
-| AIRCRAFT_HOUR | wajib, format `HH:MM` |
-| PCF | wajib, rata-rata berat penumpang kg termasuk bagasi; default ICAO 100 |
-| PASSENGER_SEAT, PASSENGER | wajib, numerik |
-| NATIONALITY | wajib per baris detail, ISO 3166-1 Alpha-2 |
-| PAX_NATIONALITY | wajib per baris detail, numerik |
-| IS_INTERNATIONAL | opsional, nilai 1 atau 0 |
+| `FLT_NUMBER`, `FLT_DATE`, `ORI`, `DEST` | Wajib terisi. |
+| `DISTANCE` | Wajib dan numerik; satuan km. Tidak ditetapkan batas minimum positif dalam pedoman. |
+| `AIRCRAFT_HOUR` | Wajib dan berformat `HH:MM`. |
+| `PCF` | Wajib dan numerik; berat rata-rata penumpang dalam kg termasuk bagasi. Default ICAO yang disebut pedoman adalah 100 kg. |
+| `PASSENGER_SEAT`, `PASSENGER` | Wajib dan numerik. |
+| `NATIONALITY` | Wajib untuk setiap rincian kebangsaan; ISO 3166-1 Alpha-2. |
+| `PAX_NATIONALITY` | Wajib untuk setiap rincian kebangsaan dan numerik. |
+| `IS_INTERNATIONAL` | Opsional; nilai 1 atau 0. |
 
-## Taksonomi Label (3,5 kelas)
+Nilai kosong ditandai Tidak Lengkap. Nilai numerik yang terisi tetapi bukan angka tetap dihitung terisi untuk dimensi Kelengkapan, lalu mendapat temuan kesesuaian format. Baris sumber tidak diperbaiki diam-diam.
 
-| Label | Definisi | Pemicu |
+## Dua penanda per penerbangan
+
+Kelengkapan dan Isi adalah dimensi terpisah. Keduanya tidak boleh digabung menjadi satu kelas:
+
+| Dimensi | Nilai | Definisi |
 |---|---|---|
-| Invalid | nilai mustahil secara fisik | `PCF <= 0`; `DISTANCE == 0` |
-| Warning | data tidak lengkap | field wajib kosong; jam rusak termasuk negatif; nationality bukan ISO2 |
-| Valid | tidak termasuk kedua di atas | |
-| Duplikat | kunci `FLT_NUMBER+FLT_DATE+ORI+DEST` muncul lebih dari sekali | dicatat terpisah dari diagram kelas |
+| Kelengkapan | **Lengkap** | Semua field wajib terisi. |
+| Kelengkapan | **Tidak Lengkap** | Ada field wajib yang kosong. |
+| Isi | **Tidak Sesuai** | Ada pelanggaran aturan tertulis yang sudah terbaca, seperti format field salah atau nilai numerik terisi bukan angka. |
+| Isi | **Warning** | Baris lengkap dan lolos aturan tertulis, tetapi kena pemeriksaan kewajaran internal di bawah. |
+| Isi | **Valid** | Baris lengkap, tanpa pelanggaran tertulis dan tanpa warning kewajaran. |
+| Isi | **Tidak Dinilai** | Baris tidak lengkap dan tidak memiliki pelanggaran isi yang bisa dibaca. |
 
-Catatan: `PASSENGER > PASSENGER_SEAT` bukan Invalid (contoh pada spesifikasi sendiri, halaman 14). Invalid dan Warning dapat terjadi bersamaan pada satu record.
+Jika satu baris sekaligus memiliki kesalahan format dan warning kewajaran, label isinya **Tidak Sesuai**, sementara kedua flag tetap dihitung dan disimpan. Verdict yang terbaca tidak disembunyikan hanya karena baris juga tidak lengkap. Penanda ini adalah klasifikasi mutu input, bukan keputusan sanksi atau klaim sertifikasi.
+
+## Warning kewajaran
+
+Flag `WARN_*` menandai hal yang dinilai tidak wajar oleh pemeriksa. Warning bukan batas yang tertulis di pedoman:
+
+- PCF nol atau negatif.
+- DISTANCE nol.
+- PASSENGER melebihi PASSENGER_SEAT.
+- Total rincian penumpang menurut kebangsaan tidak cocok dengan PASSENGER.
+- Jumlah penumpang pada rincian kebangsaan bernilai negatif.
+
+Keanehan ini dilaporkan untuk ditinjau. Kode tidak menyebutnya pelanggaran HUBNET kecuali dikonfirmasi sebagai aturan resmi.
+
+## Flag dan hitungan
+
+- `MISS_*`: field wajib kosong; berkontribusi pada Kelengkapan.
+- `FORMAT_*`: aturan format/nilai tertulis dilanggar; berkontribusi pada Kesesuaian.
+- `WARN_*`: pemeriksaan kewajaran di atas; berkontribusi pada Kewajaran.
+- `INV_*` dan `HOUR_NEGATIVE` telah dipensiunkan dan bukan bagian taksonomi aktif.
+- Duplikat dihitung terpisah dari kedua penanda. Kunci deteksinya adalah `FLT_NUMBER + FLT_DATE + ORI + DEST`.
+
+## Metrik skor
+
+Rincian Skor memuat empat metrik berbobot sama:
+
+1. **Kelengkapan**: proporsi field wajib yang terisi.
+2. **Kesesuaian**: proporsi pemeriksaan format tertulis yang lolos di antara rekaman yang dapat diperiksa.
+3. **Kewajaran**: proporsi pemeriksaan kewajaran yang lolos di antara rekaman yang dapat diperiksa.
+4. **Keunikan**: proporsi rekaman yang tidak ditandai duplikat.
+
+Kesesuaian dan Kewajaran hanya memakai rekaman yang memiliki setidaknya satu input terkait untuk diperiksa. Subset kosong berarti nilai tidak tersedia, bukan nol atau 100. Setiap metrik menyimpan jumlah `passed` dan `eligible`. Saat menggabungkan hari atau maskapai, jumlah itu dijumlahkan dahulu, baru persentasenya dihitung. Pembulatan memakai half-to-even sesuai perilaku Pandas. Skor kualitas adalah rata-rata empat persentase yang tersedia dengan bobot sama; bila suatu metrik tidak tersedia, ia tidak menyumbang persentase. Kebutuhan cakupan minimum untuk skor gabungan masih menjadi keputusan terbuka.
+
+## Cakupan bukti
+
+Lolos tes berarti implementasi sesuai perilaku yang diuji; itu bukan bukti bahwa warning merupakan aturan resmi, seluruh kontrak HUBNET sudah diketahui, atau sistem layak untuk kapasitas produksi. Arsitektur penyimpanan, API, dan batas pengujian dijelaskan di [desain sistem](design.md) dan [catatan pengujian](testing.md).

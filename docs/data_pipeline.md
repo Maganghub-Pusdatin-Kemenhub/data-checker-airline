@@ -1,92 +1,65 @@
-# Pipeline Data Pemeriksaan
+# Pipeline bulanan: HTTP, pemeriksaan, MySQL, dasbor
 
-Dokumen ini menjelaskan pola kerja data pada sistem HUBNET Data Checker Airline: bagaimana data masuk, diolah, disimpan, hingga disajikan pada dasbor. Ditulis sebagai rujukan formal untuk anggota tim baru dan pengembang yang melanjutkan sistem. Sumber kebenaran prinsip sistem tetap pada `design.md`; dokumen ini memperinci satu bagian penting di dalamnya, yaitu alur datanya.
+Status: diimplementasikan lokal, 27 Oktober 2026. Fake HUBNET menyajikan satu berkas asli untuk satu bulan lewat HTTP. Worker adalah proses Python yang mengambil berkas itu, mengubahnya menjadi tabel kerja, memeriksa data, lalu menerbitkan hasil ke MySQL. Dasbor meminta ringkasan bulan dan halaman penerbangan dari API; ia tidak membaca berkas ekspor atau hasil JSON lama. Mulai dari [runbook](runbook.md), lalu gunakan [katalog aksi](etl-actions.md) untuk menelusuri waktu dan kode.
 
-## 1. Gambar Umum
-
-Sistem memakai pola **batch E T L**:
-
-- **E (Extract) / pengambilan**: membaca sumber data mentah dan menyiapkan tabel kerja.
-- **T (Transform) / pengolahan**: menjalankan seluruh pemeriksaan kualitas atas tabel kerja.
-- **L (Load) / penyimpanan**: menulis hasil pemeriksaan ke berkas JSON hasil.
-
-Empat sifat yang membedakannya dari ETL buku teks:
-
-1. **Tanpa gudang data dan tanpa basis data.** Hasil disimpan sebagai berkas JSON di `backend/results/`.
-2. **Satu arah.** Data mentah tidak pernah ditulis, diubah, atau dihapus oleh sistem; sistem hanya membaca.
-3. **Batch, bukan real time.** Seluruh rekaman dibangun ulang setiap kali pemeriksaan dijalankan; saat ini tidak ada pemrosesan inkremental.
-4. **Satu proses pekerja.** Pemeriksaan berjalan di dalam proses API; permintaan pemeriksaan ketika masih berjalan ditolak dengan HTTP 409.
-
-Rangkaian lengkapnya:
+## Proses dan sambungan yang benar-benar berjalan
 
 ```text
-SUMBER                       TAHAP T (olah)                    TAHAP L (simpan)           PENYAJI
-ekspor JSON HUBNET      ->   check_service:                ->   storage:               FastAPI (api/app.py)
-(ingest/file_loader.py)      spec_rules, labels,                results/latest.json    membaca results/
-atau                         scorecard, findings,               + runs/run-*.json      dan melayani dasbor;
-HUBNET API                   insights                           + snapshot             frontend API-first
-(siap, belum aktif)          (kemajuan per fase)                dashboard-data.js      dengan fallback snapshot
+Disk sumber (ekspor JSON bulanan yang tidak diubah)
+  -> fake_hubnet.py, proses HTTP lokal port 8100
+  -> HTTP POST /nle-udara/get-data-pax-airlines, Basic Auth, form month=YYYY-MM
+  -> worker.py --month YYYY-MM --hubnet, proses Python terpisah
+       Extract: satu body HTTP lengkap, JSON array
+       Transform: file_loader.normalize -> pipeline.rows -> pipeline.reports
+       Load: db.write -> koneksi MySQL -> lima tabel
+  -> MySQL 8.4 LTS, satu versi publik per bulan dan semua versi lama disimpan
+  -> api.app, proses FastAPI port 8000, koneksi MySQL melalui db.read
+  -> HTTP /api/months -> /api/overview -> /api/findings
+  -> browser; detail penuh diambil ketika panel dibuka
 ```
 
-## 2. Tahap E: Pengambilan
+Port contoh dapat diganti. Tidak ada sambungan langsung browser ke MySQL atau fake HUBNET. API memulai worker subprocess saat tombol ditekan; statusnya dibaca dari MySQL. Ketiga proses dapat berjalan pada laptop yang sama, tetapi dua batas HTTP dan sambungan database tetap nyata.
 
-- **`backend/src/ingest/file_loader.py`** adalah sumber yang aktif saat ini. Yang dilakukannya: membaca berkas ekspor JSON HUBNET, mengganti nama field dari ejaan lama ke ejaan spesifikasi (`PASSANGER` menjadi `PASSENGER`, `PASSANGER_SEAT` menjadi `PASSENGER_SEAT`, `details` menjadi `PASSENGER_DETAIL`), mengonversi kolom numerik, dan menguraikan `FLT_DATE`. Lokasi berkas diatur oleh `DATA_FILE` (variabel lingkungan atau isi `backend/.env`). Berkas sumber sendiri gitignored dan tidak pernah disunting oleh sistem.
-- **`backend/src/ingest/hubnet_client.py`** adalah alternatif yang siap pakai namun belum diaktifkan: menarik data per tanggal dengan `POST /nle-udara/get-data-pax-airlines` sesuai bagian 3.4 pedoman integrasi v7.1 (Basic Auth, paginasi `page` dan `per_page` maksimum 100, `FLT_DATE` wajib). Status: menunggu kredensial di `backend/.env`, dan menunggu konfirmasi bahwa respons `get-data-pax-airlines` benar-benar memuat `PASSENGER_DETAIL` sebelum dipercaya sebagai sumber.
+| Lokasi aktual | Masukan dan pekerjaan | Keluaran dan kondisi gagal |
+|---|---|---|
+| `backend/dev/fake_hubnet.py` | Pemetaan eksplisit `--month-file YYYY-MM=PATH`; buka dan kirim berkas terpilih per chunk | Array JSON asli lewat HTTP. Bulan salah 422, tidak tersedia 404, autentikasi salah 401. Tidak menyaring tanggal baris atau mengubah isi |
+| `backend/src/ingest/hubnet_client.py:fetch_month` | Satu POST, baca body lengkap, periksa status, uraikan JSON dan bentuk array objek | Seluruh rekaman; putus, JSON rusak, bentuk salah, dan kosong menggagalkan usaha. Tidak mencoba kontrak tanggal/pagination sebagai fallback |
+| `backend/src/ingest/file_loader.py:normalize` | Ejaan lama dipetakan, kolom diperiksa, FLT_DATE diurai, setiap kolom numerik dikonversi ke kolom bantu | DataFrame dengan indeks sejajar. Nilai mentah numerik tidak ditimpa. Tanggal rusak menjadi NaT, tetap dibawa ke pemeriksaan |
+| `backend/src/pipeline/rows.py:build` | Salin tabel, aturan `domain/spec_rules.py`, kebangsaan, label dua penanda, duplikat | CheckedRows: frame, flags, nationalities. Indeks tidak unik ditolak |
+| `backend/src/pipeline/reports.py:build` | Skor global/maskapai/hari/hari-maskapai, temuan dan baris bersih, insight, stempel isi sumber | Laporan dalam memori; empat metrik sama berat, metric_counts dan pembulatan setengah ke genap tetap berlaku |
+| `backend/src/db/write.py:payloads` | Selaraskan rincian dengan indeks input; susun dan serialisasikan payload flights, flag, kebangsaan dan ringkasan | Daftar parameter untuk batch SQL. Identitas sumber yang sama tidak menggabungkan dua baris |
+| `backend/src/db/write.py:publish` | Periksa lock/status/bulan, INSERT per 250 baris, rekonsiliasi hitungan, ganti status versi, COMMIT | Semua atau tidak sama sekali. Versi publik sebelumnya tetap jika gagal sebelum commit. Putus saat COMMIT berarti hasil belum pasti; periksa run_id |
+| `backend/src/db/read.py` | Pilih bulan dan versi lalu baca hanya scope yang diminta; filter/count/pagination di SQL | Overview tidak membaca day_airline atau flights. Detail memuat satu row_result. Database gagal tidak diganti sumber lain |
+| `frontend/assets/js/app.js` | Katalog bulan, overview, satu halaman temuan; state aktif, token/abort untuk respons terlambat | Satu bulan dan run_id konsisten. Draft tanggal baru berlaku setelah Terapkan. Batal tidak mengambil data |
 
-## 3. Tahap T: Pengolahan
+## Penyimpanan dan alasannya
 
-Orkestratornya adalah `backend/src/services/check_service.py` (fungsi `run_check`): satu kali pemeriksaan berjalan berurutan dengan kemajuan yang dilaporkan nyata per fase ke `RUN_STATE` dan dapat dibaca lewat `GET /api/runs/status`. Angka persen hanya bergerak saat satu tahap benar-benar selesai: memuat 0, aturan 15, label 45, skor 55, temuan 70, insight 85, simpan 90, selesai 100. Isi tiap tahap:
+MySQL menyimpan `runs` (usaha/status/bulan), `flights` (rekaman dan hasil per baris), `nationality_entries` (rincian kebangsaan), `flags` (pelanggaran), dan `summaries` (hasil per cakupan). Kunci `(run_id,row_no)` menjaga dua kiriman yang terlihat sama tetap menjadi dua bukti. Foreign key menjaga rincian tidak terlepas dari penerbangannya. JSON pada kolom `record_payload`, `row_result`, dan `payload` adalah bagian database, bukan fallback berkas.
 
-1. **Memuat (0)**: berkas ekspor dibaca penuh (tahap E di atas).
-2. **Aturan spesifikasi (15)**: `domain/spec_rules.py` menghasilkan flag per aturan untuk setiap rekaman: field wajib kosong, format `AIRCRAFT_HOUR`, `NATIONALITY` bukan ISO 3166-1 Alpha-2, nilai mustahil (`DISTANCE == 0`, `PCF <= 0`), jumlah penumpang per kebangsaan, dan lainnya.
-3. **Pelabelan (45)**: `domain/labels.py` menghitung DUA penanda mutu tiap rekaman sesuai taksonomi pada `design.md` bagian 7: penanda **Kelengkapan** (Lengkap atau Tidak Lengkap) dan penanda **Isi** (Valid, Tidak Sesuai, atau Warning); **Duplikat** (kunci penerbangan muncul lebih dari satu kali) dihitung terpisah dan tidak masuk penanda mana pun.
-4. **Skor dan tren (55)**: `domain/scorecard.py` menghitung 4 metrik Rincian Skor (Kelengkapan, Validitas, Konsistensi, Keunikan), Skor Kualitas Data (rata-rata sama berat dari 4 metrik), tabel mutu per maskapai, dan deret harian (gabungan serta per maskapai).
-5. **Temuan (70)**: `domain/findings.py`, fungsi `build()` dan `build_valid()`, mengubah rekaman berlabel menjadi baris siap tampil. Setiap baris membawa **seluruh masalahnya** (`problems` dan `flags`) yang ditulis setara tanpa peringkat; status baris adalah kelas taksonomi, bukan hasil penilaian kepentingan. Rekaman Valid dikumpulkan terpisah sebagai `valid_rows` untuk tab Valid di Detail Temuan.
-6. **Insight (85)**: `domain/insights.py` menyusun kalimat ringkasan tingkat run. Saat ini teks kesimpulan pada dasbor dihitung ulang di peramban dari tampilan aktif dan tidak memakai modul ini; modul tetap dipelihara untuk kelengkapan hasil run.
-7. **Simpan (90)** dan **selesai (100)**: lanjut ke Tahap L.
+Pemeriksaan dilakukan sebagai batch bulanan di worker supaya membuka atau memfilter dasbor tidak mengulang aturan atas puluhan ribu rekaman. Ringkasan disimpan karena ukuran tampilan jauh lebih kecil dari data mentah. Skema tetap lima tabel; tidak ada ORM, pool, indeks baru, cache hasil, scheduler, atau database lain pada perubahan ini. Semua data satu bulan masih ditahan worker dalam memori; konsumsi RAM worker bukan kapasitas yang sudah dibuktikan untuk bulan jauh lebih besar.
 
-Bila satu tahap gagal, pemeriksaan berhenti dengan pesan yang jelas, hasil lama tetap tersaji, dan bar kemajuan kembali ke 0%.
+Pada ekspor asli Agustus 2026: 63.284 flights dan 2.080 summaries. Overview membaca 96 summaries (global 1, hari 31, maskapai 64), 81.616 byte teks payload MySQL. Deret satu maskapai membaca 31 baris day_airline, bukan seluruh 1.984. Ini ukuran dataset lokal, bukan batas produksi.
 
-## 4. Tahap L: Penyimpanan
+## Bulan, versi, dan kegagalan
 
-`backend/src/storage.py` (`save_result`) menulis:
+Default adalah bulan kalender terbesar yang berstatus published, sehingga memeriksa ulang Agustus sesudah September tidak memindahkan default. Overview memilih run_id sekali. Semua halaman, filter, deret maskapai dan detail memakai pasangan month/run_id tersebut; versi superseded tetap dapat diselesaikan pembaca. Tidak menerima running/failed sebagai sumber tampilan.
 
-- **`backend/results/latest.json`**: hasil pemeriksaan terkini secara lengkap (kpis, metrik, deret harian, scorecard, daftar temuan penuh, daftar baris valid, insight). Berkas inilah yang dibaca API untuk menghalaman Detail Temuan dengan `total` yang sebenarnya.
-- **`backend/results/runs/run-<waktu>.json`**: arsip per pemeriksaan yang menyimpan sampel ringan (paling banyak N baris per maskapai) supaya folder arsip tidak menggembung.
-- Seluruh folder `backend/results/` gitignored; cadangan cukup dengan menyalin folder tersebut (lihat `runbook.md`).
+Worker memperoleh pengunci sesi `GET_LOCK`, memulihkan usaha yang terputus, menyimpan ID run dan progress sebelum mengambil sumber. Ia menolak bulan kosong, seluruh tanggal tak terbaca, atau tanggal terbaca di luar bulan yang diminta. Tanggal rusak pada sebagian baris tidak dibuang. Kelengkapan unduhan tidak sama dengan kualitas isian: data buruk tetap perlu dinilai, transfer sebagian harus ditolak.
 
-Selanjutnya `backend/src/export/dashboard_data.py` menulis **snapshot** `frontend/assets/js/dashboard-data.js` (`window.DASHBOARD_DATA`): hasil ringkas untuk dasbor. Snapshot ini di-commit dengan sengaja supaya klon baru tetap menampilkan data nyata tanpa menjalankan backend. Jika data sumber berubah, snapshot dibuat ulang dengan `python backend/jobs/export_snapshot.py`, dan tidak pernah disunting manual. Sejak rilis taksonomi, keluarannya deterministik (murni fungsi isi data: stempel waktu dari isi rekaman, urutan dengan `id` sebagai kunci sekunder, ditulis hanya bila berubah, LF eksplisit) dan membawa `meta.schema`.
+Tombol tetap memeriksa SELURUH bulan terpilih. API menunggu subprocess selesai; belum ada antrean yang bertahan setelah restart. Hasil publik lama boleh terlihat dengan keterangan run baru berjalan. Setelah berhasil, tampilan mengambil versi baru untuk bulan itu. Gagal berarti tidak menampilkan hasil sebagian. Worker lain memegang lock: 409. MySQL tidak tersedia: 503. Parameter bulan salah: 422; bulan/versi/rekaman belum ada: 404.
 
-## 5. Penyajian Hasil
+## Seluruh aksi dan waktu ETL
 
-- **`backend/src/api/app.py`** melayani satu URL: endpoint `/api/kpis`, `/api/metrics`, `/api/trends`, `/api/daily`, `/api/findings`, `/api/scorecard`, `/api/insights`, `POST /api/runs` (sumber selain `file` dijawab HTTP 400; pemeriksaan ganda dijawab HTTP 409), `GET /api/runs/status`, ditambah frontend statis di `/`.
-- **`backend/src/services/report_service.py`** membaca `latest.json` dengan cache memori berkunci mtime: pembacaan berkas diulang hanya bila berkasnya berubah, sehingga klik halaman temuan tetap ringan.
-- **Frontend** bekerja API-first lewat `app.js`: memakai endpoint hidup bila tersedia, dan otomatis jatuh ke snapshot bila server tidak merespons.
+`backend/src/etl_trace.py` menyediakan Trace dan span: rentang waktu bernama dengan trace_id, span_id, parent_span_id, run_id setelah tersedia, month, UTC mulai/selesai, duration_ms, self_ms, status, error class aman, serta count/bytes/batch_no sesuai operasi. Durasi memakai perf_counter_ns agar tidak bergantung penyesuaian jam sistem. Kegagalan sebelum ID run tetap mempunyai trace_id. Header X-ETL-Trace-ID menghubungkan worker dan fake server sampai pengiriman body selesai, bukan hanya saat handler mengembalikan respons.
 
-## 6. Pemicu Pemeriksaan
+Urutan yang dicatat: argumen dan pemilihan konfigurasi, koneksi/lock/recovery/start run, HTTP dan body/JSON, normalisasi per kolom, setiap aturan flag dan pemetaan kebangsaan, label/duplikat, setiap kelompok skor/laporan, penyelarasan dan serialisasi payload, setiap batch dan kueri SQL, rekonsiliasi/status/COMMIT, lalu failure/ROLLBACK/unlock/close. Loop rekaman dalam memori dicatat sebagai aksi kelompok; setiap kejadian I/O terpisah. [Katalog aksi](etl-actions.md) mencantumkan kode dan batas tiap operasi. Import interpreter/modul sebelum usaha CLI belum diprofilkan; `.env` dimuat pada tahap import.
 
-1. **Tombol "Jalankan Pengecekan"** pada dasbor: memanggil `POST /api/runs`, menampilkan persentase nyata sesuai `GET /api/runs/status`, dan memperbarui papan hanya setelah pemeriksaan benar-benar selesai.
-2. **Terminal**: `python backend/jobs/export_snapshot.py` menjalankan pemeriksaan penuh, menulis snapshot, dan mencetak ringkasan angka ke layar.
-3. **Server start**: FastAPI menjalankan satu pemeriksaan penuh pada lifespan sebelum melayani; tanpa data sumber, server menolak berjalan dengan pesan yang jelas.
-4. **Tersedia namun menunggu keputusan**: `backend/jobs/daily_ingest.py` (pemeriksaan dari API HUBNET per tanggal) dan `backend/jobs/backfill.py` (pemeriksaan ulang rentang tanggal dari berkas ekspor). Penjadwalan otomatis (di dalam aplikasi atau Windows Task Scheduler) masih keputusan terbuka.
+Log lengkap berada di `backend/results/etl-traces/<trace_id>.jsonl`. Sumber memakai `<trace_id>-source-<id>.jsonl`. File ini gitignored, diagnostik saja, tanpa password, header Authorization, isi penumpang, atau parameter SQL. Tidak ada sampling, penghapusan otomatis, atau pembacaan file ini oleh dasbor. I/O pencatatan gagal akan menggagalkan usaha, bukan diam-diam menghilangkan bukti.
 
-## 7. Ciri Kerja dan Batas Saat Ini
+Jangan menjumlahkan duration_ms induk dan anak. Total usaha adalah durasi monotonic sampai koneksi ditutup; self_ms adalah durasi di luar anak. trace.complete mencatat jumlah kejadian dan logging_ms (serialisasi/penulisan event), tidak termasuk penulisan event penutup dan close file sendiri. Ini biaya instrumentasi yang terukur, bukan eksperimen pembanding tracing mati vs hidup.
 
-- Satu pemeriksaan membangun ulang seluruh hasil dari seluruh berkas sumber; tidak ada perhitungan parsial.
-- Satu proses pekerja; HTTP 409 melindungi dari pemeriksaan ganda.
-- Hasil disimpan sebagai JSON, bukan basis data.
-- Tidak ada antrian pekerjaan maupun retensi berlapis. Lapisan kesegaran sumber sudah berjalan untuk sumber berkas: startup server melewati build bila `latest.json` ada, skema cocok, dan catatan berkas sumber (mtime + ukuran) tidak berubah; probe HUBNET menyusul saat sumber API aktif.
+## Kontrak yang masih belum terbukti
 
-## 8. Catatan Kesiapan Naik Skala
+Satu file per bulan adalah kontrak pengembangan yang disetujui. Endpoint/bentuk file, autentikasi, kelengkapan dan pengiriman ulang HUBNET asli tetap harus diperiksa sebelum menyatakan cukup mengganti URL/kredensial. Klien tanggal/pagination lama tetap ada untuk kontraknya sendiri; tidak dipakai sebagai fallback. Tidak ada klaim SLA produksi dari satu laptop.
 
-Daftar ini sengaja ringkas: rujukan arah, bukan rencana eksekusi. Bila volume data atau frekuensi pemeriksaan naik, pertimbangkan:
-
-1. **Pindah sumber ke penarikan harian** lewat `daily_ingest`: satu tanggal penerbangan per penarikan (`FLT_DATE`), sehingga tidak perlu memuat seluruh ekspor setiap pemeriksaan. Prasyaratnya kredensial di `backend/.env` dan konfirmasi bahwa GET memuat `PASSENGER_DETAIL`.
-2. **Gabungkan hasil per tanggal** menjadi ringkasan tren, sehingga beban pemeriksaan harian sebanding dengan data hari itu saja, bukan seluruh periode.
-3. **Pasang retensi arsip `runs/`** (simpan arsip berapa lama, kapan pembersihan) bila frekuensi pemeriksaan dipercepat.
-4. **Pisahkan proses pekerja pemeriksaan dari proses API** bila pemeriksaan perlu berjalan tanpa berbagi proses dengan penyajian dasbor.
-5. **Tambah lapisan kesegaran sumber**: bagian berkas sudah jalan (penjaga startup memakai mtime + ukuran; stempel isi data tersimpan di hasil); bagian probe HUBNET menyusul saat sumber API aktif.
-
-## 9. Batas
-
-Alur ini satu arah: E, T, L, lalu penyajian. Sistem tidak pernah menulis balik ke sumber data, dan snapshot dasbor adalah artefak yang dihasilkan ulang lewat skrip, bukan hasil suntingan tangan.
+`storage.py`, `check_service.py`, `jobs/export_snapshot.py`, `jobs/daily_ingest.py`, dan snapshot lama tetap tersimpan tetapi tidak dipanggil API/dasbor. Tidak ada fallback JSON, angka contoh, cache hasil baru, atau penghapusan run. [Catatan pengujian](testing.md) membedakan bukti nyata, fixture buatan, dan batas yang tersisa.

@@ -1,6 +1,6 @@
 # Pengujian dan CI Backend
 
-Status: suite dan workflow CI disiapkan pada 23 Oktober 2026. CI pada PR #1 sudah lulus di Ubuntu dan Windows. Atas keputusan pengguna pada hari yang sama, tes yang mengunci detail penyimpanan dan startup dilonggarkan untuk pelaksanaan PLAN bersama tim. Jumlah kasus tetap 152; perubahan pelonggaran ini diverifikasi secara lokal sebelum dipublikasikan.
+**Status terkini, 27 Oktober 2026:** suite lokal lengkap dengan integrasi MySQL menghasilkan 195 lulus. Satu verifikasi browser dan beban dilakukan terpisah secara lokal. GitHub Actions menjalankan pytest dan pemeriksaan galat Python pada Ubuntu serta Windows, tetapi tidak menyalakan MySQL; kasus integrasi MySQL memerlukan opt-in dan bukan bagian dari job CI. Catatan bertanggal di bawah adalah riwayat setiap verifikasi, bukan gambaran status terbaru. Lihat [pipeline aktif](data_pipeline.md) dan [runbook](runbook.md) untuk arsitektur yang diuji.
 
 ## 1. Tujuan
 
@@ -58,7 +58,7 @@ Uji awal menemukan 10 kegagalan dalam lima kelompok. Perbaikannya sudah masuk ke
 
 `metric_counts` tersedia di hasil global (`metrics.metric_counts`), tiap baris `scorecard`, serta ringkasan harian dan harian per maskapai. Setiap metrik berisi `passed` dan `eligible`. Snapshot lama tanpa hitungan ini menampilkan skor terkait sebagai tidak tersedia sampai pengecekan dijalankan ulang.
 
-Fixture `publication_failure` di `test_storage_and_export.py` mensimulasikan kegagalan saat menulis berkas sementara dan saat memindahkan berkas ke `latest.json`. Uji memeriksa laporan melalui `storage.load_latest()`, tanpa mengunci byte JSON atau nama berkas sementara. Fixture ini khusus backend JSON saat ini dan perlu disesuaikan bersama implementasi MySQL; jaminan laporan lama tetap utuh dipertahankan.
+Fixture `publication_failure` di `test_storage_and_export.py` menguji adapter penyimpanan JSON lama secara langsung, termasuk kegagalan saat menulis berkas sementara atau mengganti `latest.json`. Ini bukan jalur baca dashboard saat ini. Jalur aktif menguji kegagalan publikasi MySQL secara terpisah dan memastikan versi publik sebelumnya tetap tersedia.
 
 Suite awal berisi 150 kasus. Pemisahan dua kegagalan penyimpanan menambah satu kasus, dan regresi pembulatan menambah satu kasus. Backend dan frontend memakai satu desimal dengan pembulatan ke genap saat tepat setengah agar skor yang sama tidak tampil berbeda 0,1 poin.
 
@@ -98,7 +98,7 @@ Keputusan pengguna: detail implementasi yang mungkin berubah saat PLAN dibangun 
 
 **Alief** memelihara uji aturan, skor, pipeline, penulisan hasil, dan fixture kegagalan penyimpanan. **Saepul** memelihara uji ingest, normalisasi sumber, endpoint, dan fixture laporan API. Keduanya menyepakati bentuk API dan batas baca/tulis sebelum mengubahnya. Perubahan implementasi dan tes yang terkait masuk dalam PR fitur yang sama.
 
-Batas kelonggaran: uji API ini tidak membuktikan integrasi HTTP hingga MySQL atau worker sebenarnya. Uji snapshot tetap mengunci determinisme yang sudah disepakati. Uji A3/A4 terpisah dari uji API; penyambungan reader/API milik Saepul belum dilakukan. Harapan skor tidak diubah agar CI hijau.
+Batas kelonggaran pada snapshot rencana awal 23 Oktober: uji API tidak membuktikan integrasi HTTP hingga MySQL atau worker sebenarnya, dan penyambungan reader/API belum dilakukan. Itu berubah pada implementasi dan verifikasi 27 Oktober di bawah. Harapan skor tidak diubah agar CI hijau.
 
 ## Regresi pengambilan sumber setelah PR #3 dan #4
 
@@ -110,7 +110,7 @@ Sebelum perbaikan, uji terarah mereproduksi tujuh kegagalan. Sesudah perbaikan, 
 
 ## Riwayat verifikasi A3/A4
 
-Perbaikan A5: worker mencetak UUID ke stderr dengan flush langsung setelah usaha tercatat, sebelum memuat sumber. Kasus kegagalan yang sudah ada diperluas untuk memeriksa keluaran CLI ketika sumber maupun publikasi gagal, ID tetap tersedia, dan pesan mentah tidak bocor. Jumlah kasus tetap 158; verifikasi ulang menghasilkan 157 lulus dan satu integrasi opt-in dilewati, dengan lint serta pemeriksaan whitespace lulus. Atas permintaan Alief, integrasi MySQL kemudian dijalankan terpisah dan lulus dalam 7,13 detik pada database buatan `airline_checker_worker_test_9330a6c17a35`; keluaran UUID awal juga terlihat. Status koneksi/writer/worker pada rencana kerja dan panduan eksternal diselaraskan; reader dan pemicu API tetap belum disambungkan.
+Riwayat 26 Oktober: perbaikan A5 membuat worker mencetak UUID ke stderr segera setelah usaha tercatat. Saat itu suite berisi 158 kasus; verifikasi menghasilkan 157 lulus dan satu integrasi opt-in dilewati. Integrasi MySQL dijalankan terpisah dan lulus pada database uji. Reader dan pemicu API belum disambungkan pada snapshot tersebut; lihat verifikasi HTTP, MySQL, API, dan browser tanggal 27 Oktober di bawah untuk keadaan berikutnya.
 
 Ditambahkan `test_worker_and_write.py` dengan lima kasus: identitas baris/duplikat/ringkasan, validasi bulan dan tanggal tak terbaca, worker sibuk, kegagalan sumber tanpa kebocoran pesan, serta rollback ketika penulisan anak gagal. Tes lama tidak dikurangi atau dilonggarkan melalui perubahan ini. Jumlah terkini: 158 kasus. Seluruhnya lulus secara lokal dengan MYSQL_INTEGRATION=1 pada MySQL 8.4.13. Tanpa opt-in, 157 lulus dan satu integrasi dilewati secara eksplisit. Lima kasus baru berjalan pada CI yang ada; tidak ada job MySQL baru melalui pekerjaan ini.
 
@@ -128,12 +128,41 @@ Skenario integrasi: dua versi berhasil dengan hanya satu publik; kesetaraan KPI/
 
 ## 7. Pemisahan perhitungan, 26 Oktober 2026
 
-`pipeline.rows.build(frame)` mengembalikan tabel, flag, dan kebangsaan yang sejajar; `pipeline.reports.build(checked)` menghitung laporan tanpa menyimpan. `check_service.run_check()` tetap menjadi adapter lama yang memuat sumber dan menyimpan JSON. Kontrak pemakaian dan draf MySQL ada pada [kontrak backend](kontrak-backend.md).
+Pada verifikasi 26 Oktober, `pipeline.rows.build(frame)` dan `pipeline.reports.build(checked)` diuji sebagai pemisahan perhitungan. `check_service.run_check()` adalah adapter JSON lama. Status itu berubah pada integrasi bulanan yang dirinci pada catatan 27 Oktober di bawah: worker mengambil sumber HTTP, menulis MySQL, dan API/dashboard membaca MySQL. Kontrak aktif ada pada [kontrak backend](kontrak-backend.md).
 
 VERIFIED pada pengembangan lokal: 152 kasus lulus dalam 8,85 detik; pemeriksaan Ruff untuk aplikasi, tes, dan modul yang diubah lulus. Tidak ada kasus baru atau kasus yang dinonaktifkan. Kasus pipeline yang sudah ada diperluas untuk membandingkan perhitungan terpisah dengan laporan yang dipublikasikan, menjaga input dan status pemanggil, menolak pemuatan/fingerprint/penyimpanan dari tahap perhitungan, serta memeriksa indeks unik yang tidak berurutan dan penolakan indeks berulang. Titik simulasi kegagalan aturan dipindahkan ke modul yang sekarang memanggil aturan; pemeriksaan pelestarian hasil lama tetap ada.
 
 Pada ekspor lokal 63.284 rekaman, hash SHA-256 JSON dengan kunci diurutkan cocok sebelum/sesudah untuk 12 bagian: KPI, metrik, harian, harian per maskapai, scorecard, temuan, sampel temuan, jumlah temuan per maskapai, baris Valid, sampel Valid, insight, dan stempel sumber. Metadata waktu/ID/fingerprint usaha tidak dibandingkan karena memang bukan hasil domain. Pemeriksaan dilakukan dalam memori tanpa menyimpan ulang hasil atau snapshot. Skor tetap 85,1, penumpang 8.791.159, temuan 31.073; ini angka ekspor pembanding, bukan volume produksi.
 
-Verifikasi lanjutan, 26 Oktober 2026: Alief menjalankan skema dan `development.sql` pada MySQL 8.4.13 lokal; log di `backend/results/mysql-schema-verify.log` diperiksa. Sembilan kelompok pemeriksaan SQL lulus: lima tabel; dua versi tersimpan dengan satu versi publik; KPI/skor/metric_counts; filter; bulan belum tersedia dan bukti duplikat; PK ganda; FK flag; larangan dua versi publik satu bulan; dan rollback kegagalan publikasi. Database uji adalah `airline_checker_dev_check_20261026_ecb05e82` dan hanya memuat fixture buatan. Pada tahap A1, ini hanya uji skema SQL dan belum menguji kode Python. Verifikasi A3/A4 di atas sekarang mencakup koneksi, writer, dan worker nyata; reader Saepul dan job CI MySQL tetap belum termasuk.
+Verifikasi skema, 26 Oktober 2026: sembilan kelompok pemeriksaan SQL lulus pada MySQL 8.4.13 lokal. Pada tahap A1, uji itu hanya menguji skema SQL, bukan kode Python. Reader, yang belum termasuk pada snapshot tersebut, kemudian diuji lewat jalur aplikasi pada bagian 8 dan verifikasi 27 Oktober di bawah.
 
-Verifikasi ekspor pembanding A3/A4: worker nyata menerbitkan run `f6f7fff1-fa00-43a3-9659-cd9e8eda8300` pada database terpisah `airline_checker_worker_real_check_79280b155efd`. Tersimpan 63.284 penerbangan, 293.739 rincian kebangsaan, 46.584 flag, dan 2.080 ringkasan. KPI, metrics termasuk metric_counts, insights, dan findings_total_by_airline cocok dengan latest.json yang sudah ada; skor tetap 85,1. Ini data ekspor lokal, bukan volume produksi. API dan snapshot tidak dipindahkan ke MySQL melalui uji ini. Lint aplikasi/tes dan git diff --check lulus.
+Verifikasi ekspor pembanding A3/A4, 26 Oktober: worker nyata menyimpan 63.284 penerbangan pada database uji. Pada tahap verifikasi khusus ini, fokusnya worker; API/dashboard belum diuji membaca MySQL. Jalur API/dashboard diuji terpisah pada bagian 8 dan pengukuran 27 Oktober di bawah. Data ini ekspor lokal, bukan volume produksi.
+
+## 8. HTTP sumber sampai dasbor MySQL, 26 Oktober 2026
+
+VERIFIED: fake HUBNET memuat ekspor asli 63.284 baris sebelum melayani HTTP. Worker `--month 2026-08 --hubnet` menerbitkan run `b247d12d-3329-4625-9fd0-9932bd2c5363` dalam 90,2835 detik menurut `runs.started_at` dan `finished_at`. Database `airline_checker_worker_real_check_79280b155efd` mempertahankan run berkas sebelumnya, `f6f7fff1-fa00-43a3-9659-cd9e8eda8300`, sebagai `superseded`. Tidak ada versi yang dihapus. Kedua versi masih tersedia setelah laptop dimatikan dan dinyalakan lagi.
+
+Seluruh ringkasan yang dibaca MySQL cocok antara versi berkas dan HTTP: KPI, metrik dan metric_counts, harian, harian per maskapai, scorecard, insight, dan jumlah temuan per maskapai. Hasil HTTP: 63.284 penerbangan, 8.791.159 penumpang, skor 85,1, 31.073 temuan, 32.211 baris bersih. Ini volume ekspor pengujian lokal, bukan kapasitas produksi.
+
+Sepuluh kasus endpoint temuan dibandingkan dengan penyaringan acuan atas seluruh populasi MySQL: Semua, Valid, Warning, Lengkap, Tidak Lengkap, Tidak Sesuai, maskapai GA, pencarian rute tanpa membedakan huruf besar, karakter persen literal, serta gabungan maskapai/pencarian/tanggal. Semuanya cocok untuk total dan baris halaman. Permintaan API saat pengunci MySQL dipegang memulai proses worker terpisah dan mendapat HTTP 409 tanpa menambah run. Bulan tidak sah mendapat HTTP 422.
+
+Satu pengukuran lokal per endpoint, tanpa cache hasil: `/api/kpis` 0,257 detik, `/api/metrics` 0,292 detik, `/api/trends` 0,265 detik, `/api/scorecard` 0,270 detik. Angka ini bukan persentil beban bersamaan dan tidak mengukur jaringan HUBNET asli. Waktu startup fake server belum diukur terpisah.
+
+Browser VERIFIED: 64 maskapai berasal dari API; GA menampilkan 7.009 penerbangan dan skor 65,5; pencarian GA682 menemukan 31 baris dan panel detail dapat dibuka. Tidak ada kesalahan JavaScript yang tertangkap. Saat API sengaja memakai database yang tidak tersedia, KPI/skor menjadi `-` dan pesan galat tampil walaupun berkas snapshot lama masih ada. HTML tidak memuat script snapshot. Screenshot bukti disimpan di luar repositori.
+
+Suite terakhir: **189 lulus, 1 dilewati**, 12,42 detik; total tetap 190 kasus. Ruff, sintaks JavaScript, dan pemeriksaan whitespace lulus. Satu kasus yang dilewati adalah integrasi opsional yang membuat database fixture baru; pemeriksaan MySQL hidup di atas dilakukan terpisah menggunakan dua versi yang sudah ada. Kasus integrasi itu sekarang juga memeriksa reader SQL. Fixture API biasa meniru batas reader dan pemicu proses; ia tidak membuktikan eksekusi SQL. Tes penyimpanan JSON lama tetap memeriksa `storage.py` secara langsung dan tidak lagi menganggap layanan dasbor membaca JSON. Suite biasa menolak koneksi MySQL tanpa opt-in.
+
+
+## Verifikasi bulanan dan trace, 27 Oktober 2026
+
+Suite penuh termasuk MySQL: **195 lulus**, 22,95 detik. Lima tes baru: satu HTTP file bulanan (termasuk tanggal rusak, metadata trace sumber, bulan hilang, kosong/rusak) dan empat tracing/transfer terputus. Uji MySQL yang sudah ada diperluas untuk bulan kalender terbaru, versi pinned/superseded, ketidakcocokan bulan/ID dan pembacaan overview terbatas. Assertion domain/filter lama tidak dilonggarkan; stub adapter diperbarui untuk signature konteks, halaman pembanding penuh memakai view=technical.
+
+Satu run ekspor nyata lewat tombol browser -> satu HTTP file 56.865.328 byte -> worker -> MySQL -> browser berhasil. Run 0e5450c6-936b-41a0-8d8f-130679561b35, trace 0d41640a-80a3-4bae-b614-58f9db739b25. Semua 63.284 row_result dan 2.080 payload summary sama dengan versi HTTP sebelumnya. Skor 85,1; temuan 31.073; seluruh empat versi data asli dipertahankan.
+
+Trace: 5.207 event worker, total sampai cleanup 58,485 detik, penulisan event terukur 202,799 ms, file 2.512.745 byte. Biaya ini bukan seluruh overhead timer/contextmanager. Timestamp mulai pada event penutup pertama ditemukan salah dan diperbaiki pada kode/tes; durasi monotonic dan timestamp span etl.attempt benar, bukti mentah tidak diedit. Batas dan pemetaan seluruh aksi ada di [katalog](etl-actions.md).
+
+Beban localhost 25 pengguna, warmup 5 detik, measurement 30 detik, think time 1 detik. Sebelum perubahan, lima ringkasan startup mempunyai p95 26.200-31.715 ms; findings 22.868 ms. Sesudah, overview p95 2.903 ms, findings 3.315 ms, daily maskapai 3.554 ms. Tidak ada galat HTTP/transport. Respons yang selesai pada jendela pengukuran dihitung; campuran findings sebelum/sesudah berbeda karena lebih banyak siklus selesai setelah perbaikan, jadi bukan A/B endpoint terisolasi.
+
+Pengukuran tambahan sesudah dengan monitor: CPU API rata-rata 98,535% satu inti, peak RSS 148.529.152 byte; p95 overview 2.957 ms dan findings 3.233 ms. CPU/RAM baseline tidak direkam. Tidak ada klaim SLA/kapasitas produksi, profil MySQL/worker RAM, atau bukti skala banyak bulan besar. EXPLAIN overview memakai ix_summary_scope (estimasi 96 baris); temuan masih filtering/filesort. Tidak menambah indeks atau cache pada perubahan ini.
+
+Browser nyata memeriksa default bulan, Batal, bulan belum terbit tanpa angka lama, GA/search/pagination, detail yang diminta saat dibuka, mode teknis halaman, dan minggu terpotong 1-2 Agustus (4.112 rekaman, skor 84,8, cocok backend). Access log membuktikan startup hanya months/overview/satu findings, serta detail dan view=technical memakai month/run_id yang sama. API dengan database tidak ada diuji terpisah: 503 dan tampilan kosong tanpa fallback; MySQL asli tetap berjalan. Screenshot dan laporan lengkap disimpan di luar repo sesuai keputusan pengguna.

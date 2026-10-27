@@ -1,41 +1,57 @@
-# Runbook
+# Menjalankan dan memeriksa jalur bulanan
 
-Dokumentasi alur data (pola batch E T L, dari sumber hingga penyajian): `docs/data_pipeline.md`.
+Fake HUBNET menyajikan berkas bulanan asli lewat HTTP. Worker mengambilnya, memeriksa data, lalu menyimpan hasil ke MySQL; API melayani hasil itu ke browser. Jalankan sumber dan API sebagai dua proses, kemudian jalankan worker sekali atau gunakan tombol pemeriksaan. Jika salah satunya gagal, baca status dan trace; tidak ada fallback JSON.
 
-## Menjalankan Pemeriksaan (data lokal)
+## Konfigurasi dan proses
 
+Dari akar repo, pasang `backend/requirements.txt`. Siapkan MySQL 8.4 LTS dengan lima tabel `backend/src/db/schema.sql`. Isi `MYSQL_HOST`, `MYSQL_PORT`, `MYSQL_DATABASE`, `MYSQL_USER`, `MYSQL_PASSWORD` di `backend/.env`, jangan commit atau kirim sandi ke chat. Untuk sumber lokal: `HUBNET_BASE_URL=http://127.0.0.1:8100`, `HUBNET_USER=simulasi`, `HUBNET_PASS=simulasi`.
+
+Terminal sumber:
+
+```powershell
+python backend/dev/fake_hubnet.py --port 8100 --month-file "2026-08=backend/data/dummy_passanger_airlines_export_202508.json"
 ```
-pip install -r backend/requirements.txt
-python backend/jobs/export_snapshot.py
-```
 
-Menghasilkan berkas hasil JSON di `backend/results/` (`runs/run-*.json` dan `latest.json`) dan `frontend/assets/js/dashboard-data.js` (snapshot untuk dasbor), plus ringkasan angka di layar.
+Tanggal di seluruh 63.284 rekaman sumber ini adalah Agustus 2026, meskipun nama berkas berisi 202508. Pemetaan bersifat eksplisit; jangan menebak bulan dari nama atau memperbaiki isinya. Argumen --month-file dapat diulang untuk berkas bulan lain. Startup memeriksa format/duplikasi pemetaan dan keberadaan berkas; isi berkas dibaca saat diminta. Satu respons adalah array JSON asli, bukan objek pagination. Sumber tidak membuang baris bertanggal rusak.
 
-Sumber data diatur lewat `DATA_FILE` di `backend/.env` (contoh ada di `backend/.env.example`). Nantinya data dapat ditarik langsung dari HUBNET API lewat `backend/jobs/daily_ingest.py` begitu kredensial tersedia.
+Terminal API:
 
-## Menjalankan API
-
-```
+```powershell
 uvicorn api.app:app --app-dir backend/src --port 8000
 ```
 
-Endpoint: `/api/kpis`, `/api/metrics`, `/api/trends`, `/api/findings`, `/api/daily`, `/api/scorecard`, `/api/insights`, `POST /api/runs`, `GET /api/runs/status`.
+Buka `http://127.0.0.1:8000/`. Dasbor membuka bulan kalender terbaru yang berhasil terbit. Pilih Bulan data dalam popup, lalu Terapkan. Batal tidak mengganti hasil. Bulan belum terbit tampil kosong dan tetap dapat diminta lewat Jalankan Pengecekan. Hari/minggu/rentang dibatasi bulan terpilih; minggu yang menyeberang bulan dipotong sesuai tanggal yang ditampilkan. Filter maskapai/tanggal hanya memengaruhi tampilan; tombol selalu memeriksa seluruh bulan.
 
-Detail:
-- Startup server memakai penjaga kesegaran: bila `latest.json` ada, versi skemanya cocok, dan catatan berkas sumber (mtime + ukuran) masih sama, build dilewati dan hasil lama langsung dilayani (tercatat di log). Bila data berubah atau skema naik, build penuh jalan; tanpa hasil sama sekali wajib build; berkas data hilang menolak start.
-- `/api/findings?mark=&airline=&q=&from=&to=&offset=&limit=` mengembalikan satu halaman temuan beserta jumlah sebenarnya: `{rows, total, offset, limit, pages}`. Filter dijalankan atas daftar lengkap, jadi `total` bukan jumlah potongan sampel, dan Detail Temuan bisa dibaca berhalaman. `mark` menyaring per penanda: `lengkap`, `tidak-lengkap`, `valid`, `tidak-sesuai`, `warning` (`valid` membaca daftar `valid_rows`, yaitu baris bersih total (LENGKAP dan penanda isi Valid; baris tidak lengkap berpenanda "Tidak Dinilai" tidak ikut)); tiap baris membawa `lengkap`, `isi`, `problems`, dan `flags` untuk panel detail. `q` mencari bagian teks pada judul, rute, dan kode maskapai (pencarian kotak "Cari penerbangan"). `/api/scorecard` membawa `flag_counts` (jumlah rekaman per jenis flag) dan `nationality_top` (kode kebangsaan paling sering salah) per maskapai untuk kartu maskapai di dasbor.
-- `/api/daily?airline=` mengembalikan deret harian satu maskapai (dipakai gauge, Rincian Skor, KPI, dan kedua tren saat maskapai dipilih; barisnya juga membawa jumlah rekaman per flag per hari `flag_*` untuk kartu kemunculan masalah per hari). Tanpa `airline` = deret seluruh maskapai.
-- `GET /api/runs/{id}` belum diimplementasikan.
-- `POST /api/runs` menjalankan pemeriksaan penuh atas berkas data (sumber bawaan). `source` selain `file` (misalnya API HUBNET) belum diaktifkan dan dijawab HTTP 400. Kemajuan live ada di `GET /api/runs/status` (`pct` bergerak per tahap, plus `fase`); permintaan saat pemeriksaan masih berjalan dijawab HTTP 409.
+Alternatif satu pemeriksaan lewat CLI:
 
-## Frontend
+```powershell
+python backend/src/worker.py --month 2026-08 --hubnet
+```
 
-Buka `frontend/index.html` langsung di peramban. Snapshot dimuat otomatis; tanpa server dan tanpa build.
+Jangan menekan tombol dan CLI sekaligus untuk satu pengujian. GET_LOCK menolak proses kedua dengan kode CLI 2 / HTTP 409. CLI mencetak Started run sebelum memuat sumber dan Published run setelah publikasi. `--file PATH` tetap tersedia untuk pemeriksaan file langsung, tetapi bukan bukti jalur HTTP.
 
-## Cadangan
+## API dan konsistensi versi
 
-Hasil pemeriksaan tersimpan sebagai berkas JSON di `backend/results/`. Cadangkan dengan menyalin folder tersebut.
+| Endpoint | Konteks dan keluaran |
+|---|---|
+| GET /api/months | months terbit menurun, default_month kalender terbaru; kosong berarti []/null |
+| GET /api/overview?month=2026-08 | meta {month,run_id,published_at,source_stamp}, kpis, metrics/metric_counts, daily, scorecard, insights |
+| GET /api/findings?month=...&run_id=... | Filter mark/airline/q/from_date/to_date, offset/limit. Ringkasan tanpa teknis atau anggota duplikat; row_no disertakan |
+| GET /api/findings?...&view=technical | Detail teknis satu halaman sekaligus |
+| GET /api/flights/{row_no}?month=...&run_id=... | Satu rincian penuh untuk panel terbuka |
+| GET /api/daily?month=...&run_id=...&airline=GA | Hanya deret harian GA |
+| POST /api/runs?month=2026-08 | Worker subprocess untuk seluruh bulan; permintaan menunggu selesai |
+| GET /api/runs/status?month=2026-08 | Status usaha terakhir bulan itu, bukan angka progress buatan |
 
-## Kredensial
+Endpoint kpis/metrics/trends/scorecard/insights tetap tersedia dengan konteks month/run_id opsional; pembacaannya dibatasi scope yang diperlukan. Tanpa konteks, kompatibilitas memakai bulan kalender terbit terbaru. Frontend baru selalu meneruskan month/run_id overview. Run superseded tetap sah untuk pembaca yang sudah terikat padanya; month dan ID harus cocok. Semua respons API memakai Cache-Control: no-store.
 
-Kredensial HUBNET hanya disimpan di `backend/.env` (contoh ada di `backend/.env.example`). Jangan pernah di-commit.
+## Membaca waktu dan menangani gagal
+
+Lihat `backend/results/etl-traces/` dan [katalog aksi](etl-actions.md). Cocokkan trace_id worker/sumber dan run_id MySQL. duration_ms mencakup anak, self_ms tidak; jangan jumlahkan keduanya. trace.complete mencatat waktu sampai cleanup, jumlah event dan biaya logging. Log tidak memuat password/isi rekaman dan tidak dipakai browser. Pemanggil worker.run langsung harus membuka Trace sendiri; CLI sudah melakukannya.
+
+- HTTP terputus, JSON rusak/bukan array objek, kosong, atau bulan salah: usaha gagal, tidak menerbitkan sebagian.
+- Kegagalan SQL sebelum COMMIT: semua atau tidak sama sekali, versi lama tetap publik. Jika putus ketika COMMIT, periksa status run_id pada MySQL sebelum mencoba lagi; hasil commit bisa belum diketahui.
+- Run terputus dipulihkan di bawah lock oleh worker berikutnya. Semua versi disimpan; tidak ada retensi/penghapusan otomatis.
+- Bulan/versi/detail tidak ada: 404. Parameter bulan salah: 422. MySQL tidak tersedia: 503 dan tampilan kosong/galat. Jangan memakai latest.json atau snapshot untuk menyembunyikan kegagalan.
+
+Kontrak sumber ini masih kontrak pengembangan. Sebelum memakai HUBNET asli, verifikasi bentuk respons dan file bulanan, autentikasi, kelengkapan, batas transfer dan aturan kiriman ulang. Angka kinerja lokal dicatat di [testing.md](testing.md); belum menjadi SLA produksi.
