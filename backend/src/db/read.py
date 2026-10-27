@@ -1,0 +1,214 @@
+"""Read only the latest published MySQL run for the dashboard API."""
+
+import json
+
+from db import connection
+from etl_trace import TimedConnection, current, span
+
+
+def _connect():
+    with span("read.mysql.connect"):
+        conn = connection.connect()
+        return TimedConnection(conn) if current() else conn
+
+
+class InvalidQuery(ValueError):
+    pass
+
+
+class MissingReport(LookupError):
+    pass
+
+
+def _json(value):
+    return json.loads(value) if isinstance(value, (str, bytes)) else value
+
+
+def _month(value):
+    from datetime import datetime
+    if value is None:
+        return None
+    try:
+        parsed = datetime.strptime(value, "%Y-%m").date()
+        if parsed.strftime("%Y-%m") != value:
+            raise ValueError
+        return parsed
+    except (TypeError, ValueError) as exc:
+        raise InvalidQuery("Bulan harus YYYY-MM.") from exc
+
+
+def _select_run(conn, month=None, run_id=None):
+    month = _month(month)
+    clauses, params = ["status='published'"], []
+    if run_id:
+        from uuid import UUID
+        try:
+            run_id = str(UUID(run_id))
+        except ValueError as exc:
+            raise InvalidQuery("run_id harus UUID.") from exc
+        if month is None:
+            raise InvalidQuery("month wajib ketika run_id diisi.")
+        clauses = ["status IN ('published','superseded')", "run_id=%s"]
+        params.append(run_id)
+    if month:
+        clauses.append("period_month=%s")
+        params.append(month)
+    with conn.cursor() as cur:
+        cur.execute("SELECT run_id,period_month,published_at,source_stamp FROM runs WHERE " +
+                    " AND ".join(clauses) + " ORDER BY period_month DESC LIMIT 1", tuple(params))
+        row = cur.fetchone()
+    if not row:
+        raise MissingReport("Belum ada hasil terbit untuk bulan/versi ini.")
+    return {"run_id": row[0], "month": row[1].strftime("%Y-%m"),
+            "published_at": row[2].isoformat() if row[2] else None, "source_stamp": row[3]}
+
+
+def months():
+    conn = _connect()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT period_month,run_id,published_at FROM runs WHERE status='published' ORDER BY period_month DESC")
+            result = [{"month": r[0].strftime("%Y-%m"), "run_id": r[1],
+                       "published_at": r[2].isoformat()} for r in cur.fetchall()]
+        return {"months": result, "default_month": result[0]["month"] if result else None}
+    finally:
+        conn.close()
+
+
+def public_run_id():
+    conn = _connect()
+    try:
+        return _select_run(conn)["run_id"]
+    except LookupError:
+        return None
+    finally:
+        conn.close()
+
+
+def summary_report(scopes=("global", "day", "airline"), month=None, run_id=None, airline=None):
+    """One connection and bounded scope query, pinned to one immutable version."""
+    conn = _connect()
+    try:
+        meta = _select_run(conn, month, run_id)
+        where = "run_id=%s AND scope IN (" + ",".join(["%s"]*len(scopes)) + ")"
+        params = (meta["run_id"], *scopes)
+        if airline:
+            where += " AND airline_code=%s"
+            params += (airline,)
+        with conn.cursor() as cur:
+            cur.execute("SELECT scope,payload FROM summaries WHERE " + where +
+                        " ORDER BY summary_date,airline_code", params)
+            rows = cur.fetchall()
+    finally:
+        conn.close()
+    report = {"run_id": meta["run_id"], "meta": meta, "daily": [], "daily_by_airline": [], "scorecard": []}
+    for scope, raw in rows:
+        payload = _json(raw)
+        if scope == "global":
+            report.update(payload)
+        else:
+            report[{"day": "daily", "day_airline": "daily_by_airline", "airline": "scorecard"}[scope]].append(payload)
+    report["daily_by_airline"].sort(key=lambda r: (r["airline"], r["tanggal"]))
+    report["scorecard"].sort(key=lambda r: (-r.get("pax", 0), r["airline"]))
+    return report
+
+
+def latest_report():
+    # Explicit compatibility reader for tools/tests; dashboard endpoints use scopes.
+    try:
+        return summary_report(("global", "day", "airline", "day_airline"))
+    except LookupError:
+        return None
+
+
+def overview(month, run_id=None):
+    report = summary_report(month=month, run_id=run_id)
+    return {key: report.get(key) for key in ("meta", "kpis", "metrics", "daily", "scorecard", "insights")}
+
+
+def flight(row_no, month, run_id):
+    conn = _connect()
+    try:
+        meta = _select_run(conn, month, run_id)
+        with conn.cursor() as cur:
+            cur.execute("SELECT row_result FROM flights WHERE run_id=%s AND row_no=%s", (meta["run_id"], row_no))
+            row = cur.fetchone()
+        if not row:
+            raise MissingReport("Rekaman tidak ditemukan pada versi ini.")
+        return {**_json(row[0]), "row_no": row_no, "meta": meta}
+    finally:
+        conn.close()
+
+
+def findings(mark=None, airline=None, q=None, from_date=None, to_date=None, offset=0, limit=25, month=None, run_id=None, view="summary"):
+    """Filter in MySQL before pagination; return the true matching total."""
+    limit = max(1, min(int(limit or 25), 200))
+    offset = max(0, int(offset or 0))
+    conn = _connect()
+    try:
+        meta = _select_run(conn, month, run_id)
+        run_id = meta["run_id"]
+        if view not in ("summary", "technical"):
+            raise InvalidQuery("view harus summary atau technical.")
+        clauses = ["run_id=%s"]
+        params = [run_id]
+        if mark == "valid":
+            clauses.append("is_finding=0")
+        else:
+            clauses.append("is_finding=1")
+            if mark == "lengkap":
+                clauses.append("is_complete=1")
+            elif mark == "tidak-lengkap":
+                clauses.append("is_complete=0")
+            elif mark == "tidak-sesuai":
+                clauses.append("content_label='Tidak Sesuai'")
+            elif mark == "warning":
+                clauses.append("content_label='Warning'")
+        if airline and airline != "Semua Maskapai":
+            clauses.append("airline_code=%s")
+            params.append(airline)
+        if q and q.strip():
+            fields = ("title", "route", "airline")
+            clauses.append("(" + " OR ".join(
+                f"LOWER(JSON_UNQUOTE(JSON_EXTRACT(row_result,'$.{field}'))) LIKE %s ESCAPE '!'"
+                for field in fields) + ")")
+            pattern = "%" + q.strip().lower().replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%"
+            params.extend([pattern] * len(fields))
+        if from_date:
+            clauses.append("flight_date >= %s")
+            params.append(from_date)
+        if to_date:
+            clauses.append("flight_date <= %s")
+            params.append(to_date)
+        where = " AND ".join(clauses)
+        with conn.cursor() as cur:
+            cur.execute(f"SELECT COUNT(*) FROM flights WHERE {where}", tuple(params))
+            total = cur.fetchone()[0]
+            if total and offset >= total:
+                offset = max(0, total - limit)
+            projection = "row_result" if view == "technical" else "JSON_REMOVE(row_result,'$.teknis','$.dup.anggota')"
+            cur.execute(f"""SELECT row_no, {projection} FROM flights WHERE {where}
+                ORDER BY flight_date IS NULL, flight_date, source_id IS NULL, source_id, row_no LIMIT %s OFFSET %s""",
+                tuple(params) + (limit, offset))
+            result = [{**_json(row[1]), "row_no": row[0]} for row in cur.fetchall()]
+        return {"meta": meta, "rows": result, "total": total, "offset": min(offset, total),
+                "limit": limit, "pages": (total + limit - 1) // limit if total else 0}
+    finally:
+        conn.close()
+
+
+def run_status(month=None):
+    requested = _month(month)
+    conn = _connect()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("""SELECT run_id,status,phase,progress_pct,error_message FROM runs
+                WHERE (%s IS NULL OR period_month=%s) ORDER BY started_at DESC,run_id DESC LIMIT 1""", (requested, requested))
+            row = cur.fetchone()
+    finally:
+        conn.close()
+    if not row:
+        return {"running": False, "pct": 0, "fase": "", "run_id": None, "error": None}
+    run_id, status, phase, pct, error = row
+    return {"running": status == "running", "pct": pct, "fase": phase,
+            "run_id": run_id, "error": error}

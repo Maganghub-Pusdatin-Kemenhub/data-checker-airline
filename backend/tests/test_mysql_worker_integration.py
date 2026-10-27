@@ -11,12 +11,12 @@ from uuid import uuid4
 import mysql.connector
 import pytest
 
-from db import connection, write
+from db import connection, read, write
 from pipeline import reports, rows
 import worker
 
 
-def test_mysql_publication_rollback_lock_and_recovery(monkeypatch, flight_records, make_frame):
+def test_mysql_publication_rollback_lock_and_recovery(monkeypatch, flight_records, make_frame, tmp_path):
     if os.environ.get("MYSQL_INTEGRATION") != "1":
         pytest.skip("Opt-in: MYSQL_INTEGRATION=1; requires local dev credentials and CREATE DATABASE.")
     name = "airline_checker_worker_test_" + uuid4().hex[:12]
@@ -44,6 +44,33 @@ def test_mysql_publication_rollback_lock_and_recovery(monkeypatch, flight_record
         return frame
     expected = reports.build(rows.build(load()))
     first = worker.run(month, load)
+    actual = read.latest_report()
+    for key in ("kpis", "metrics", "daily", "daily_by_airline", "scorecard", "insights"):
+        assert actual[key] == expected[key]
+    for mark, count in ((None, 5), ("lengkap", 4), ("tidak-lengkap", 1),
+                        ("valid", 1), ("tidak-sesuai", 1), ("warning", 1)):
+        page = read.findings(mark=mark, limit=1)
+        assert page["total"] == count and len(page["rows"]) == 1
+    matches = read.findings(airline="ZX", q="zx300", from_date="2026-08-02", to_date="2026-08-02")
+    assert matches["total"] == 2
+    assert all(row["airline"] == "ZX" and "ZX300" in row["title"] for row in matches["rows"])
+    assert read.findings(q="cGk-SiN")["total"] >= 1
+    assert read.findings(q="%")["total"] == 0
+    paged = [row for offset in (0, 2, 4) for row in read.findings(offset=offset, limit=2, view="technical")["rows"]]
+    assert [{k: v for k, v in row.items() if k != "row_no"} for row in paged] == expected["findings"]
+    from etl_trace import Trace
+    with Trace(tmp_path / "read-trace", "2026-08") as trace:
+        overview = read.overview("2026-08")
+    events = [json.loads(line) for line in trace.path.read_text().splitlines()]
+    assert sum(e["operation"] == "read.mysql.connect" for e in events) == 1
+    assert [e["count"] for e in events if e["operation"] == "sql.fetchall"] == [
+        1 + len(expected["daily"]) + len(expected["scorecard"])]
+    assert overview["meta"]["run_id"] == first
+    assert overview["daily"] == expected["daily"]
+    brief = read.findings(month="2026-08", run_id=first)["rows"][0]
+    assert "teknis" not in brief and "anggota" not in brief.get("dup", {})
+    assert read.flight(brief["row_no"], "2026-08", first)["teknis"]
+    assert read.summary_report(("day_airline",), "2026-08", first, "ZY")["daily_by_airline"] == [r for r in expected["daily_by_airline"] if r["airline"] == "ZY"]
     conn = connection.connect()
     try:
         def public():
@@ -58,6 +85,7 @@ def test_mysql_publication_rollback_lock_and_recovery(monkeypatch, flight_record
         conn.rollback()
         second = worker.run(month, load)
         assert public() == second
+        assert read.latest_report()["run_id"] == second
         assert write.execute(conn, "SELECT status FROM runs WHERE run_id=%s", (first,))[0][0] == "superseded"
         assert write.execute(conn, "SELECT COUNT(*) FROM flights")[0][0] == 12
         # Retrying a completed run cannot duplicate children or replace its status.
@@ -77,6 +105,7 @@ def test_mysql_publication_rollback_lock_and_recovery(monkeypatch, flight_record
                 with pytest.raises(RuntimeError, match="Injected"):
                     worker.run(month, load)
             assert public() == second
+            assert read.latest_report()["run_id"] == second
             assert write.execute(conn, "SELECT COUNT(*) FROM flights")[0][0] == 12
             assert write.execute(conn, "SELECT COUNT(*) FROM runs WHERE status='failed'")[0][0] >= 1
         # Invalid source months and empty sources cannot replace public results.
@@ -141,5 +170,23 @@ with write.worker_lock(c):
         assert public() == third
         assert write.execute(conn, "SELECT status FROM runs WHERE run_id=%s", (interrupted,))[0][0] == "failed"
         assert write.execute(conn, "SELECT COUNT(*) FROM flights WHERE run_id=%s", (third,))[0][0] == 6
+        def september():
+            frame = load()
+            frame["FLT_DATE"] += __import__("pandas").DateOffset(months=1)
+            return frame
+        september_id = worker.run(date(2026, 9, 1), september)
+        fourth = worker.run(month, load)  # Recheck older month after September.
+        assert read.months()["default_month"] == "2026-09"
+        assert read.public_run_id() == september_id
+        assert read.overview("2026-08")["meta"]["run_id"] == fourth
+        assert read.overview("2026-08", first)["meta"]["run_id"] == first
+        assert read.findings(month="2026-08", run_id=first)["total"] == 5
+        with pytest.raises(LookupError):
+            read.overview("2026-09", first)
+        with pytest.raises(LookupError):
+            read.overview("2026-10")
+        with pytest.raises(ValueError):
+            read.overview("2026-8")
+
     finally:
         conn.close()
