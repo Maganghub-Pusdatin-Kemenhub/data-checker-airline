@@ -1,3 +1,5 @@
+from etl_trace import action
+
 """Insight otomatis: template tetap + seleksi if/elif atas angka run. Tanpa AI/LLM."""
 
 TEMPLATES = {
@@ -15,6 +17,7 @@ def _pct_id(x):
     return f"{x:.1%}".replace(".", ",")
 
 
+@action("domain.insights.build")
 def build(df, F, metrics, scorecard):
     base = ~F["DUP"]
     n = int(base.sum())
