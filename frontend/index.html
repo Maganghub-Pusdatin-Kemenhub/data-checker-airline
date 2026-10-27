@@ -65,8 +65,7 @@
   <h3 class="mb-4 text-sm font-semibold text-grey transparent">Pemantauan dan evaluasi kualitas data penerbangan untuk memastikan kelengkapan, validitas, dan akurasi data.</h3>
 
   <div id="dataKosong" class="mb-4 hidden rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm leading-relaxed text-amber-900">
-    Data belum tersedia. Jalankan backend sekali supaya hasil pemeriksaan terbangun, misalnya
-    <code class="font-mono text-[12px]">python backend/jobs/export_snapshot.py</code>, lalu muat ulang halaman ini.
+    Data belum tersedia. Pastikan API dan MySQL berjalan, lalu tarik dan periksa data HUBNET untuk bulan yang dipilih.
   </div>
 
   <!-- Filter dalam satu baris -->
@@ -124,20 +123,18 @@
         <div class="mb-4 grid grid-cols-3 gap-2">
           <button
             type="button"
-            class="period-option rounded-lg border border-gray-200 bg-gray-100 px-3 py-2 text-sm font-medium text-gray-400 cursor-not-allowed"
+            class="period-option rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm font-medium text-navy transition"
             data-period="Hari"
             aria-pressed="false"
-            disabled
           >
             Hari
           </button>
 
           <button
             type="button"
-            class="period-option rounded-lg border border-gray-200 bg-gray-100 px-1 py-2 text-sm font-medium text-gray-400 cursor-not-allowed"
+            class="period-option rounded-lg border border-gray-200 bg-white px-1 py-2 text-sm font-medium text-navy transition"
             data-period="Mingguan"
             aria-pressed="false"
-            disabled
           >
             Mingguan
         </button>
@@ -154,6 +151,12 @@
 
         <!-- Tanggal Mulai -->
         <div class="mb-3">
+          <label for="dataMonth" class="block text-sm font-medium">Bulan data</label>
+          <input id="dataMonth" type="month" list="publishedMonths" class="w-full rounded-lg border p-2" aria-describedby="monthHint">
+          <datalist id="publishedMonths"></datalist>
+          <p id="monthHint" class="text-xs text-slate-500">Satu bulan per tampilan. Bulan yang belum terbit dapat diperiksa lewat Jalankan Pengecekan.</p>
+        </div>
+        <div class="mb-3">
           <label
             for="startDate"
             class="mb-1 block text-xs font-medium text-gray-600"
@@ -164,7 +167,6 @@
           <input
             type="date"
             id="startDate"
-            value="2026-08-01"
             class="w-full rounded-lg border border-gray-300 bg-white px-3 py-2.5 text-sm text-navy outline-none transition focus:border-navy focus:ring-1 focus:ring-navy"
           />
         </div>
@@ -181,7 +183,6 @@
           <input
             type="date"
             id="endDate"
-            value="2026-08-31"
             class="w-full rounded-lg border border-gray-300 bg-white px-3 py-2.5 text-sm text-navy outline-none transition focus:border-navy focus:ring-1 focus:ring-navy"
           />
         </div>
@@ -242,7 +243,7 @@
   <!-- Tombol Pengecekan -->   
   <button
       id="runCheck"
-      title="Memeriksa ulang seluruh data."
+      title="Menarik dan memeriksa satu bulan dari HUBNET."
       class="flex min-h-[42px] w-full items-center justify-center gap-2 rounded bg-gray-300 px-4 py-2.5 text-sm font-semibold text-gray-700 transition-colors duration-200 hover:bg-navy hover:text-white focus:bg-navy focus:text-white sm:w-auto"
     >
       <svg
@@ -293,7 +294,7 @@
             Total Data
           </span>
           <strong id="kpiTotal" class="mt-2 text-[clamp(18px,1.8vw,29px)] font-bold leading-tight tracking-tight text-neutral-700">
-            2.014.382
+            -
           </strong>
           <small class="mt-5 text-[11px] leading-relaxed text-slate-500">
             Total data penerbangan
@@ -306,10 +307,10 @@
             Lengkap
           </span>
           <strong id="kpiLengkap" class="mt-2 text-[clamp(18px,1.8vw,29px)] font-bold leading-tight tracking-tight text-neutral-700">
-            1.912.640
+            -
           </strong>
           <small id="kpiLengkapPct" class="mt-0.5 text-[11px] font-medium text-green-600">
-            94,9%
+            -
           </small>
           <small class="mt-1 text-[11px] leading-relaxed text-slate-500">
             Semua isian wajib terisi; kebenarannya belum dinilai
@@ -322,10 +323,10 @@
             Valid
           </span>
           <strong id="kpiValid" class="mt-2 text-[clamp(18px,1.8vw,29px)] font-bold leading-tight tracking-tight text-neutral-700">
-            1.912.640
+            -
           </strong>
           <small id="kpiValidPct" class="mt-0.5 text-[11px] font-medium text-green-600">
-            94,9%
+            -
           </small>
           <small class="mt-1 text-[11px] leading-relaxed text-slate-500">
             Lengkap, taat aturan tertulis, dan angkanya masuk akal
@@ -338,10 +339,10 @@
             Warning
           </span>
           <strong id="kpiWarning" class="mt-2 text-[clamp(18px,1.8vw,29px)] font-bold leading-tight tracking-tight text-neutral-700">
-            78.901
+            -
           </strong>
           <small id="kpiWarningPct" class="mt-0.5 text-[11px] font-medium text-amber-600">
-            3,9%
+            -
           </small>
           <small class="mt-1 text-[11px] leading-relaxed text-slate-500">
             Lengkap dan taat aturan tertulis, tetapi angkanya janggal
@@ -354,10 +355,10 @@
             Duplikat
           </span>
           <strong id="kpiDup" class="mt-2 text-[clamp(18px,1.8vw,29px)] font-bold leading-tight tracking-tight text-neutral-700">
-            1.206
+            -
           </strong>
           <small id="kpiDupPct" class="mt-0.5 text-[11px] font-medium text-blue-800">
-            2,6% dari total
+            -
           </small>
           <small class="mt-1 text-[11px] leading-relaxed text-slate-500">
             Penerbangan yang sama tercatat lebih dari sekali
@@ -380,10 +381,10 @@
           <div class="mx-auto mt-2 max-w-[270px]">
             <div class="gauge">
               <div class="gauge-track"></div>
-              <div class="gauge-pointer" id="gaugePointer"></div>
+              <div class="gauge-pointer" id="gaugePointer" style="transform:rotate(-90deg)"></div>
               <div class="gauge-center">
-                <span id="gaugeValue">52%</span>
-                <small id="gaugeLabel">Sedang</small>
+                <span id="gaugeValue">-</span>
+                <small id="gaugeLabel"></small>
               </div>
             </div>
           </div>
@@ -432,36 +433,36 @@
         <div class="score-row" data-metric="kelengkapan">
           <span>Kelengkapan</span>
           <div class="score-line">
-            <i style="width:95%"></i>
+            <i style="width:0%"></i>
           </div>
-          <b>95</b>
+          <b>-</b>
         </div>
         <p id="infoKelengkapan" class="pl-0 text-[11px] text-slate-400"></p>
 
         <div class="score-row" data-metric="kesesuaian">
           <span>Kesesuaian</span>
           <div class="score-line">
-            <i style="width:100%"></i>
+            <i style="width:0%"></i>
           </div>
-          <b>100</b>
+          <b>-</b>
         </div>
         <p id="infoKesesuaian" class="pl-0 text-[11px] text-slate-400"></p>
 
         <div class="score-row" data-metric="kewajaran">
           <span>Kewajaran</span>
           <div class="score-line">
-            <i style="width:73%"></i>
+            <i style="width:0%"></i>
           </div>
-          <b>73</b>
+          <b>-</b>
         </div>
         <p id="infoKewajaran" class="pl-0 text-[11px] text-slate-400"></p>
 
         <div class="score-row" data-metric="keunikan">
           <span>Keunikan</span>
           <div class="score-line">
-            <i style="width:80%"></i>
+            <i style="width:0%"></i>
           </div>
-          <b>80</b>
+          <b>-</b>
         </div>
         <p id="infoKeunikan" class="pl-0 text-[11px] text-slate-400"></p>
       </div>
@@ -481,9 +482,7 @@
             <div class="dashboard-card md:col-span-1">
               <h2 class="section-title text-black">Insight Otomatis</h2>
               <p id="insightText" class="mt-1 text-sm leading-relaxed text-slate-600">
-                Kualitas rata-rata berada pada 93–95. Penurunan terendah terjadi
-                pada pertengahan Maret, dengan skor 89 yang dipengaruhi oleh
-                banyaknya data nationality kosong.
+                Memuat hasil pemeriksaan dari API.
               </p>
             </div>
 
@@ -493,7 +492,7 @@
       <section class="dashboard-card mt-3">
         <h2 class="section-title text-black">Analisis</h2>
         <p id="analysisText" class="mt-1 text-sm leading-relaxed text-slate-600">
-          Ditemukan beberapa data yang perlu diperiksa lebih lanjut berdasarkan aspek validitas, konsistensi, dan kelengkapan informasi. Beberapa temuan menunjukkan adanya ketidaksesuaian antara jumlah penumpang, kapasitas penerbangan, serta data identitas yang tercatat.
+          Memuat hasil pemeriksaan dari API.
         </p>
       </section>
 
@@ -933,9 +932,6 @@
     </footer>
   </div>
 
-  <script src="assets/js/dashboard-data.js"></script>
-  <!-- Hasil generate lokal (diabaikan git); menimpa contoh di atas bila ada. -->
-  <script src="assets/js/dashboard-data.local.js"></script>
   <script src="assets/js/app.js"></script>
 </body>
 </html>
