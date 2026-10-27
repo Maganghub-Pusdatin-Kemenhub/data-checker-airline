@@ -11,7 +11,7 @@ import storage
 from export import dashboard_data
 from ingest import file_loader
 from pipeline import reports, rows
-from services import check_service, report_service
+from services import check_service
 
 
 @pytest.fixture(autouse=True)
@@ -100,9 +100,9 @@ def test_status_returns_a_copy_and_success_resets_error():
 
 def test_explicit_run_publishes_a_report_for_readers(flight_file):
     result = check_service.run_check(data_path=flight_file)
-    assert report_service.kpis() == result["kpis"]
-    assert report_service.metrics() == result["metrics"]
-    assert report_service.findings()["total"] == 5
+    assert storage.load_latest()["kpis"] == result["kpis"]
+    assert storage.load_latest()["metrics"] == result["metrics"]
+    assert len(storage.load_latest()["findings"]) == 5
 
 
 def test_reading_reports_does_not_start_a_new_run(saved_run, monkeypatch):
@@ -110,8 +110,8 @@ def test_reading_reports_does_not_start_a_new_run(saved_run, monkeypatch):
         raise AssertionError("Reading a published report must not run the checker")
 
     monkeypatch.setattr(check_service, "run_check", unexpected_build)
-    assert report_service.kpis() == saved_run["kpis"]
-    assert report_service.metrics() == saved_run["metrics"]
+    assert storage.load_latest()["kpis"] == saved_run["kpis"]
+    assert storage.load_latest()["metrics"] == saved_run["metrics"]
 
 
 def test_explicit_run_uses_changed_source(saved_run, flight_records):
@@ -121,7 +121,7 @@ def test_explicit_run_uses_changed_source(saved_run, flight_records):
     updated = check_service.run_check(data_path=config.DATA_FILE)
     assert updated["kpis"]["total"] == saved_run["kpis"]["total"]
     assert updated["kpis"]["warning"] == saved_run["kpis"]["warning"] + 1
-    assert report_service.kpis() == updated["kpis"]
+    assert storage.load_latest()["kpis"] == updated["kpis"]
 
 
 def test_missing_source_keeps_previous_published_result(saved_run, tmp_path):
@@ -131,7 +131,7 @@ def test_missing_source_keeps_previous_published_result(saved_run, tmp_path):
     published = storage.load_latest()
     for key in ("run_id", "kpis", "metrics"):
         assert published[key] == before[key]
-    assert report_service.kpis() == saved_run["kpis"]
+    assert storage.load_latest()["kpis"] == saved_run["kpis"]
 
 
 def test_source_stamp_does_not_depend_on_file_mtime(saved_run):
@@ -148,7 +148,7 @@ def test_read_service_sees_newly_published_result(saved_run):
     replacement["run_id"] = "synthetic-new-publication"
     replacement["metrics"]["skor"] = 12.3
     storage.save_result(replacement)
-    assert report_service.metrics()["skor"] == 12.3
+    assert storage.load_latest()["metrics"]["skor"] == 12.3
 
 
 def test_public_report_fields_survive_result_roundtrip(saved_run):

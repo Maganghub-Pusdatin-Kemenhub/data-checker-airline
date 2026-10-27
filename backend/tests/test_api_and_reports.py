@@ -1,11 +1,13 @@
-from contextlib import asynccontextmanager
-from copy import deepcopy
 import importlib
+from subprocess import CompletedProcess
+from unittest.mock import Mock
 
 import pytest
 from fastapi.testclient import TestClient
 
-from services import check_service, report_service
+from db import read, write
+from services import report_service
+import worker
 
 
 @pytest.fixture
@@ -34,7 +36,7 @@ def api_report(flight_records):
             row["dup"] = {"jumlah": 2}
         (valid_rows if record["id"] == "synthetic-valid" else findings).append(row)
     return {
-        "run_id": "synthetic-api-report",
+        "run_id": "00000000-0000-4000-8000-000000000001",
         "kpis": {
             "total": 6, "base": 4, "lengkap": 3, "tidak_lengkap": 1,
             "valid": 1, "tidak_sesuai": 1, "warning": 1, "duplikat": 2,
@@ -51,25 +53,37 @@ def api_report(flight_records):
     }
 
 
-@pytest.fixture(autouse=True)
-def reset_run_status():
-    check_service.end_run()
-    yield
-    check_service.end_run()
-
-
 @pytest.fixture
 def client(api_report, monkeypatch):
-    """Test routes and report queries; startup and job execution have their own tests."""
+    """Exercise HTTP routes with an isolated read adapter, never local MySQL."""
     api_module = importlib.import_module("api.app")
+    monkeypatch.setattr(report_service, "_latest", lambda *args, **kwargs: api_report)
+    state = {"running": False, "pct": 100, "fase": "Selesai",
+             "run_id": api_report["run_id"], "error": None}
+    monkeypatch.setattr(read, "run_status", lambda: state.copy())
+    monkeypatch.setattr(worker.subprocess, "run", Mock(return_value=CompletedProcess(
+        args=[], returncode=0, stdout=f"Published run: {api_report['run_id']}\n", stderr="")))
 
-    @asynccontextmanager
-    async def request_only_lifespan(_app):
-        yield
+    def synthetic_page(mark=None, airline=None, q=None, from_date=None, to_date=None, offset=0, limit=25, **context):
+        """A small read-adapter stub; SQL filtering is checked with MySQL separately."""
+        source = api_report.get("valid_rows", []) if mark == "valid" else api_report.get("findings", [])
+        rows = [r for r in source if
+                (not airline or airline == "Semua Maskapai" or r["airline"] == airline)
+                and (not from_date or r["flt_date"] >= from_date)
+                and (not to_date or r["flt_date"] <= to_date)
+                and (not q or q.lower() in " ".join((r["title"], r["route"], r["airline"])).lower())
+                and (mark != "lengkap" or r["lengkap"])
+                and (mark != "tidak-lengkap" or not r["lengkap"])
+                and (mark != "tidak-sesuai" or r["isi"] == "Tidak Sesuai")
+                and (mark != "warning" or r["isi"] == "Warning")]
+        limit = max(1, min(int(limit or 25), 200))
+        offset = max(0, int(offset or 0))
+        if rows and offset >= len(rows):
+            offset = max(0, len(rows) - limit)
+        return {"rows": rows[offset:offset + limit], "total": len(rows), "offset": offset,
+                "limit": limit, "pages": (len(rows) + limit - 1) // limit if rows else 0}
 
-    monkeypatch.setattr(api_module.app.router, "lifespan_context", request_only_lifespan)
-    monkeypatch.setattr(report_service, "_latest", lambda: api_report)
-    monkeypatch.setattr(check_service, "run_check", lambda **kwargs: deepcopy(api_report))
+    monkeypatch.setattr(read, "findings", synthetic_page)
     with TestClient(api_module.app, raise_server_exceptions=False) as test_client:
         yield test_client
 
@@ -164,20 +178,26 @@ def test_invalid_integer_query_is_rejected(client):
 
 
 def test_unknown_source_is_rejected_without_starting_run(client):
-    assert client.post("/api/runs?source=not-a-real-source").status_code in (400, 422)
-    assert check_service.status()["running"] is False
+    assert client.post("/api/runs?month=2026-08&source=not-a-real-source").status_code == 400
+    for month in ("2026-13", "2026-8", "not-a-month"):
+        assert client.post("/api/runs", params={"month": month}).status_code == 422
+    assert client.get("/api/runs/status").json()["running"] is False
 
 
-def test_busy_run_is_rejected_or_acknowledged_without_releasing_it(client):
-    assert check_service.begin_run()
-    assert client.post("/api/runs").status_code in (202, 409)
-    assert check_service.status()["running"] is True
+def test_busy_run_is_rejected_or_acknowledged_without_releasing_it(client, monkeypatch):
+    def busy(*args, **kwargs):
+        raise write.WorkerBusy("synthetic busy worker")
+    monkeypatch.setattr(worker, "invoke", busy)
+    assert client.post("/api/runs?month=2026-08").status_code == 409
 
 
 def test_manual_run_returns_a_run_reference_and_readable_status(client, api_report):
-    response = client.post("/api/runs")
+    response = client.post("/api/runs?month=2026-08")
     assert response.status_code in (200, 202)
     assert response.json()["run_id"] == api_report["run_id"]
+    command = worker.subprocess.run.call_args.args[0]
+    assert command[-3:] == ["--month", "2026-08", "--hubnet"]
+    assert command[1].endswith("worker.py")
     status = client.get("/api/runs/status").json()
     assert isinstance(status["running"], bool)
     if not status["running"]:
@@ -188,14 +208,11 @@ def test_manual_run_returns_a_run_reference_and_readable_status(client, api_repo
 def test_failed_manual_run_releases_lock_and_keeps_public_result(client, monkeypatch):
     previous = client.get("/api/kpis").json()
 
-    def fail(**kwargs):
+    def fail(*args, **kwargs):
         raise ValueError("synthetic run failure")
 
-    monkeypatch.setattr(check_service, "run_check", fail)
-    assert 500 <= client.post("/api/runs").status_code < 600
-    status = client.get("/api/runs/status").json()
-    assert status["running"] is False
-    assert status["error"]
+    monkeypatch.setattr(worker, "invoke", fail)
+    assert 500 <= client.post("/api/runs?month=2026-08").status_code < 600
     assert client.get("/api/kpis").json() == previous
 
 

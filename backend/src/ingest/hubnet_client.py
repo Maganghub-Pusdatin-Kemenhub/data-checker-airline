@@ -1,6 +1,7 @@
 """Klien HUBNET untuk endpoint penerimaan data penumpang (spec bagian 3.4).
 
-Tidak dipanggil selama pengembangan karena kredensial belum tersedia.
+Dipakai worker bulanan; HUBNET_BASE_URL memilih server lokal atau HUBNET asli.
+Kontrak respons server asli masih perlu diverifikasi saat akses tersedia.
 """
 
 import config
@@ -96,3 +97,37 @@ def fetch_range(dates):
     for d in dates:
         out.extend(fetch_pax(d))
     return out
+
+
+def fetch_month(month):
+    """Development monthly-file contract. No automatic pagination fallback."""
+    from etl_trace import current, span
+
+    trace = current()
+    headers = {"X-ETL-Trace-ID": trace.trace_id} if trace else {}
+    with span("extract.http.client.open"):
+        client = _client()
+    try:
+        with span("extract.http.request_headers"):
+            response = client.send(client.build_request(
+                "POST", "/nle-udara/get-data-pax-airlines", data={"month": month}, headers=headers),
+                stream=True)
+        try:
+            with span("extract.http.status"):
+                response.raise_for_status()
+            with span("extract.http.body") as info:
+                response.read()
+                info["bytes"] = len(response.content)
+            with span("extract.json.decode"):
+                records = response.json()
+            with span("extract.source.shape") as info:
+                if not isinstance(records, list) or not records or not all(isinstance(r, dict) for r in records):
+                    raise ResponsTidakLengkap("Berkas bulanan harus berupa array objek yang tidak kosong.")
+                info["count"] = len(records)
+            return records
+        finally:
+            with span("extract.http.response.close"):
+                response.close()
+    finally:
+        with span("extract.http.client.close"):
+            client.close()

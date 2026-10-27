@@ -27,6 +27,8 @@ Keputusan yang menyertai kontrak ini:
   dan aturan domain akan membacanya sebagai "detail tidak dikirim".
 """
 
+from etl_trace import action, span
+
 import json
 
 import pandas as pd
@@ -72,6 +74,7 @@ def _kerangka_kosong():
     return df[KOLOM + [c + "_N" for c in NUM_COLS]]
 
 
+@action("ingest.file_loader.normalize")
 def normalize(records):
     """Ubah daftar record dari sumber mana pun menjadi tabel kerja.
 
@@ -79,46 +82,61 @@ def normalize(records):
     memutuskan apakah sumber layak diperiksa. Keputusan itu ada di
     `periksa_siap_diperiksa()`.
     """
-    if records is None:
-        return _kerangka_kosong()
-    if not isinstance(records, (list, tuple)):
-        raise SumberError(
-            f"Sumber harus berupa daftar record, bukan {type(records).__name__}."
-        )
-    if len(records) == 0:
-        return _kerangka_kosong()
-    if not all(isinstance(r, dict) for r in records):
-        raise SumberError("Setiap record sumber harus berupa objek.")
+    with span("ingest.file_loader.normalize.check_records_is_none"):
+        if records is None:
+            return _kerangka_kosong()
+    with span("ingest.file_loader.normalize.check_not_isinstance_records_list_tuple"):
+        if not isinstance(records, (list, tuple)):
+            raise SumberError(
+                f"Sumber harus berupa daftar record, bukan {type(records).__name__}."
+            )
+    with span("ingest.file_loader.normalize.check_len_records_0"):
+        if len(records) == 0:
+            return _kerangka_kosong()
+    with span("ingest.file_loader.normalize.check_not_all_isinstance_r_dict_for_r_in_records"):
+        if not all(isinstance(r, dict) for r in records):
+            raise SumberError("Setiap record sumber harus berupa objek.")
 
-    df = pd.DataFrame(list(records)).rename(columns=RENAME)
+    with span("ingest.file_loader.normalize.df"):
+        df = pd.DataFrame(list(records)).rename(columns=RENAME)
 
-    kembar = df.columns[df.columns.duplicated()].tolist()
-    if kembar:
-        raise SumberError(
-            "Sumber memuat kolom ganda setelah pemetaan ejaan: " + ", ".join(kembar)
-        )
+    with span("ingest.file_loader.normalize.kembar"):
+        kembar = df.columns[df.columns.duplicated()].tolist()
+    with span("ingest.file_loader.normalize.check_kembar"):
+        if kembar:
+            raise SumberError(
+                "Sumber memuat kolom ganda setelah pemetaan ejaan: " + ", ".join(kembar)
+            )
 
-    hilang = [c for c in WAJIB if c not in df.columns]
-    if hilang:
-        raise SumberError(
-            "Kolom wajib tidak ada pada sumber: " + ", ".join(hilang)
-        )
+    with span("ingest.file_loader.normalize.hilang"):
+        hilang = [c for c in WAJIB if c not in df.columns]
+    with span("ingest.file_loader.normalize.check_hilang"):
+        if hilang:
+            raise SumberError(
+                "Kolom wajib tidak ada pada sumber: " + ", ".join(hilang)
+            )
 
-    for c in OPSIONAL:
-        if c not in df.columns:
-            df[c] = None
+    with span("ingest.file_loader.normalize.loop_c"):
+        for c in OPSIONAL:
+            if c not in df.columns:
+                df[c] = None
 
     # Hanya kolom kontrak yang dibawa; kolom lain tidak dipakai pemeriksaan dan
     # dibuang supaya dua sumber menghasilkan bentuk yang identik.
-    df = df[KOLOM].reset_index(drop=True)
+    with span("ingest.file_loader.normalize.df_11"):
+        df = df[KOLOM].reset_index(drop=True)
     # format="mixed": tiap nilai diurai sendiri, tanpa menebak satu format untuk
     # seluruh kolom. Nilai yang tidak terbaca menjadi NaT.
-    df["FLT_DATE"] = pd.to_datetime(df["FLT_DATE"], errors="coerce", format="mixed")
-    for c in NUM_COLS:
-        df[c + "_N"] = pd.to_numeric(df[c], errors="coerce")
+    with span("ingest.file_loader.normalize.df_flt_date"):
+        df["FLT_DATE"] = pd.to_datetime(df["FLT_DATE"], errors="coerce", format="mixed")
+    with span("ingest.file_loader.normalize.loop_c_13"):
+        for c in NUM_COLS:
+            with span("normalize.numeric." + c, count=len(df)):
+                df[c + "_N"] = pd.to_numeric(df[c], errors="coerce")
     return df[KOLOM + [c + "_N" for c in NUM_COLS]]
 
 
+@action("ingest.file_loader.periksa_siap_diperiksa")
 def periksa_siap_diperiksa(df, asal="sumber"):
     """Tolak tabel yang tidak mungkin diperiksa, dengan alasan yang jelas.
 
@@ -126,16 +144,21 @@ def periksa_siap_diperiksa(df, asal="sumber"):
     Pemeriksaan tidak dijalankan di atas tabel kosong atau tabel tanpa tanggal
     terbaca: keduanya hanya akan gagal lebih dalam dengan pesan yang kabur.
     """
-    if df.empty:
-        raise SumberKosong(f"{asal} tidak berisi record.")
-    if not df["FLT_DATE"].notna().any():
-        raise SumberKosong(f"{asal} tidak memuat satu pun FLT_DATE yang dapat diurai.")
+    with span("ingest.file_loader.periksa_siap_diperiksa.check_df_empty"):
+        if df.empty:
+            raise SumberKosong(f"{asal} tidak berisi record.")
+    with span("ingest.file_loader.periksa_siap_diperiksa.check_not_df_flt_date_notna_any"):
+        if not df["FLT_DATE"].notna().any():
+            raise SumberKosong(f"{asal} tidak memuat satu pun FLT_DATE yang dapat diurai.")
     return df
 
 
+@action("ingest.file_loader.load")
 def load(path):
     """Baca ekspor JSON lalu normalkan. Berkas sumber tidak pernah diubah."""
-    with open(path, encoding="utf-8") as berkas:
-        isi = json.load(berkas)
-    df = normalize(isi)
+    with span("ingest.file_loader.load.with_open"):
+        with open(path, encoding="utf-8") as berkas:
+            isi = json.load(berkas)
+    with span("ingest.file_loader.load.df"):
+        df = normalize(isi)
     return periksa_siap_diperiksa(df, asal=f"Berkas sumber {path}")

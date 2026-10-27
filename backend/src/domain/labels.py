@@ -1,8 +1,11 @@
+from etl_trace import action
+
 from domain.spec_rules import FORMAT_FLAGS, MISS_FLAGS, WARN_FLAGS
 
 KEY = ["FLT_NUMBER", "FLT_DATE", "ORI", "DEST"]
 
 
+@action("domain.labels.classify")
 def classify(F):
     """Hitung dua penanda per rekaman.
 
@@ -25,5 +28,6 @@ def classify(F):
     return F
 
 
+@action("domain.labels.duplicate_mask")
 def duplicate_mask(df):
     return df.groupby(KEY)["id"].transform("size") > 1

@@ -1,3 +1,5 @@
+from etl_trace import action
+
 import pandas as pd
 
 from domain.findings import PRIORITY
@@ -93,6 +95,7 @@ def _all_group_metrics(metric_counts):
     return {**_values(metric_counts), "metric_counts": metric_counts}
 
 
+@action("domain.scorecard.build")
 def build(df, F, nat=None):
     """Tabel mutu per maskapai + rincian flag + kode kebangsaan paling sering salah.
 
@@ -175,6 +178,7 @@ def _nationality_top(df, nat, airlines, top_n=5):
     )
 
 
+@action("domain.scorecard.global_metrics")
 def global_metrics(df, F):
     """Empat skor Rincian Skor: satu skor per penanda.
 
@@ -189,6 +193,7 @@ def global_metrics(df, F):
     return _all_group_metrics(metric_counts)
 
 
+@action("domain.scorecard.daily")
 def daily(df, F):
     day = df["FLT_DATE"].dt.date
     base = ~F["DUP"]
@@ -238,6 +243,7 @@ GRID_INT = ["total", "pax", "lengkap", "tidak_lengkap", "valid", "tidak_sesuai",
             "warning", "duplikat"]
 
 
+@action("domain.scorecard.daily_by_airline")
 def daily_by_airline(df, F):
     """Deret harian per maskapai: kolom sama seperti daily() plus kolom airline
     dan jumlah per flag tiap hari (bahan kartu kemunculan masalah per hari).

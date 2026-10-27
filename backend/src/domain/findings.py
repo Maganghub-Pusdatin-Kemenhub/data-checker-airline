@@ -1,3 +1,5 @@
+from etl_trace import action
+
 import pandas as pd
 
 from domain.labels import KEY
@@ -80,6 +82,7 @@ def _kirim_wib(ref_id):
         return ""
 
 
+@action("domain.findings._peta_nat")
 def _peta_nat(nat):
     """idx baris -> entri rincian kebangsaan apa adanya, daftar kode bukan
     ISO2, dan jumlah angka yang terurai. Dihitung sekali per build."""
@@ -102,6 +105,7 @@ def _peta_nat(nat):
     return peta
 
 
+@action("domain.findings._peta_dup")
 def _peta_dup(df, F):
     """idx baris ganda -> jumlah kiriman dan daftar kiriman urut id, untuk
     dibandingkan di blok teknis panel."""
@@ -160,6 +164,7 @@ def _baris(row, Fsub, idx, nat_peta, dup_peta, dengan_teknis=True):
     return out
 
 
+@action("domain.findings.build")
 def build(df, F, nat=None):
     """Baris bermasalah ATAU tercatat ganda, dengan blok teknis.
 
@@ -182,6 +187,7 @@ def build(df, F, nat=None):
     return out, {str(k): int(v) for k, v in totals.items()}
 
 
+@action("domain.findings.build_valid")
 def build_valid(df, F, nat=None):
     """Baris bersih total: LENGKAP dan penanda Isi "Valid", untuk tab Valid.
 
@@ -200,6 +206,7 @@ def build_valid(df, F, nat=None):
             for idx, row in sub.iterrows()]
 
 
+@action("domain.findings.sample")
 def sample(rows, per_airline=20):
     """Maksimal N baris pertama per maskapai, untuk snapshot dan berkas riwayat.
 

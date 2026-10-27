@@ -112,7 +112,7 @@ def test_worker_failure_records_failure_without_exposing_source_message(monkeypa
             if stage == "source":
                 raise error
             return make_frame()
-        def isolated_run(month, load_frame):
+        def isolated_run(month, load_frame, **kwargs):
             return original_run(month, load, connect=lambda: conn)
         monkeypatch.setattr(worker, "run", isolated_run)
         assert worker.main(["--month", "2026-08", "--file", "synthetic.json"]) == 1
@@ -121,7 +121,9 @@ def test_worker_failure_records_failure_without_exposing_source_message(monkeypa
         assert f"Worker gagal ({type(error).__name__})" in output.err
         assert "secret-in-" not in output.err
         assert "Published run:" not in output.out
-        fail.assert_called_once_with(conn, "attempt", type(error).__name__)
+        fail.assert_called_once()
+        assert fail.call_args.args[0].conn is conn
+        assert fail.call_args.args[1:] == ("attempt", type(error).__name__)
         conn.close.assert_called_once()
 
 

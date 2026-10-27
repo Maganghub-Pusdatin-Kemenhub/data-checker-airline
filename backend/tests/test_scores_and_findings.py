@@ -204,7 +204,7 @@ def test_daily_rollup_uses_the_metric_eligible_population(classified_flights, mo
     from services import report_service
 
     df, flags, _ = classified_flights
-    monkeypatch.setattr(report_service, "_latest", lambda: {"daily": scorecard.daily(df, flags)})
+    monkeypatch.setattr(report_service, "_latest", lambda *args, **kwargs: {"daily": scorecard.daily(df, flags)})
     month = report_service.trends("month")[0]
     assert month["kelengkapan"] == scorecard.global_metrics(df, flags)["kelengkapan"]
     assert month["metric_counts"] == scorecard.global_metrics(df, flags)["metric_counts"]
@@ -221,7 +221,7 @@ def test_conformity_rollup_excludes_records_with_no_checkable_input(make_record,
                                    AIRCRAFT_HOUR=None, PASSENGER_SEAT=None,
                                    PASSENGER=None, PASSENGER_DETAIL=None))
     df, flags, _ = evaluate(records)
-    monkeypatch.setattr(report_service, "_latest", lambda: {"daily": scorecard.daily(df, flags)})
+    monkeypatch.setattr(report_service, "_latest", lambda *args, **kwargs: {"daily": scorecard.daily(df, flags)})
     month = report_service.trends("month")[0]
     assert month["kesesuaian"] == 50.0
     assert month["metric_counts"]["kesesuaian"] == {"passed": 1, "eligible": 2}
