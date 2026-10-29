@@ -1,38 +1,59 @@
-# data-checker-airline
-Data Checker merupakan aplikasi berbasis website yang berfungsi sebagai processing dan analysis engine untuk melakukan pemeriksaan, pengolahan, dan analisis terhadap data penerbangan yang diterima dari sumber data tertentu.  Sistem tidak dirancang sebagai tempat penyimpanan atau pengelolaan data penerbangan. test
+# Data Checker Airline
 
-## Cara menjalankan server
+Dashboard untuk memeriksa kualitas data penumpang penerbangan dari HUBNET. Hasilnya membantu pembaca melihat data yang belum lengkap, isi yang tidak sesuai aturan, nilai yang perlu diperiksa, dan duplikat.
 
-1. Pasang dependensi:
-   `pip install -r backend/requirements.txt`
-2. Pastikan berkas ekspor JSON sudah ada di folder `backend/data/`.
-3. Jalankan server:
-   `uvicorn api.app:app --app-dir backend/src --port 8000` atau `python -m uvicorn api.app:app --app-dir backend/src --port 8000`
-4. Buka `http://localhost:8000` di peramban.
+## Cara kerja
 
-Server menyatukan dasbor dan API dalam satu alamat. Saat mulai, server selalu
-membangun data terlebih dahulu (kurang lebih 1 menit), jadi tunggu sebentar
-sebelum membuka alamatnya. Tombol Jalankan Pengecekan
-menjalankan pemeriksaan nyata melalui server dan teks Insight Otomatis serta
-Analisis diperbarui setiap kali dijalankan. Jika server tidak berjalan, dasbor
-tetap tampil memakai snapshot terakhir yang tersimpan di repositori.
+Data ditarik per bulan melalui HTTP, diperiksa oleh worker Python, lalu diterbitkan ke MySQL. API membaca hasil tersebut dan menyajikannya ke dashboard di browser. Pengguna membaca hasil yang sudah terbit tanpa menjalankan pemeriksaan ulang.
 
-## Cara membangun data (opsional)
+Setiap rekaman memiliki dua penanda: **Kelengkapan** dan **Isi**. Duplikat dihitung terpisah. Skor merangkum Kelengkapan, Kesesuaian, Kewajaran, dan Keunikan; rincian aturannya ada di [persyaratan sistem](docs/requirements.md).
 
-Bagian ini tidak wajib; server sudah membangun data sendiri saat dijalankan.
+## Status
 
-Prasyarat: Python dan pip.
+| Status | Bagian sistem |
+| --- | --- |
+| Sudah ada | Worker bulanan, penyimpanan hasil dan versi di MySQL, API, serta dashboard. Simulasi lokal memakai fake HUBNET, yaitu server uji yang menyediakan data dari berkas ekspor. |
+| Direncanakan | ETL otomatis melalui penjadwal, API yang hanya membaca hasil, dan deployment Docker/container. |
+| Belum diputuskan | Penjadwal produksi, penempatan layanan, dan pengaturan operasional produksi. |
 
-1. Pasang dependensi:
-   `pip install -r backend/requirements.txt`
-2. Letakkan berkas ekspor JSON dari HUBNET di folder `backend/data/`,
-   atau arahkan `DATA_FILE` di `backend/.env` ke lokasi berkas tersebut.
-3. Bangun hasil dan snapshot dasbor:
-   `python backend/jobs/export_snapshot.py`
-4. Buka `frontend/index.html` di peramban.
+Rincian API HUBNET asli masih perlu diperiksa. Sasaran waktu muat dashboard kurang dari 10 detik juga perlu diuji saat ETL dan pengguna berjalan bersamaan. Simulasi lokal belum membuktikan kesiapan produksi.
 
-Langkah 3 memeriksa data, menyimpan hasil ke `backend/results/`, dan memperbarui
-snapshot dasbor di `frontend/assets/js/dashboard-data.js`. Snapshot terbaru sudah
-disertakan di repositori, jadi untuk sekadar melihat dasbor cukup buka
-`frontend/index.html` tanpa menjalankan Python.
- gua uji coba
+## Menjalankan
+
+Butuh MySQL 8.4 dengan lima tabel dari `backend/src/db/schema.sql`, dan kredensial di `backend/.env`.
+
+```powershell
+pip install -r backend/requirements.txt
+```
+
+Tiga terminal, semuanya dari akar repo.
+
+Terminal 1, sumber uji:
+
+```powershell
+python backend/dev/fake_hubnet.py --port 8100 --month-file "2026-08=backend/data/dummy_passanger_airlines_export_202508.json"
+```
+
+Terminal 2, API dan halaman:
+
+```powershell
+uvicorn api.app:app --app-dir backend/src --port 8000
+```
+
+Terminal 3, terbitkan satu bulan:
+
+```powershell
+python backend/src/worker.py --month 2026-08 --hubnet
+```
+
+Buka `http://127.0.0.1:8000/`. Dashboard mengambil data melalui API; berkas JSON lokal hanya menjadi sumber server uji.
+
+## Dokumentasi
+
+| Dokumen | Isi |
+| --- | --- |
+| [Desain sistem](docs/design.md) | Proses yang berjalan, alur data bulanan, kontrak API, penyimpanan, status, dan keputusan yang masih terbuka. |
+| [Aturan pemeriksaan](docs/requirements.md) | Dua penanda, duplikat, metrik, dan rumus skor. |
+| [Panduan menjalankan](docs/runbook.md) | Persiapan lingkungan, perintah per langkah, dan penanganan kegagalan. |
+| [Arsitektur C4](docs/c4-arsitektur-target.md) | Hubungan sistem sampai tingkat fungsi, dengan rujukan berkas kode. |
+| [Panduan arsitektur dan cara kerja](docs/arsitektur-dan-cara-kerja-sistem-fix.html) | Penjelasan bergambar untuk pembaca yang belum mengenal sistem. |

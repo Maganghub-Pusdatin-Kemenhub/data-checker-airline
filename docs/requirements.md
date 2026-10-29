@@ -1,6 +1,8 @@
 # Aturan Pemeriksaan dan Pelabelan
 
-**Status snapshot: 27 Oktober 2026.** Ini mendokumentasikan aturan pemeriksaan yang dipakai kode saat ini. Sumber aturan resmi adalah *Application Integration Guidelines for Airlines Version 7.1*, bagian 3.2 (Data Penumpang). Warning kewajaran dibedakan dari pelanggaran yang memang tertulis dalam pedoman.
+Dokumen ini menjadi satu-satunya rujukan definisi penanda, metrik, dan rumus skor. Setiap rekaman memiliki penanda Kelengkapan dan Isi; duplikat dihitung terpisah. Istilah Valid, Tidak Sesuai, Warning, dan Tidak Dinilai mengikuti definisi di bawah, bukan penilaian bebas pembaca.
+
+Sumber aturan resmi adalah *Application Integration Guidelines for Airlines Version 7.1*, bagian 3.2 (Data Penumpang). Warning kewajaran dibedakan dari pelanggaran yang memang tertulis dalam pedoman. Aturan di bawah berlaku pada kode saat ini; status implementasi dan target operasi dicatat di [desain sistem](design.md), dan cara menguji aturan ada di [panduan pengujian](testing.md).
 
 ## Field dan aturan tertulis
 
