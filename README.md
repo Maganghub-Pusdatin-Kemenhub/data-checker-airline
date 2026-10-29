@@ -25,7 +25,7 @@ Rincian API HUBNET asli masih perlu diperiksa. Sasaran waktu muat dashboard kura
 - Python dan pip.
 - MySQL 8.4 yang sudah berjalan, dengan lima tabel dari `backend/src/db/schema.sql`. Server MySQL **tidak** ikut di `backend/requirements.txt`; `pip install` hanya memasang drivernya, `mysql-connector-python`. Tanpa server yang hidup, API gagal terhubung dan dashboard kosong.
 - Kredensial `MYSQL_HOST`, `MYSQL_PORT`, `MYSQL_DATABASE`, `MYSQL_USER`, dan `MYSQL_PASSWORD` di `backend/.env`.
-- Berkas ekspor di `backend/data/`, dipakai fake HUBNET sebagai sumber uji.
+- Berkas ekspor di `backend/data/`, dipakai fake HUBNET sebagai sumber uji (karena ini masuk gitignore jadi harus taro manual)
 
 Pasang dependensi Python:
 
