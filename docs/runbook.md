@@ -55,4 +55,3 @@ Lihat `backend/results/etl-traces/`. Cocokkan trace_id worker/sumber dan run_id 
 - Run terputus dipulihkan di bawah lock oleh worker berikutnya. Semua versi disimpan; tidak ada retensi/penghapusan otomatis.
 - Bulan/versi/detail tidak ada: 404. Parameter bulan salah: 422. MySQL tidak tersedia: 503 dan tampilan kosong/galat. Jangan memakai latest.json atau snapshot untuk menyembunyikan kegagalan.
 
-Kontrak sumber ini masih kontrak pengembangan. Sebelum memakai HUBNET asli, verifikasi bentuk respons dan file bulanan, autentikasi, kelengkapan, batas transfer dan aturan kiriman ulang. Angka kinerja lokal dicatat di [testing.md](testing.md); belum menjadi SLA produksi.
