@@ -1,17 +1,17 @@
 """Portable boundary checks; actual InnoDB behavior is tested separately."""
 
 import argparse
-from datetime import date
 import hashlib
 import json
+from datetime import date
 from unittest.mock import Mock
 
 import pandas as pd
 import pytest
 
+import worker
 from db import write
 from pipeline import reports, rows
-import worker
 
 
 def test_payload_identity_duplicate_evidence_and_summary(flight_records, make_frame):
@@ -67,6 +67,74 @@ def test_month_validation_preserves_unreadable_rows(make_frame, make_record):
     for invalid in ("2026-8", "2026-13", "2026-08-01"):
         with pytest.raises(argparse.ArgumentTypeError):
             worker.parse_month(invalid)
+
+
+def test_start_run_accepts_a_canonical_caller_uuid(monkeypatch):
+    conn = Mock()
+    calls = []
+    monkeypatch.setattr(write, "assert_lock", Mock())
+    monkeypatch.setattr(write, "execute", lambda c, sql, params=(): calls.append((sql, params)) or [])
+    run_id = write.start_run(conn, date(2026, 8, 1), "hubnet", "00000000-0000-4000-8000-000000000001")
+    assert run_id == "00000000-0000-4000-8000-000000000001"
+    insert = next((sql, params) for sql, params in calls if "INSERT INTO runs" in sql)
+    assert insert[1][:3] == (run_id, date(2026, 8, 1), "hubnet")
+    conn.commit.assert_called_once()
+
+
+def test_start_run_rejects_an_invalid_caller_uuid_without_insert(monkeypatch):
+    conn = Mock()
+    calls = []
+    monkeypatch.setattr(write, "assert_lock", Mock())
+    monkeypatch.setattr(write, "execute", lambda c, sql, params=(): calls.append(sql) or [])
+    with pytest.raises(ValueError, match="UUID"):
+        write.start_run(conn, date(2026, 8, 1), "hubnet", "not-a-uuid")
+    assert not any("INSERT INTO runs" in sql for sql in calls)
+    conn.commit.assert_not_called()
+
+
+def test_run_id_replay_returns_existing_terminal_run_without_recomputing(monkeypatch):
+    from contextlib import nullcontext
+
+    conn, load = Mock(), Mock()
+    monkeypatch.setattr(write, "worker_lock", lambda c: nullcontext())
+    existing = {"run_id": "00000000-0000-4000-8000-000000000001", "month": "2026-08",
+                "status": "failed", "phase": "Gagal", "pct": 5, "error": "ValueError"}
+    get_run = Mock(return_value=existing)
+    recover = Mock()
+    start = Mock()
+    monkeypatch.setattr(write, "get_run", get_run)
+    monkeypatch.setattr(write, "recover_interrupted", recover)
+    monkeypatch.setattr(write, "start_run", start)
+    with pytest.raises(write.RunAlreadyExists) as exc:
+        worker.run(date(2026, 8, 1), load, source="hubnet", connect=lambda: conn,
+                   run_id=existing["run_id"])
+    assert exc.value.run == existing
+    get_run.assert_called_once_with(conn, existing["run_id"])
+    recover.assert_not_called()
+    start.assert_not_called()
+    load.assert_not_called()
+    conn.close.assert_called_once()
+
+
+def test_run_id_replay_marks_unlocked_running_row_failed_then_returns_it(monkeypatch):
+    from contextlib import nullcontext
+
+    conn, load = Mock(), Mock()
+    run_id = "00000000-0000-4000-8000-000000000002"
+    monkeypatch.setattr(write, "worker_lock", lambda c: nullcontext())
+    get_run = Mock(side_effect=[
+        {"run_id": run_id, "month": "2026-08", "status": "running", "phase": "Memuat sumber", "pct": 5, "error": None},
+        {"run_id": run_id, "month": "2026-08", "status": "failed", "phase": "Terputus", "pct": 5, "error": "Worker sebelumnya terputus sebelum publikasi."},
+    ])
+    monkeypatch.setattr(write, "get_run", get_run)
+    recover = Mock()
+    monkeypatch.setattr(write, "recover_interrupted", recover)
+    with pytest.raises(write.RunAlreadyExists) as exc:
+        worker.run(date(2026, 8, 1), load, source="hubnet", connect=lambda: conn, run_id=run_id)
+    assert exc.value.run["status"] == "failed"
+    recover.assert_called_once_with(conn)
+    load.assert_not_called()
+    conn.close.assert_called_once()
 
 
 def test_worker_busy_does_not_load_or_create_run(monkeypatch):

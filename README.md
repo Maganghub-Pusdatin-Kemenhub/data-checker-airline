@@ -1,66 +1,141 @@
 # Data Checker Airline
 
-Dashboard untuk memeriksa kualitas data penumpang penerbangan dari HUBNET. Hasilnya membantu pembaca melihat data yang belum lengkap, isi yang tidak sesuai aturan, nilai yang perlu diperiksa, dan duplikat.
+Data Checker Airline memeriksa kualitas data penumpang penerbangan setiap bulan.
+Worker menarik data satu bulan dari HUBNET, memeriksa setiap rekaman, lalu
+menerbitkan satu versi hasil ke MySQL. Browser memuat berkas frontend, lalu
+membaca hasil itu melalui API baca. Filter di dashboard hanya membaca hasil yang
+sudah terbit; filter tidak menjalankan pemeriksaan ulang.
 
-## Cara kerja
+Berkas frontend hanya berisi HTML, CSS, dan JavaScript tanpa build step. Berkas
+itu tidak menyimpan data. Setiap angka diambil dari API saat halaman dibuka.
 
-Data ditarik per bulan melalui HTTP, diperiksa oleh worker Python, lalu diterbitkan ke MySQL. API membaca hasil tersebut dan menyajikannya ke dashboard di browser. Pengguna membaca hasil yang sudah terbit tanpa menjalankan pemeriksaan ulang.
+Setiap rekaman mendapat dua penanda: Kelengkapan dan Isi. Duplikat dihitung
+terpisah. Skor merangkum empat metrik: Kelengkapan, Kesesuaian, Kewajaran, dan
+Keunikan. Aturan lengkapnya ada di [aturan pemeriksaan](docs/requirements.md).
 
-Setiap rekaman memiliki dua penanda: **Kelengkapan** dan **Isi**. Duplikat dihitung terpisah. Skor merangkum Kelengkapan, Kesesuaian, Kewajaran, dan Keunikan; rincian aturannya ada di [persyaratan sistem](docs/requirements.md).
+## Menjalankan di laptop
 
-## Status
+Panduan ini menjalankan satu bulan penuh di satu laptop. Panduan ini memakai
+ekspor contoh, bukan HUBNET asli.
 
-| Status | Bagian sistem |
-| --- | --- |
-| Sudah ada | Worker bulanan, penyimpanan hasil dan versi di MySQL, API, serta dashboard. Simulasi lokal memakai fake HUBNET, yaitu server uji yang menyediakan data dari berkas ekspor. |
-| Direncanakan | ETL otomatis melalui penjadwal, API yang hanya membaca hasil, dan deployment Docker/container. |
-| Belum diputuskan | Penjadwal produksi, penempatan layanan, dan pengaturan operasional produksi. |
+### Yang dibutuhkan
 
-Rincian API HUBNET asli masih perlu diperiksa. Sasaran waktu muat dashboard kurang dari 10 detik juga perlu diuji saat ETL dan pengguna berjalan bersamaan. Simulasi lokal belum membuktikan kesiapan produksi.
+- Python 3.12 dan pip.
+- MySQL 8.4 LTS yang berjalan, dengan lima tabel dari `backend/src/db/schema.sql`:
+  `runs`, `flights`, `flags`, `nationality_entries`, `summaries`. Server MySQL
+  tidak termasuk `backend/requirements.txt`; pip hanya memasang drivernya.
+- Berkas `backend/.env`, disalin dari `backend/.env.example`. Untuk simulasi, isi
+  `MYSQL_*`, lalu setel `HUBNET_BASE_URL=http://127.0.0.1:8100`,
+  `HUBNET_USER=simulasi`, dan `HUBNET_PASS=simulasi`. Biarkan
+  `SIMULATION_MODE=false`.
+- Berkas ekspor di `backend/data/`. Berkas ini masuk gitignore, jadi taruh manual.
 
-## Menjalankan
-
-**Yang dibutuhkan**
-
-- Python dan pip.
-- MySQL 8.4 yang sudah berjalan, dengan lima tabel dari `backend/src/db/schema.sql`. Server MySQL **tidak** ikut di `backend/requirements.txt`; `pip install` hanya memasang drivernya, `mysql-connector-python`. Tanpa server yang hidup, API gagal terhubung dan dashboard kosong.
-- Kredensial `MYSQL_HOST`, `MYSQL_PORT`, `MYSQL_DATABASE`, `MYSQL_USER`, dan `MYSQL_PASSWORD` di `backend/.env`.
-- Berkas ekspor di `backend/data/`, dipakai fake HUBNET sebagai sumber uji (karena ini masuk gitignore jadi harus taro manual)
-
-Pasang dependensi Python:
+Pasang dependensi:
 
 ```powershell
 pip install -r backend/requirements.txt
 ```
 
-Tiga terminal, semuanya dari akar repo.
+### Arti variabel layanan ETL
 
-Terminal 1, sumber uji:
+Panduan ini hanya menjelaskan variabel `ETL_*`, karena kelompok itu yang mengatur
+layanan kendali dan paling mudah salah setel. Kelompok lain (`HUBNET_*`,
+`MYSQL_*`, `DATA_FILE`, `FRONTEND_ORIGINS`, `SIMULATION_MODE`) memakai nilai
+bawaan di `backend/.env.example`.
+
+| Variabel | Arti | Nilai simulasi |
+| --- | --- | --- |
+| `ETL_BASE_URL` | Alamat layanan ETL yang dipanggil CLI dan API baca. | `http://127.0.0.1:8001` |
+| `ETL_CONTROL_TOKEN` | Token bersama untuk perintah ETL. Cara membuatnya ada di bawah. | hasil `token_hex` |
+| `ETL_LISTEN_HOST`, `ETL_LISTEN_PORT` | Alamat bind layanan ETL. | `127.0.0.1`, `8001` |
+| `ETL_START_TIMEOUT_SECONDS` | Lama layanan ETL menunggu worker mengonfirmasi run. Lewat batas ini layanan menjawab HTTP 504. | `20` |
+| `ETL_REQUEST_TIMEOUT_SECONDS` | Batas waktu satu permintaan HTTP dari CLI dan API baca. | `30` |
+| `ETL_POLL_INTERVAL_SECONDS` | Jeda antar pemeriksaan status run di CLI. | `1` |
+| `ETL_RUN_TIMEOUT_SECONDS` | Batas total tunggu satu run di CLI. Timeout tidak membatalkan worker. | `3600` |
+
+### Membuat token ETL
+
+`backend/.env.example` sengaja mengosongkan `ETL_CONTROL_TOKEN`. Buat satu nilai
+acak dengan perintah ini:
+
+```powershell
+python -c "import secrets; print(secrets.token_hex(32))"
+```
+
+Perintah ini mencetak 64 karakter heksadesimal. Salin hasilnya ke
+`ETL_CONTROL_TOKEN` di `backend/.env`.
+
+Pakai nilai yang sama pada API baca, layanan ETL, dan CLI. Token hanya dibaca
+proses backend; browser tidak pernah menerimanya.
+
+Untuk mengganti token, buat nilai baru, ganti di `backend/.env`, lalu jalankan
+ulang API baca, layanan ETL, dan CLI. Ketiga proses membaca token saat mulai.
+
+Kalau token kosong, layanan ETL menolak setiap perintah dengan HTTP 503 dan CLI
+berhenti dengan kode keluar 2. Kalau token tidak cocok, layanan ETL menjawab
+HTTP 401.
+
+### Lima proses
+
+Pemisahan proses membuat jalur lokal memakai lima terminal. Jalankan semua
+perintah dari akar repo.
+
+**Terminal 1, sumber uji:**
 
 ```powershell
 python backend/dev/fake_hubnet.py --port 8100 --month-file "2026-08=backend/data/dummy_passanger_airlines_export_202508.json"
 ```
 
-Terminal 2, API dan halaman:
+Pemetaan `--month-file YYYY-MM=PATH` harus eksplisit. Semua tanggal di ekspor
+contoh adalah Agustus 2026, walaupun nama berkas memuat 202508.
+
+**Terminal 2, layanan kendali ETL:**
 
 ```powershell
-uvicorn api.app:app --app-dir backend/src --port 8000
+uvicorn api.etl_app:app --app-dir backend/src --host 127.0.0.1 --port 8001
 ```
 
-Terminal 3, terbitkan satu bulan:
+**Terminal 3, API baca:**
 
 ```powershell
-python backend/src/worker.py --month 2026-08 --hubnet
+uvicorn api.app:app --app-dir backend/src --host 127.0.0.1 --port 8000
 ```
 
-Buka `http://127.0.0.1:8000/`. Dashboard mengambil data melalui API; berkas JSON lokal hanya menjadi sumber server uji.
+**Terminal 4, server berkas frontend:**
+
+```powershell
+python -m http.server 8080 --bind 127.0.0.1 --directory frontend
+```
+
+**Terminal 5, terbitkan satu bulan:**
+
+```powershell
+python backend/src/trigger_etl.py --month 2026-08
+```
+
+Buka `http://127.0.0.1:8080/`. Dashboard meminta data ke
+`http://localhost:8000`. Origin itu harus tercantum di `FRONTEND_ORIGINS`.
+
+Kalau satu langkah gagal, lihat [panduan menjalankan](docs/runbook.md). Panduan
+itu memuat arti kode keluar dan cara pemulihan.
+
+## Status
+
+| Status | Bagian sistem |
+| --- | --- |
+| Sudah ada | Worker bulanan, lima tabel MySQL, API baca, layanan kendali ETL, CLI pemicu, fake HUBNET, dan berkas frontend. Satu run Agustus 2026 sudah berjalan dari sumber HTTP sampai browser. |
+| Direncanakan | Tugas Task Scheduler yang memanggil CLI, dan deployment Docker/container. |
+| Belum diputuskan | Parameter jadwal, penempatan layanan produksi, akses jaringan, pencadangan, dan aturan operasi. |
+
+Kontrak HUBNET asli belum diverifikasi. Simulasi lokal tidak membuktikan
+kesiapan produksi.
 
 ## Dokumentasi
 
 | Dokumen | Isi |
 | --- | --- |
-| [Desain sistem](docs/design.md) | Proses yang berjalan, alur data bulanan, kontrak API, penyimpanan, status, dan keputusan yang masih terbuka. |
+| [Desain sistem](docs/design.md) | Batas proses, alur data bulanan, kontrak API, penyimpanan, status, dan keputusan terbuka. |
 | [Aturan pemeriksaan](docs/requirements.md) | Dua penanda, duplikat, metrik, dan rumus skor. |
-| [Panduan menjalankan](docs/runbook.md) | Persiapan lingkungan, perintah per langkah, dan penanganan kegagalan. |
+| [Panduan menjalankan](docs/runbook.md) | Arti kode keluar, bukti uji, trace ETL, dan pemulihan. |
 | [Arsitektur C4](docs/c4-arsitektur-target.md) | Hubungan sistem sampai tingkat fungsi, dengan rujukan berkas kode. |
 | [Panduan arsitektur dan cara kerja](docs/arsitektur-dan-cara-kerja-sistem-fix.html) | Penjelasan bergambar untuk pembaca yang belum mengenal sistem. |

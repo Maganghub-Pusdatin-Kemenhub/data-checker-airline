@@ -7,11 +7,17 @@ import mysql.connector
 import config  # Loads backend/.env using the existing project convention.
 
 
+class DatabaseConfigurationError(ValueError):
+    """Required MySQL database/user settings are absent."""
+
+
 def connect():
     database = os.environ.get("MYSQL_DATABASE", "")
     user = os.environ.get("MYSQL_USER", "")
     if not database or not user:
-        raise ValueError(f"Set MYSQL_DATABASE dan MYSQL_USER di {config.BACKEND_DIR / '.env'} atau environment.")
+        raise DatabaseConfigurationError(
+            f"Set MYSQL_DATABASE dan MYSQL_USER di {config.BACKEND_DIR / '.env'} atau environment."
+        )
     return mysql.connector.connect(
         host=os.environ.get("MYSQL_HOST", "127.0.0.1"),
         port=int(os.environ.get("MYSQL_PORT", "3306")),

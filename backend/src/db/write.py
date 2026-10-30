@@ -1,22 +1,31 @@
 """Run lifecycle and atomic publication. Caller owns the connection and lock."""
 
-from etl_trace import action, span
-
-from contextlib import contextmanager
-from datetime import date, datetime
 import hashlib
 import json
 import math
-from uuid import uuid4
+from contextlib import contextmanager
+from datetime import date, datetime
+from uuid import UUID, uuid4
 
 import pandas as pd
 
 import config
 from domain.labels import KEY
+from etl_trace import action, span
 
 
 class WorkerBusy(RuntimeError):
     pass
+
+
+class RunIdConflict(RuntimeError):
+    """A caller-supplied run ID already belongs to a different month."""
+
+
+class RunAlreadyExists(RuntimeError):
+    def __init__(self, run):
+        self.run = run
+        super().__init__(f"Run {run['run_id']} already exists with status {run['status']}.")
 
 
 def execute(conn, sql, params=(), many=False):
@@ -68,15 +77,42 @@ def recover_interrupted(conn):
         conn.commit()
 
 
+@action("db.write.get_run")
+def get_run(conn, run_id):
+    """Return one run's durable control state without reading passenger data."""
+    try:
+        canonical_id = str(UUID(str(run_id)))
+    except (TypeError, ValueError, AttributeError) as exc:
+        raise ValueError("run_id must be a valid UUID.") from exc
+    with span("db.write.get_run.execute"):
+        rows = execute(conn, """SELECT run_id, period_month, source, status, phase,
+            progress_pct, error_message FROM runs WHERE run_id=%s""", (canonical_id,))
+    if not rows:
+        return None
+    row = rows[0]
+    return {
+        "run_id": row[0],
+        "month": row[1].strftime("%Y-%m"),
+        "source": row[2],
+        "status": row[3],
+        "phase": row[4],
+        "pct": int(row[5]),
+        "error": row[6],
+    }
+
+
 @action("db.write.start_run")
-def start_run(conn, month, source):
+def start_run(conn, month, source, run_id=None):
     with span("db.write.start_run.assert_lock"):
         assert_lock(conn)
     with span("db.write.start_run.check_not_isinstance_month_date_or_month_day_1"):
         if not isinstance(month, date) or month.day != 1:
             raise ValueError("Bulan harus berupa tanggal pertama bulan.")
     with span("db.write.start_run.run_id"):
-        run_id = str(uuid4())
+        try:
+            run_id = str(UUID(str(run_id))) if run_id is not None else str(uuid4())
+        except (TypeError, ValueError, AttributeError) as exc:
+            raise ValueError("run_id must be a valid UUID.") from exc
     with span("db.write.start_run.execute"):
         execute(conn, """INSERT INTO runs
             (run_id, period_month, source, status, started_at, schema_version)

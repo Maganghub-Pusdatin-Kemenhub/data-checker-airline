@@ -3,6 +3,11 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="api-base-url" content="http://localhost:8000" />
+  <meta name="api-request-timeout-ms" content="5000" />
+  <meta name="run-submit-timeout-ms" content="35000" />
+  <meta name="run-timeout-ms" content="300000" />
+  <meta name="run-poll-interval-ms" content="1000" />
   <title>Data Checker Airline</title>
 
   <!-- Tailwind CSS via CDN: this keeps the frontend directly runnable without a build step. -->
@@ -241,28 +246,31 @@
   
 
   <!-- Tombol Pengecekan -->   
-  <button
-      id="runCheck"
-      title="Menarik dan memeriksa satu bulan dari HUBNET."
-      class="flex min-h-[42px] w-full items-center justify-center gap-2 rounded bg-gray-300 px-4 py-2.5 text-sm font-semibold text-gray-700 transition-colors duration-200 hover:bg-navy hover:text-white focus:bg-navy focus:text-white sm:w-auto"
-    >
-      <svg
-        xmlns="http://www.w3.org/2000/svg"
-        width="17"
-        height="17"
-        viewBox="0 0 24 24"
-        fill="currentColor"
-        stroke="currentColor"
-        stroke-width="2"
-        stroke-linecap="round"
-        stroke-linejoin="round"
-        aria-hidden="true"
-        hover="fill-white"
+  <div id="runCheckControl" class="relative hidden sm:justify-self-end">
+    <button
+        id="runCheck"
+        type="button"
+        aria-describedby="runCheckTooltip"
+        class="flex min-h-[42px] w-full items-center justify-center gap-2 rounded bg-gray-300 px-4 py-2.5 text-sm font-semibold text-gray-700 transition-colors duration-200 hover:bg-navy hover:text-white focus:bg-navy focus:text-white sm:w-auto"
       >
-        <polygon points="6 3 20 12 6 21 6 3"></polygon>
-      </svg>
-      <span>Jalankan Pengecekan</span>
-    </button>
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="17"
+          height="17"
+          viewBox="0 0 24 24"
+          fill="currentColor"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <polygon points="6 3 20 12 6 21 6 3"></polygon>
+        </svg>
+        <span>Jalankan Pengecekan</span>
+      </button>
+      <span id="runCheckTooltip" class="run-tooltip" role="tooltip">Khusus simulasi. Operasi rutin dijalankan otomatis oleh Task Scheduler.</span>
+    </div>
   </div>
 
   <!-- Progress -->

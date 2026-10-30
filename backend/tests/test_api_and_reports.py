@@ -1,13 +1,14 @@
 import importlib
-from subprocess import CompletedProcess
-from unittest.mock import Mock
+from datetime import date
+from unittest.mock import MagicMock
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from db import read, write
+import config
+from db import read
 from services import report_service
-import worker
 
 
 @pytest.fixture
@@ -58,11 +59,24 @@ def client(api_report, monkeypatch):
     """Exercise HTTP routes with an isolated read adapter, never local MySQL."""
     api_module = importlib.import_module("api.app")
     monkeypatch.setattr(report_service, "_latest", lambda *args, **kwargs: api_report)
+    monkeypatch.setattr(config, "SIMULATION_MODE", True)
+    monkeypatch.setattr(config, "ETL_CONTROL_TOKEN", "synthetic-etl-token")
     state = {"running": False, "pct": 100, "fase": "Selesai",
-             "run_id": api_report["run_id"], "error": None}
-    monkeypatch.setattr(read, "run_status", lambda: state.copy())
-    monkeypatch.setattr(worker.subprocess, "run", Mock(return_value=CompletedProcess(
-        args=[], returncode=0, stdout=f"Published run: {api_report['run_id']}\n", stderr="")))
+             "run_id": api_report["run_id"], "error": None,
+             "status": "published", "month": "2026-08"}
+    monkeypatch.setattr(read, "run_status", lambda month=None, run_id=None: state.copy())
+    monkeypatch.setattr(read, "months", lambda: {"months": [], "default_month": None})
+    etl_requests = []
+
+    def post_etl(month, run_id):
+        etl_requests.append((month, run_id))
+        return httpx.Response(202, json={
+            "run_id": run_id, "month": month, "status": "running", "running": True,
+            "pct": 5, "fase": "Memuat sumber", "error": None,
+        })
+
+    monkeypatch.setattr(api_module, "_post_etl_run", post_etl)
+    api_module._test_etl_requests = etl_requests
 
     def synthetic_page(mark=None, airline=None, q=None, from_date=None, to_date=None, offset=0, limit=25, **context):
         """A small read-adapter stub; SQL filtering is checked with MySQL separately."""
@@ -178,28 +192,35 @@ def test_invalid_integer_query_is_rejected(client):
 
 
 def test_unknown_source_is_rejected_without_starting_run(client):
-    assert client.post("/api/runs?month=2026-08&source=not-a-real-source").status_code == 400
+    run_id = "00000000-0000-4000-8000-000000000001"
+    assert client.post("/api/runs", params={"month": "2026-08", "run_id": run_id,
+                                           "source": "not-a-real-source"}).status_code == 400
     for month in ("2026-13", "2026-8", "not-a-month"):
-        assert client.post("/api/runs", params={"month": month}).status_code == 422
+        assert client.post("/api/runs", params={"month": month, "run_id": run_id}).status_code == 422
+    assert client.post("/api/runs", params={"month": "2026-08"}).status_code == 422
     assert client.get("/api/runs/status").json()["running"] is False
 
 
 def test_busy_run_is_rejected_or_acknowledged_without_releasing_it(client, monkeypatch):
-    def busy(*args, **kwargs):
-        raise write.WorkerBusy("synthetic busy worker")
-    monkeypatch.setattr(worker, "invoke", busy)
-    assert client.post("/api/runs?month=2026-08").status_code == 409
+    api_module = importlib.import_module("api.app")
+    monkeypatch.setattr(api_module, "_post_etl_run", lambda *a: httpx.Response(409, json={"detail": "busy"}))
+    assert client.post("/api/runs", params={
+        "month": "2026-08", "run_id": "00000000-0000-4000-8000-000000000001",
+    }).status_code == 409
 
 
 def test_manual_run_returns_a_run_reference_and_readable_status(client, api_report):
-    response = client.post("/api/runs?month=2026-08")
-    assert response.status_code in (200, 202)
+    response = client.post("/api/runs", params={
+        "month": "2026-08", "run_id": api_report["run_id"],
+    })
+    assert response.status_code == 202
     assert response.json()["run_id"] == api_report["run_id"]
-    command = worker.subprocess.run.call_args.args[0]
-    assert command[-3:] == ["--month", "2026-08", "--hubnet"]
-    assert command[1].endswith("worker.py")
+    api_module = importlib.import_module("api.app")
+    assert api_module._test_etl_requests == [("2026-08", api_report["run_id"])]
     status = client.get("/api/runs/status").json()
     assert isinstance(status["running"], bool)
+    assert status["status"] == "published"
+    assert status["month"] == "2026-08"
     if not status["running"]:
         assert status["run_id"] == response.json()["run_id"]
         assert status.get("error") is None
@@ -209,11 +230,119 @@ def test_failed_manual_run_releases_lock_and_keeps_public_result(client, monkeyp
     previous = client.get("/api/kpis").json()
 
     def fail(*args, **kwargs):
-        raise ValueError("synthetic run failure")
+        raise httpx.ConnectError("synthetic ETL connection failure")
 
-    monkeypatch.setattr(worker, "invoke", fail)
-    assert 500 <= client.post("/api/runs?month=2026-08").status_code < 600
+    api_module = importlib.import_module("api.app")
+    monkeypatch.setattr(api_module, "_post_etl_run", fail)
+    response = client.post("/api/runs", params={
+        "month": "2026-08", "run_id": "00000000-0000-4000-8000-000000000001",
+    })
+    assert response.status_code == 503
     assert client.get("/api/kpis").json() == previous
+
+
+def test_simulation_mode_is_exposed_without_an_extra_endpoint(client):
+    response = client.get("/api/months")
+    assert response.status_code == 200
+    assert response.json() == {"months": [], "default_month": None, "simulation_mode": True}
+
+
+def test_run_trigger_is_disabled_outside_simulation(client, monkeypatch):
+    monkeypatch.setattr(config, "SIMULATION_MODE", False)
+    response = client.post("/api/runs", params={
+        "month": "2026-08", "run_id": "00000000-0000-4000-8000-000000000001",
+    })
+    assert response.status_code == 403
+
+
+def test_missing_etl_control_token_fails_closed(client, monkeypatch):
+    monkeypatch.setattr(config, "ETL_CONTROL_TOKEN", "")
+    response = client.post("/api/runs", params={
+        "month": "2026-08", "run_id": "00000000-0000-4000-8000-000000000001",
+    })
+    assert response.status_code == 503
+
+
+def test_manual_proxy_rejects_mismatched_etl_receipt(client, monkeypatch):
+    api_module = importlib.import_module("api.app")
+    monkeypatch.setattr(api_module, "_post_etl_run", lambda *a: httpx.Response(202, json={
+        "run_id": "00000000-0000-4000-8000-000000000009", "month": "2026-08", "status": "running",
+    }))
+    response = client.post("/api/runs", params={
+        "month": "2026-08", "run_id": "00000000-0000-4000-8000-000000000001",
+    })
+    assert response.status_code == 502
+
+
+@pytest.mark.parametrize("invalid_body", [None, [], "not-an-object"])
+def test_manual_proxy_rejects_nonobject_etl_receipt(client, monkeypatch, invalid_body):
+    api_module = importlib.import_module("api.app")
+    monkeypatch.setattr(api_module, "_post_etl_run", lambda *a: httpx.Response(202, json=invalid_body))
+    response = client.post("/api/runs", params={
+        "month": "2026-08", "run_id": "00000000-0000-4000-8000-000000000001",
+    })
+    assert response.status_code == 502
+
+
+def test_run_status_can_read_one_exact_superseded_run(monkeypatch):
+    conn = MagicMock()
+    cursor = MagicMock()
+    conn.cursor.return_value.__enter__.return_value = cursor
+    cursor.fetchone.return_value = (
+        "00000000-0000-4000-8000-000000000001", date(2026, 8, 1),
+        "superseded", "Selesai", 100, None,
+    )
+    monkeypatch.setattr(read, "_connect", lambda: conn)
+    status = read.run_status(run_id="00000000-0000-4000-8000-000000000001")
+    assert status == {
+        "run_id": "00000000-0000-4000-8000-000000000001",
+        "month": "2026-08", "status": "superseded", "running": False,
+        "pct": 100, "fase": "Selesai", "error": None,
+    }
+    sql, params = cursor.execute.call_args.args
+    assert "WHERE run_id=%s" in sql
+    assert params == ("00000000-0000-4000-8000-000000000001",)
+    conn.close.assert_called_once()
+
+
+def test_run_status_exact_id_rejects_wrong_month_and_missing_id(monkeypatch):
+    from db.read import InvalidQuery, MissingReport
+
+    conn = MagicMock()
+    cursor = MagicMock()
+    conn.cursor.return_value.__enter__.return_value = cursor
+    cursor.fetchone.return_value = (
+        "00000000-0000-4000-8000-000000000001", date(2026, 8, 1),
+        "published", "Selesai", 100, None,
+    )
+    monkeypatch.setattr(read, "_connect", lambda: conn)
+    with pytest.raises(InvalidQuery, match="tidak cocok"):
+        read.run_status(month="2026-09", run_id="00000000-0000-4000-8000-000000000001")
+    cursor.fetchone.return_value = None
+    with pytest.raises(MissingReport, match="Run tidak ditemukan"):
+        read.run_status(run_id="00000000-0000-4000-8000-000000000003")
+
+
+def test_run_status_month_only_keeps_legacy_boolean_and_adds_exact_state(monkeypatch):
+    conn = MagicMock()
+    cursor = MagicMock()
+    conn.cursor.return_value.__enter__.return_value = cursor
+    cursor.fetchone.return_value = None
+    monkeypatch.setattr(read, "_connect", lambda: conn)
+    status = read.run_status(month="2026-08")
+    assert status == {
+        "running": False, "pct": 0, "fase": "", "run_id": None,
+        "error": None, "status": None, "month": "2026-08",
+    }
+
+
+def test_exact_dashboard_status_reads_mysql_adapter_without_etl_http(client, monkeypatch, api_report):
+    monkeypatch.setattr(httpx, "get", lambda *a, **k: (_ for _ in ()).throw(httpx.ConnectError("offline")))
+    response = client.get("/api/runs/status", params={"run_id": api_report["run_id"]})
+    assert response.status_code == 200
+    assert response.json()["run_id"] == api_report["run_id"]
+    assert response.json()["status"] == "published"
+    assert response.json()["month"] == "2026-08"
 
 
 def test_missing_results_return_empty_reports_without_fake_scores(client, api_report):

@@ -197,18 +197,38 @@ def findings(mark=None, airline=None, q=None, from_date=None, to_date=None, offs
         conn.close()
 
 
-def run_status(month=None):
+def run_status(month=None, run_id=None):
     requested = _month(month)
+    canonical_id = None
+    if run_id is not None:
+        from uuid import UUID
+        try:
+            canonical_id = str(UUID(str(run_id)))
+        except (TypeError, ValueError, AttributeError) as exc:
+            raise InvalidQuery("run_id harus UUID.") from exc
     conn = _connect()
     try:
         with conn.cursor() as cur:
-            cur.execute("""SELECT run_id,status,phase,progress_pct,error_message FROM runs
-                WHERE (%s IS NULL OR period_month=%s) ORDER BY started_at DESC,run_id DESC LIMIT 1""", (requested, requested))
+            if canonical_id is not None:
+                cur.execute("""SELECT run_id,period_month,status,phase,progress_pct,error_message
+                    FROM runs WHERE run_id=%s""", (canonical_id,))
+            else:
+                cur.execute("""SELECT run_id,period_month,status,phase,progress_pct,error_message FROM runs
+                    WHERE (%s IS NULL OR period_month=%s) ORDER BY started_at DESC,run_id DESC LIMIT 1""",
+                    (requested, requested))
             row = cur.fetchone()
     finally:
         conn.close()
     if not row:
-        return {"running": False, "pct": 0, "fase": "", "run_id": None, "error": None}
-    run_id, status, phase, pct, error = row
-    return {"running": status == "running", "pct": pct, "fase": phase,
-            "run_id": run_id, "error": error}
+        if canonical_id is not None:
+            raise MissingReport("Run tidak ditemukan.")
+        return {"running": False, "pct": 0, "fase": "", "run_id": None,
+                "error": None, "status": None,
+                "month": requested.strftime("%Y-%m") if requested else None}
+    result_id, period_month, status, phase, pct, error = row
+    result_month = period_month.strftime("%Y-%m")
+    if requested is not None and result_month != requested.strftime("%Y-%m"):
+        raise InvalidQuery("run_id tidak cocok dengan bulan.")
+    return {"running": status == "running", "pct": int(pct), "fase": phase,
+            "run_id": result_id, "error": error, "status": status,
+            "month": result_month}
