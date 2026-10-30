@@ -1,4 +1,5 @@
 import hashlib
+import math
 import os
 from pathlib import Path
 
@@ -20,6 +21,42 @@ def _load_env_file():
 
 
 _load_env_file()
+
+
+def _env_bool(name, default=False):
+    value = os.environ.get(name)
+    if value is None:
+        return default
+    normalized = value.strip().lower()
+    if normalized in {"1", "true", "yes", "on"}:
+        return True
+    if normalized in {"0", "false", "no", "off", ""}:
+        return False
+    raise ValueError(f"{name} must be true/false, 1/0, yes/no, or on/off.")
+
+
+def _env_port(name, default):
+    value = int(os.environ.get(name, str(default)))
+    if not 1 <= value <= 65535:
+        raise ValueError(f"{name} must be between 1 and 65535.")
+    return value
+
+
+def _env_seconds(name, default):
+    value = float(os.environ.get(name, str(default)))
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError(f"{name} must be a finite number greater than zero.")
+    return value
+
+
+def _env_origins():
+    raw = os.environ.get("FRONTEND_ORIGINS")
+    if raw is None:
+        return ["http://localhost:8080", "http://127.0.0.1:8080"]
+    origins = [origin.strip().rstrip("/") for origin in raw.split(",") if origin.strip()]
+    if "*" in origins:
+        raise ValueError("FRONTEND_ORIGINS must list explicit origins; '*' is not allowed.")
+    return origins
 
 DATA_FILE = Path(os.environ.get("DATA_FILE") or BACKEND_DIR / "data" / "dummy_passanger_airlines_export_202508.json")
 RESULTS_DIR = Path(os.environ.get("RESULTS_DIR") or BACKEND_DIR / "results")
@@ -67,3 +104,16 @@ def cap_bentuk():
 HUBNET_BASE_URL = os.environ.get("HUBNET_BASE_URL", "https://hubnet.kemenhub.go.id/backend/api")
 HUBNET_USER = os.environ.get("HUBNET_USER", "")
 HUBNET_PASS = os.environ.get("HUBNET_PASS", "")
+
+# Browser-triggered ETL is explicitly simulation-only. The ETL control token is
+# shared only between backend services; it is never included in frontend data.
+SIMULATION_MODE = _env_bool("SIMULATION_MODE", False)
+FRONTEND_ORIGINS = _env_origins()
+ETL_BASE_URL = os.environ.get("ETL_BASE_URL", "http://127.0.0.1:8001").rstrip("/")
+ETL_CONTROL_TOKEN = os.environ.get("ETL_CONTROL_TOKEN", "")
+ETL_LISTEN_HOST = os.environ.get("ETL_LISTEN_HOST", "127.0.0.1")
+ETL_LISTEN_PORT = _env_port("ETL_LISTEN_PORT", 8001)
+ETL_START_TIMEOUT_SECONDS = _env_seconds("ETL_START_TIMEOUT_SECONDS", 20)
+ETL_REQUEST_TIMEOUT_SECONDS = _env_seconds("ETL_REQUEST_TIMEOUT_SECONDS", 30)
+ETL_POLL_INTERVAL_SECONDS = _env_seconds("ETL_POLL_INTERVAL_SECONDS", 1)
+ETL_RUN_TIMEOUT_SECONDS = _env_seconds("ETL_RUN_TIMEOUT_SECONDS", 3600)

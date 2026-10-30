@@ -1,22 +1,22 @@
 from argparse import ArgumentTypeError
+from uuid import UUID
 
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import JSONResponse
+import httpx
 import mysql.connector
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
+from fastapi.responses import JSONResponse
 
 import config
-from db import read, write
+from db import connection, read
 from services import report_service
-import worker
-
+from worker import parse_month
 
 app = FastAPI(title="Data Checker Airline API", version="1.0")
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=config.FRONTEND_ORIGINS,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -45,9 +45,14 @@ async def unavailable(request, exc):
     return JSONResponse(status_code=503, content={"detail": "MySQL tidak tersedia. Tidak ada sumber pengganti."})
 
 
+@app.exception_handler(connection.DatabaseConfigurationError)
+async def database_configuration_unavailable(request, exc):
+    return JSONResponse(status_code=503, content={"detail": "Konfigurasi MySQL belum lengkap."})
+
+
 @app.get("/api/months")
 def months():
-    return read.months()
+    return {**read.months(), "simulation_mode": config.SIMULATION_MODE}
 
 
 @app.get("/api/overview")
@@ -109,27 +114,60 @@ def insights(month: str | None = None, run_id: str | None = None):
     return report_service.insights(month, run_id)
 
 
+def _post_etl_run(month, run_id):
+    return httpx.post(
+        f"{config.ETL_BASE_URL}/runs",
+        params={"month": month, "run_id": run_id},
+        headers={"Authorization": f"Bearer {config.ETL_CONTROL_TOKEN}"},
+        timeout=max(config.ETL_REQUEST_TIMEOUT_SECONDS, config.ETL_START_TIMEOUT_SECONDS + 5),
+    )
+
+
 @app.post("/api/runs")
-def create_run(month: str, source: str = "hubnet"):
+def create_run(month: str, run_id: str, source: str = "hubnet"):
     if source != "hubnet":
         raise HTTPException(status_code=400, detail="Sumber API ini harus 'hubnet'.")
+    if not config.SIMULATION_MODE:
+        raise HTTPException(status_code=403, detail="Pemicu ETL hanya tersedia pada mode simulasi.")
     try:
-        requested_month = worker.parse_month(month)
+        requested_month = parse_month(month)
     except ArgumentTypeError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     try:
-        run_id = worker.invoke(requested_month)
-    except write.WorkerBusy as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail="Worker gagal; periksa status run di MySQL.") from exc
-    return {"run_id": run_id, "kpis": report_service.kpis(month, run_id)}
+        canonical_id = str(UUID(run_id))
+    except (TypeError, ValueError, AttributeError) as exc:
+        raise HTTPException(status_code=422, detail="run_id harus berupa UUID.") from exc
+    if not config.ETL_CONTROL_TOKEN:
+        raise HTTPException(status_code=503, detail="Token layanan ETL belum dikonfigurasi.")
+    try:
+        response = _post_etl_run(requested_month.strftime("%Y-%m"), canonical_id)
+    except httpx.TimeoutException as exc:
+        raise HTTPException(status_code=504, detail=f"Status pemicu belum diketahui; periksa run_id {canonical_id}.") from exc
+    except httpx.RequestError as exc:
+        raise HTTPException(status_code=503, detail="Layanan ETL tidak dapat dihubungi.") from exc
+    if response.status_code in (200, 202):
+        try:
+            body = response.json()
+        except ValueError as exc:
+            raise HTTPException(status_code=502, detail="Layanan ETL mengembalikan respons yang tidak sah.") from exc
+        if (not isinstance(body, dict)
+                or body.get("run_id") != canonical_id
+                or body.get("month") != requested_month.strftime("%Y-%m")
+                or body.get("status") not in {"running", "published", "superseded", "failed"}
+                or not isinstance(body.get("running"), bool)):
+            raise HTTPException(status_code=502, detail="Respons ETL tidak cocok dengan permintaan.")
+        return JSONResponse(status_code=response.status_code, content=body)
+    if response.status_code in (400, 401, 403, 409, 422, 503, 504):
+        if response.status_code in (401, 403):
+            raise HTTPException(status_code=503, detail="Autentikasi layanan ETL tidak tersedia.")
+        if response.status_code == 409:
+            raise HTTPException(status_code=409, detail="Run sedang berlangsung atau run_id tidak cocok.")
+        if response.status_code == 422:
+            raise HTTPException(status_code=422, detail="Parameter bulan atau run_id tidak sah.")
+        raise HTTPException(status_code=response.status_code, detail="Layanan ETL menolak permintaan.")
+    raise HTTPException(status_code=503, detail="Layanan ETL tidak tersedia.")
 
 
 @app.get("/api/runs/status")
-def run_status(month: str | None = None):
-    return read.run_status(month) if month else read.run_status()
-
-
-# Frontend dilayani dari URL yang sama (taruh terakhir agar /api menang)
-app.mount("/", StaticFiles(directory=str(config.FRONTEND_DIR), html=True), name="frontend")
+def run_status(month: str | None = None, run_id: str | None = None):
+    return read.run_status(month, run_id)

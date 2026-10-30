@@ -1,30 +1,47 @@
 """One-shot worker. HTTP adapters and source normalization remain separate."""
 
 import argparse
-from datetime import datetime
-import sys
 import subprocess
+import sys
+from datetime import datetime
 from pathlib import Path
 from uuid import UUID
 
-from db import connection, write
-from etl_trace import Trace, TimedConnection, span, current
 import config
+from db import connection, write
+from etl_trace import TimedConnection, Trace, current, span
 from ingest import file_loader, hubnet_client
 from pipeline import reports, rows
 
 
-def run(month, load_frame, source="file", connect=connection.connect):
+def run(month, load_frame, source="file", connect=connection.connect, run_id=None):
     """Inject a normalized-frame loader; never invoke check_service's JSON writes."""
     with span("mysql.connect"):
         conn = connect()
         if current():
             conn = TimedConnection(conn)
+    requested_run_id = run_id
     run_id = None
     try:
         with write.worker_lock(conn):
+            if requested_run_id is not None:
+                existing = write.get_run(conn, requested_run_id)
+                if existing is not None:
+                    if existing["month"] != month.strftime("%Y-%m"):
+                        raise write.RunIdConflict("run_id sudah dipakai untuk bulan lain.")
+                    if existing["status"] == "running":
+                        # We hold the database-wide worker lock, so this running
+                        # row has no live worker and is safe to recover.
+                        write.recover_interrupted(conn)
+                        existing = write.get_run(conn, requested_run_id)
+                    if current():
+                        current().run_id = requested_run_id
+                    raise write.RunAlreadyExists(existing)
             write.recover_interrupted(conn)
-            run_id = write.start_run(conn, month, source)
+            if requested_run_id is None:
+                run_id = write.start_run(conn, month, source)
+            else:
+                run_id = write.start_run(conn, month, source, requested_run_id)
             if current():
                 current().run_id = run_id
             try:
@@ -60,6 +77,13 @@ def parse_month(value):
         raise argparse.ArgumentTypeError("Gunakan bulan YYYY-MM, misalnya 2026-08.") from exc
 
 
+def parse_run_id(value):
+    try:
+        return str(UUID(value))
+    except (TypeError, ValueError, AttributeError) as exc:
+        raise argparse.ArgumentTypeError("run_id harus berupa UUID.") from exc
+
+
 def load_hubnet_month(month):
     """Extract one complete monthly response; transform only in the worker."""
     records = hubnet_client.fetch_month(month.strftime("%Y-%m"))
@@ -86,6 +110,7 @@ def invoke(month):
 def _main(argv=None):
     parser = argparse.ArgumentParser(description="Ambil dan periksa satu bulan, lalu publikasikan ke MySQL.")
     parser.add_argument("--month", required=True, type=parse_month)
+    parser.add_argument("--run-id", type=parse_run_id)
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--file", help="Ekspor lokal satu bulan yang sudah tersedia.")
     source.add_argument("--hubnet", action="store_true", help="Ambil satu bulan dari HUBNET_BASE_URL lewat HTTP.")
@@ -96,9 +121,17 @@ def _main(argv=None):
         source_name = "hubnet" if args.hubnet else "file"
     try:
         loader = (lambda: load_hubnet_month(args.month)) if args.hubnet else (lambda: file_loader.load(args.file))
-        run_id = run(args.month, loader, source=source_name)
+        run_id = run(args.month, loader, source=source_name, run_id=args.run_id)
         print(f"Published run: {run_id}")
         return 0
+    except write.RunAlreadyExists as exc:
+        run_id = exc.run["run_id"]
+        status = exc.run["status"]
+        print(f"Existing run: {run_id} status={status}")
+        return 0 if status in ("published", "superseded") else 1
+    except write.RunIdConflict:
+        print("Worker gagal (RunIdConflict); run_id sudah dipakai untuk bulan lain.", file=sys.stderr)
+        return 1
     except write.WorkerBusy:
         print("Worker lain masih berjalan.", file=sys.stderr)
         return 2
