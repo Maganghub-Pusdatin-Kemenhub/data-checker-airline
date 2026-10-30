@@ -1,12 +1,35 @@
 // Dashboard data comes only from the API backed by MySQL.
-const API_BASE = location.protocol.startsWith('http') ? '' : 'http://localhost:8000';
+const API_BASE = (document.querySelector('meta[name="api-base-url"]')?.content || '').trim().replace(/\/+$/, '');
+const API_REQUEST_TIMEOUT_MS = readPositiveMeta('api-request-timeout-ms', 5000);
+const RUN_SUBMIT_TIMEOUT_MS = readPositiveMeta('run-submit-timeout-ms', 35000);
+const RUN_TIMEOUT_MS = readPositiveMeta('run-timeout-ms', 300000);
+const RUN_POLL_INTERVAL_MS = readPositiveMeta('run-poll-interval-ms', 1000);
 const DASHBOARD_BOOT_MS = performance.now();
 let D = null;
 let activeMonth = null;
+let simulationMode = false;
+let pendingRun = null;
 let activeDates = { start: null, end: null };
 let overviewToken = 0;
 let scopeToken = 0;
 const activeRequests = new Map();
+
+function readPositiveMeta(name, fallback) {
+  const raw = document.querySelector(`meta[name="${name}"]`)?.content;
+  const value = Number(raw);
+  return Number.isFinite(value) && value > 0 ? value : fallback;
+}
+
+function setSimulationMode(enabled) {
+  simulationMode = enabled === true;
+  const control = document.getElementById('runCheckControl');
+  if (control) control.classList.toggle('hidden', !simulationMode);
+}
+
+function setRunButtonLabel(text) {
+  const label = document.querySelector('#runCheck span');
+  if (label) label.textContent = text;
+}
 function versionQuery() {
   return new URLSearchParams({ month: activeMonth, run_id: D.meta.run_id });
 }
@@ -970,9 +993,32 @@ function renderAll() {
 }
 
 // The API backed by MySQL is the dashboard's only data source.
-const API_TIMEOUT_MS = 5000;
+class ApiRequestError extends Error {
+  constructor(status, message) {
+    super(message || `API mengembalikan HTTP ${status}.`);
+    this.name = 'ApiRequestError';
+    this.status = status;
+  }
+}
 
-async function fetchJson(path, options = {}, timeoutMs = API_TIMEOUT_MS) {
+async function errorMessage(response) {
+  const raw = await response.text();
+  if (raw) {
+    try {
+      const body = JSON.parse(raw);
+      const detail = body?.detail ?? body?.error ?? body?.message;
+      if (detail) return typeof detail === 'string' ? detail : JSON.stringify(detail);
+    } catch (e) {
+      return raw.trim();
+    }
+    return raw.trim();
+  }
+  return response.status === 403
+    ? 'API menolak permintaan ini (HTTP 403). Mode simulasi pada server mungkin tidak aktif.'
+    : `API mengembalikan HTTP ${response.status}.`;
+}
+
+async function fetchJson(path, options = {}, timeoutMs = API_REQUEST_TIMEOUT_MS) {
   const key = path.startsWith('/api/flights/') ? '/api/flights' : path.split('?')[0];
   if (key !== '/api/runs' && key !== '/api/runs/status') activeRequests.get(key)?.abort();
   const ctrl = new AbortController();
@@ -980,7 +1026,7 @@ async function fetchJson(path, options = {}, timeoutMs = API_TIMEOUT_MS) {
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
     const r = await fetch(`${API_BASE}${path}`, { ...options, cache: 'no-store', signal: ctrl.signal });
-    if (!r.ok) throw new Error(r.status);
+    if (!r.ok) throw new ApiRequestError(r.status, await errorMessage(r));
     return await r.json();
   } finally {
     clearTimeout(timer);
@@ -1005,9 +1051,11 @@ async function loadData(month = activeMonth, runId = null) {
     if (!month) {
       const catalog = await fetchJson('/api/months');
       if (token !== overviewToken) return false;
+      setSimulationMode(catalog.simulation_mode === true);
       month = catalog.default_month;
       const list = document.getElementById('publishedMonths');
-      if (list) list.replaceChildren(...catalog.months.map(item => {
+      const months = Array.isArray(catalog.months) ? catalog.months : [];
+      if (list) list.replaceChildren(...months.map(item => {
         const option = document.createElement('option'); option.value = item.month; return option;
       }));
     }
@@ -1078,69 +1126,228 @@ document.getElementById('findingStatus')?.addEventListener('change', () => {
   loadFindings();
 });
 
-// --- Tombol Jalankan Pengecekan: pemeriksaan nyata lewat API ---
-// Persen beneran: server melaporkan kemajuan per tahap lewat
-// GET /api/runs/status, angka hanya bergerak saat satu tahap selesai.
-// 100% hanya setelah data benar-benar dimuat ulang; gagal = bar ke 0%.
+// --- Tombol Jalankan Pengecekan: simulasi yang diizinkan API ---
+// Setiap permintaan dan rekonsiliasi timeout memakai UUID yang sama.
+function runStatusPath(month, runId) {
+  return `/api/runs/status?${new URLSearchParams({ month, run_id: runId })}`;
+}
+
+function isDefinitiveClientError(error) {
+  return error instanceof ApiRequestError
+    && error.status >= 400 && error.status < 500
+    && ![408, 409, 425, 429].includes(error.status);
+}
+
+function isDefinitiveStatusError(error) {
+  return error instanceof ApiRequestError
+    && error.status >= 400 && error.status < 500
+    && ![404, 408, 425, 429].includes(error.status);
+}
+
+function validateRunStatus(status, job) {
+  if (!status || typeof status !== 'object' || Array.isArray(status)) {
+    throw new Error('API mengembalikan format status run yang tidak sah.');
+  }
+  if (status.run_id !== job.runId) throw new Error('API mengembalikan status untuk ID run yang berbeda.');
+  if (status.month !== job.month) throw new Error('API mengembalikan status untuk bulan yang berbeda.');
+}
+
+function normalizedRunStatus(status) {
+  return String(status?.status || '').toLowerCase();
+}
+
+function updateRunProgress(status) {
+  const value = document.getElementById('processValue');
+  const bar = document.getElementById('progressBar');
+  const text = document.getElementById('processText');
+  const rawPct = Number(status.pct);
+  if (Number.isFinite(rawPct)) {
+    const progress = Math.max(0, Math.min(100, rawPct));
+    value.textContent = `${progress}%`;
+    bar.style.transform = `scaleX(${progress / 100})`;
+  }
+  text.textContent = status.fase || status.error || 'Pemeriksaan sedang berjalan.';
+}
+
+async function requestRunStatus(job, deadline) {
+  const remaining = Math.max(1, deadline - Date.now());
+  return fetchJson(runStatusPath(job.month, job.runId), {}, Math.min(API_REQUEST_TIMEOUT_MS, remaining));
+}
+
+async function refreshCompletedRun(job) {
+  const loaded = await loadData(job.month, job.runId);
+  if (!loaded) throw new Error(`Run ${job.runId} berstatus ${job.terminalStatus}, tetapi overview API belum dapat dimuat.`);
+  renderSelects();
+  if (D) { renderAll(); await applyFilter(); }
+  pendingRun = null;
+  setRunButtonLabel('Jalankan Pengecekan');
+}
+
 document.getElementById('runCheck').addEventListener('click', async () => {
   const bar = document.getElementById('progressBar');
   const value = document.getElementById('processValue');
   const text = document.getElementById('processText');
   const btn = document.getElementById('runCheck');
   const month = activeMonth;
+  if (!simulationMode) return;
   if (!month) {
     text.textContent = 'Pilih tanggal pada bulan yang akan diperiksa.';
     return;
   }
+  if (pendingRun && pendingRun.month !== month) {
+    text.textContent = `Run ${pendingRun.month} belum berstatus akhir. Pilih bulan tersebut untuk melanjutkan pemeriksaan ID ${pendingRun.runId}.`;
+    return;
+  }
+
+  let job = pendingRun;
+  if (!job) {
+    if (!window.crypto?.randomUUID) {
+      text.textContent = 'Browser ini tidak dapat membuat UUID untuk pemeriksaan. Buka dashboard di browser yang mendukung crypto.randomUUID.';
+      return;
+    }
+    job = { month, runId: window.crypto.randomUUID(), accepted: false, terminalStatus: null };
+    pendingRun = job;
+  }
+
   btn.disabled = true;
   value.textContent = '0%';
   bar.style.transform = 'scaleX(0)';
-  text.textContent = 'Memproses seluruh bulan; angka yang tampil masih versi terbit sebelumnya.';
+  setRunButtonLabel(job.terminalStatus ? 'Muat Ulang Hasil' : 'Periksa Status Pengecekan');
+  text.textContent = job.terminalStatus
+    ? `Memuat ulang hasil run ${job.runId}.`
+    : `Memproses bulan ${month}; ID run ${job.runId}.`;
 
-  let pollAktif = true;
-  const poll = setInterval(async () => {
-    if (!pollAktif) return; // run sendiri sudah selesai: tick in-flight tak boleh menulis lagi
-    try {
-      const s = await fetchJson('/api/runs/status?month=' + encodeURIComponent(month));
-      if (!pollAktif) return;
-      if (s.running) {
-        value.textContent = s.pct + '%';
-        bar.style.transform = 'scaleX(' + (Number(s.pct) / 100) + ')';
-        if (s.fase) text.textContent = s.fase;
-      }
-    } catch (e) {
-      // server sibuk sesaat: coba lagi pada tick berikutnya
-    }
-  }, 1000);
-
-  let ok = false;
+  const deadline = Date.now() + RUN_TIMEOUT_MS;
+  let status = null;
   try {
-    // Pemeriksaan penuh atas 63 ribu record: belasan sampai puluhan detik di
-    // server; 5 menit itu batas mati, bukan durasi tebakan.
-    const published = await fetchJson(`/api/runs?month=${encodeURIComponent(month)}`, { method: 'POST' }, 300000);
-    pollAktif = false; // run sendiri selesai: berhenti menulis progres sebelum memuat ulang data
-    clearInterval(poll);
-    if (month === activeMonth) {
-      if (!await loadData(month, published.run_id)) throw new Error('Hasil tidak dapat dibaca dari MySQL.');
-      renderSelects();
+    if (job.terminalStatus) {
+      await refreshCompletedRun(job);
+      value.textContent = '100%';
+      bar.style.transform = 'scaleX(1)';
+      text.textContent = 'Hasil berhasil dimuat.';
+      return;
     }
-    ok = true;
+
+    if (!job.accepted && !job.submitRejected) {
+      const params = new URLSearchParams({ month, run_id: job.runId });
+      for (let attempt = 0; attempt < 2 && Date.now() < deadline && !job.accepted; attempt += 1) {
+        try {
+          const remaining = Math.max(1, deadline - Date.now());
+          const accepted = await fetchJson(`/api/runs?${params}`, { method: 'POST' }, Math.min(RUN_SUBMIT_TIMEOUT_MS, remaining));
+          if (accepted.run_id && accepted.run_id !== job.runId) {
+            throw new Error('API mengembalikan ID run yang berbeda dari ID permintaan.');
+          }
+          job.accepted = true;
+        } catch (postError) {
+          if (postError instanceof ApiRequestError && postError.status === 409) {
+            job.submitRejected = true;
+            try {
+              status = await requestRunStatus(job, deadline);
+              validateRunStatus(status, job);
+              job.accepted = true;
+            } catch (statusError) {
+              if (statusError instanceof ApiRequestError && statusError.status === 404) {
+                pendingRun = null;
+                setRunButtonLabel('Jalankan Pengecekan');
+                throw postError;
+              }
+              if (isDefinitiveStatusError(statusError)) throw statusError;
+              status = null;
+            }
+            break;
+          }
+          if (isDefinitiveClientError(postError)) {
+            pendingRun = null;
+            setRunButtonLabel('Jalankan Pengecekan');
+            throw postError;
+          }
+          try {
+            status = await requestRunStatus(job, deadline);
+            validateRunStatus(status, job);
+            job.accepted = true;
+          } catch (statusError) {
+            if (isDefinitiveStatusError(statusError)) throw statusError;
+            status = null;
+          }
+          if (!job.accepted && attempt === 0 && Date.now() < deadline) {
+            text.textContent = `Belum ada konfirmasi dari API. Mencoba kembali dengan ID run yang sama (${job.runId}).`;
+            await new Promise(resolve => setTimeout(resolve, Math.min(RUN_POLL_INTERVAL_MS, Math.max(0, deadline - Date.now()))));
+          }
+        }
+      }
+    }
+
+    while (Date.now() < deadline) {
+      if (!status) {
+        try {
+          status = await requestRunStatus(job, deadline);
+        } catch (statusError) {
+          if (isDefinitiveStatusError(statusError)) throw statusError;
+          if (statusError instanceof ApiRequestError && statusError.status === 404
+              && job.submitRejected && !job.accepted) {
+            pendingRun = null;
+            setRunButtonLabel('Jalankan Pengecekan');
+            throw new Error('API menolak run karena konflik (HTTP 409), dan ID run tersebut tidak ditemukan. Tidak ada run yang dijadwalkan.');
+          }
+          status = null;
+          await new Promise(resolve => setTimeout(resolve, Math.min(RUN_POLL_INTERVAL_MS, Math.max(0, deadline - Date.now()))));
+          continue;
+        }
+      }
+
+      validateRunStatus(status, job);
+      const state = normalizedRunStatus(status);
+      if (state === 'failed') {
+        pendingRun = null;
+        setRunButtonLabel('Jalankan Pengecekan');
+        throw new Error(status.error || `Pemeriksaan bulan ${month} gagal.`);
+      }
+      if (state === 'published' || state === 'superseded') {
+        job.accepted = true;
+        job.terminalStatus = state;
+        updateRunProgress({ ...status, fase: state === 'published' ? 'Hasil diterbitkan; memuat hasil.' : 'Run digantikan; memuat versi yang lebih baru.' });
+        await refreshCompletedRun(job);
+        value.textContent = '100%';
+        bar.style.transform = 'scaleX(1)';
+        text.textContent = state === 'published' ? 'Selesai' : 'Selesai; hasil terbaru dimuat.';
+        return;
+      }
+
+      job.accepted = job.accepted || status.running === true || state === 'running' || state === 'queued' || state === 'accepted';
+      updateRunProgress(status);
+      status = null;
+      await new Promise(resolve => setTimeout(resolve, Math.min(RUN_POLL_INTERVAL_MS, Math.max(0, deadline - Date.now()))));
+    }
+
+    setRunButtonLabel(job.terminalStatus ? 'Muat Ulang Hasil' : 'Periksa Status Pengecekan');
+    throw new Error(`Waktu tunggu habis. ID run ${job.runId} tetap disimpan di sesi ini; klik tombol untuk memeriksa ID yang sama.`);
   } catch (e) {
-    ok = false;
-  }
-  clearInterval(poll);
-  btn.disabled = false;
-  if (ok) {
-    value.textContent = '100%';
-    bar.style.transform = 'scaleX(1)';
-    text.textContent = 'Selesai';
-    if (D) { renderAll(); await applyFilter(); }
-  } else {
     value.textContent = '0%';
     bar.style.transform = 'scaleX(0)';
-    text.textContent = 'Pemeriksaan gagal; periksa status worker dan koneksi API.';
+    text.textContent = e?.message || 'Pemeriksaan gagal. Periksa status worker dan koneksi API.';
+    if (pendingRun === job) {
+      setRunButtonLabel(job.terminalStatus ? 'Muat Ulang Hasil' : 'Periksa Status Pengecekan');
+    } else {
+      setRunButtonLabel('Jalankan Pengecekan');
+    }
     if (!D) tampilkanDataKosong();
+  } finally {
+    btn.disabled = false;
   }
+});
+
+const runCheckControl = document.getElementById('runCheckControl');
+runCheckControl?.addEventListener('keydown', event => {
+  if (event.key === 'Escape') {
+    runCheckControl.dataset.tooltipDismissed = 'true';
+    event.preventDefault();
+  }
+});
+runCheckControl?.addEventListener('pointerleave', () => {
+  delete runCheckControl.dataset.tooltipDismissed;
+});
+runCheckControl?.addEventListener('focusout', event => {
+  if (!runCheckControl.contains(event.relatedTarget)) delete runCheckControl.dataset.tooltipDismissed;
 });
 
 // No published MySQL result: show an explicit empty state.
