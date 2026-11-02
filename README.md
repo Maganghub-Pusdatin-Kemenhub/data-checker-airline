@@ -77,7 +77,7 @@ Kalau token kosong, layanan ETL menolak setiap perintah dengan HTTP 503 dan CLI
 berhenti dengan kode keluar 2. Kalau token tidak cocok, layanan ETL menjawab
 HTTP 401.
 
-### Satu terminal
+### Start cepat dengan terminal (recommended)
 
 Ini cara tercepat untuk memulai. Satu perintah menjalankan fake HUBNET, layanan
 pemicu ETL, API baca, dan frontend sekaligus. Anda tidak perlu membuka lima terminal
@@ -96,7 +96,7 @@ untuk menghentikan proses yang dimulai launcher. Log ada di
 serta pemetaan bulan dapat diatur dengan parameter script. API baca tetap di port
 8000.
 
-### Lima proses terpisah
+### Start manual
 
 Bagian ini hanya perlu jika Anda ingin menjalankan satu proses sendiri atau membaca
 lognya langsung. Jalur ini memakai lima terminal. Jalankan semua perintah dari akar
