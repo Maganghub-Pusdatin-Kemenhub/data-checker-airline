@@ -54,13 +54,37 @@ def _select_run(conn, month=None, run_id=None):
         clauses.append("period_month=%s")
         params.append(month)
     with conn.cursor() as cur:
-        cur.execute("SELECT run_id,period_month,published_at,source_stamp FROM runs WHERE " +
+        cur.execute("SELECT run_id,period_month,published_at,source_stamp,status,schema_version,result_run_id "
+                    "FROM runs WHERE " +
                     " AND ".join(clauses) + " ORDER BY period_month DESC LIMIT 1", tuple(params))
         row = cur.fetchone()
     if not row:
         raise MissingReport("Belum ada hasil terbit untuk bulan/versi ini.")
-    return {"run_id": row[0], "month": row[1].strftime("%Y-%m"),
-            "published_at": row[2].isoformat() if row[2] else None, "source_stamp": row[3]}
+    requested_id, period_month, published_at, source_stamp, status, schema_version, result_run_id = row
+    requested_month = period_month.strftime("%Y-%m")
+    if status not in ("published", "superseded"):
+        raise MissingReport("Run belum memiliki hasil terbit.")
+    owner_id = requested_id if result_run_id is None else result_run_id
+    if result_run_id is not None:
+        with conn.cursor() as cur:
+            cur.execute("""SELECT run_id,period_month,status,schema_version,result_run_id
+                FROM runs WHERE run_id=%s""", (result_run_id,))
+            owner = cur.fetchone()
+        if not owner:
+            raise MissingReport("Run hasil yang dirujuk tidak ditemukan.")
+        owner_id, owner_month, owner_status, owner_schema, owner_parent = owner
+        if (owner_id == requested_id or owner_parent is not None
+                or owner_month != period_month or owner_schema != schema_version
+                or owner_status not in ("published", "superseded")):
+            raise MissingReport("Rujukan hasil run tidak sah.")
+    return {"run_id": requested_id, "month": requested_month,
+            "published_at": published_at.isoformat() if published_at else None,
+            "source_stamp": source_stamp, "_data_run_id": owner_id}
+
+
+def _public_meta(meta):
+    """Hide internal payload ownership while retaining requested-run metadata."""
+    return {key: value for key, value in meta.items() if not key.startswith("_")}
 
 
 def months():
@@ -91,7 +115,7 @@ def summary_report(scopes=("global", "day", "airline"), month=None, run_id=None,
     try:
         meta = _select_run(conn, month, run_id)
         where = "run_id=%s AND scope IN (" + ",".join(["%s"]*len(scopes)) + ")"
-        params = (meta["run_id"], *scopes)
+        params = (meta["_data_run_id"], *scopes)
         if airline:
             where += " AND airline_code=%s"
             params += (airline,)
@@ -101,13 +125,17 @@ def summary_report(scopes=("global", "day", "airline"), month=None, run_id=None,
             rows = cur.fetchall()
     finally:
         conn.close()
-    report = {"run_id": meta["run_id"], "meta": meta, "daily": [], "daily_by_airline": [], "scorecard": []}
+    report = {"run_id": meta["run_id"], "meta": _public_meta(meta), "daily": [], "daily_by_airline": [], "scorecard": []}
     for scope, raw in rows:
         payload = _json(raw)
         if scope == "global":
             report.update(payload)
         else:
             report[{"day": "daily", "day_airline": "daily_by_airline", "airline": "scorecard"}[scope]].append(payload)
+    # Keep caller identity and metadata bound to the requested run, even if a
+    # legacy summary JSON happens to contain reserved identity keys.
+    report["run_id"] = meta["run_id"]
+    report["meta"] = _public_meta(meta)
     report["daily_by_airline"].sort(key=lambda r: (r["airline"], r["tanggal"]))
     report["scorecard"].sort(key=lambda r: (-r.get("pax", 0), r["airline"]))
     return report
@@ -131,11 +159,11 @@ def flight(row_no, month, run_id):
     try:
         meta = _select_run(conn, month, run_id)
         with conn.cursor() as cur:
-            cur.execute("SELECT row_result FROM flights WHERE run_id=%s AND row_no=%s", (meta["run_id"], row_no))
+            cur.execute("SELECT row_result FROM flights WHERE run_id=%s AND row_no=%s", (meta["_data_run_id"], row_no))
             row = cur.fetchone()
         if not row:
             raise MissingReport("Rekaman tidak ditemukan pada versi ini.")
-        return {**_json(row[0]), "row_no": row_no, "meta": meta}
+        return {**_json(row[0]), "row_no": row_no, "meta": _public_meta(meta)}
     finally:
         conn.close()
 
@@ -147,7 +175,7 @@ def findings(mark=None, airline=None, q=None, from_date=None, to_date=None, offs
     conn = _connect()
     try:
         meta = _select_run(conn, month, run_id)
-        run_id = meta["run_id"]
+        run_id = meta["_data_run_id"]
         if view not in ("summary", "technical"):
             raise InvalidQuery("view harus summary atau technical.")
         clauses = ["run_id=%s"]
@@ -191,7 +219,7 @@ def findings(mark=None, airline=None, q=None, from_date=None, to_date=None, offs
                 ORDER BY flight_date IS NULL, flight_date, source_id IS NULL, source_id, row_no LIMIT %s OFFSET %s""",
                 tuple(params) + (limit, offset))
             result = [{**_json(row[1]), "row_no": row[0]} for row in cur.fetchall()]
-        return {"meta": meta, "rows": result, "total": total, "offset": min(offset, total),
+        return {"meta": _public_meta(meta), "rows": result, "total": total, "offset": min(offset, total),
                 "limit": limit, "pages": (total + limit - 1) // limit if total else 0}
     finally:
         conn.close()

@@ -1,6 +1,7 @@
 """One-shot worker. HTTP adapters and source normalization remain separate."""
 
 import argparse
+import json
 import subprocess
 import sys
 from datetime import datetime
@@ -8,14 +9,22 @@ from pathlib import Path
 from uuid import UUID
 
 import config
+import fingerprints
 from db import connection, write
-from etl_trace import TimedConnection, Trace, current, span
+from etl_trace import TimedConnection, Trace, action, current, span
 from ingest import file_loader, hubnet_client
 from pipeline import reports, rows
 
 
-def run(month, load_frame, source="file", connect=connection.connect, run_id=None):
+def run(month, load_frame=None, source="file", connect=connection.connect, run_id=None,
+        *, load_records=None, normalize_records=None):
     """Inject a normalized-frame loader; never invoke check_service's JSON writes."""
+    if load_records is not None and not callable(load_records):
+        raise TypeError("load_records must be callable.")
+    if load_records is None and not callable(load_frame):
+        raise TypeError("A frame loader or raw-record loader is required.")
+    if load_records is not None and not callable(normalize_records):
+        raise TypeError("normalize_records must be callable with load_records.")
     with span("mysql.connect"):
         conn = connect()
         if current():
@@ -46,10 +55,32 @@ def run(month, load_frame, source="file", connect=connection.connect, run_id=Non
                 current().run_id = run_id
             try:
                 print(f"Started run: {run_id}", file=sys.stderr, flush=True)
+                if load_records is not None:
+                    with span("fingerprint.processing"):
+                        process_digest = fingerprints.processing_digest()
+                    write.set_run_digests(conn, run_id, processing_digest=process_digest)
                 def notify(phase, pct):
                     write.progress(conn, run_id, phase, pct)
                 notify("Memuat sumber", 5)
-                frame = load_frame()
+                if load_records is not None:
+                    records = load_records()
+                    with span("fingerprint.input") as info:
+                        source_digest = fingerprints.input_digest(records)
+                        if isinstance(records, list):
+                            info["records"] = len(records)
+                    write.set_run_digests(conn, run_id, input_digest=source_digest)
+                    with span("db.write.reuse_lookup") as info:
+                        reusable = write.find_reusable_result(
+                            conn, month, source_digest, process_digest, config.SCHEMA_VERSI
+                        )
+                        info["reused"] = reusable is not None
+                    if reusable is not None:
+                        write.publish_reference(conn, run_id, reusable["run_id"])
+                        return run_id
+                    frame = normalize_records(records)
+                    del records
+                else:
+                    frame = load_frame()
                 write.validate_month(frame, month)
                 checked = rows.build(frame, notify)
                 report = reports.build(checked, notify)
@@ -84,11 +115,26 @@ def parse_run_id(value):
         raise argparse.ArgumentTypeError("run_id harus berupa UUID.") from exc
 
 
+def _normalize_month_records(records, month, source):
+    frame = file_loader.normalize(records)
+    if source == "hubnet":
+        origin = f"API HUBNET {month:%Y-%m}"
+    else:
+        origin = f"Berkas sumber {source}"
+    return file_loader.periksa_siap_diperiksa(frame, asal=origin)
+
+
 def load_hubnet_month(month):
     """Extract one complete monthly response; transform only in the worker."""
     records = hubnet_client.fetch_month(month.strftime("%Y-%m"))
-    frame = file_loader.normalize(records)
-    return file_loader.periksa_siap_diperiksa(frame, asal=f"API HUBNET {month:%Y-%m}")
+    return _normalize_month_records(records, month, "hubnet")
+
+
+@action("ingest.file_loader.load_raw")
+def load_file_records(path):
+    """Read parsed source records without normalizing them first."""
+    with span("ingest.file_loader.load.with_open"), open(path, encoding="utf-8") as source_file:
+        return json.load(source_file)
 
 
 def invoke(month):
@@ -120,8 +166,14 @@ def _main(argv=None):
     with span("prepare.configuration"):
         source_name = "hubnet" if args.hubnet else "file"
     try:
-        loader = (lambda: load_hubnet_month(args.month)) if args.hubnet else (lambda: file_loader.load(args.file))
-        run_id = run(args.month, loader, source=source_name, run_id=args.run_id)
+        if args.hubnet:
+            load_records = lambda: hubnet_client.fetch_month(args.month.strftime("%Y-%m"))
+            normalize_records = lambda records: _normalize_month_records(records, args.month, "hubnet")
+        else:
+            load_records = lambda: load_file_records(args.file)
+            normalize_records = lambda records: _normalize_month_records(records, args.month, args.file)
+        run_id = run(args.month, None, source=source_name, run_id=args.run_id,
+                     load_records=load_records, normalize_records=normalize_records)
         print(f"Published run: {run_id}")
         return 0
     except write.RunAlreadyExists as exc:

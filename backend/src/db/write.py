@@ -7,9 +7,8 @@ from contextlib import contextmanager
 from datetime import date, datetime
 from uuid import UUID, uuid4
 
-import pandas as pd
-
 import config
+import pandas as pd
 from domain.labels import KEY
 from etl_trace import action, span
 
@@ -101,6 +100,50 @@ def get_run(conn, run_id):
     }
 
 
+def _digest_bytes(value, name):
+    if isinstance(value, memoryview):
+        value = value.tobytes()
+    elif isinstance(value, bytearray):
+        value = bytes(value)
+    if not isinstance(value, bytes) or len(value) != 32:
+        raise ValueError(f"{name} harus SHA-256 32 byte.")
+    return value
+
+
+@action("db.write.find_reusable_result")
+def find_reusable_result(conn, month, input_digest, processing_digest, schema_version=None):
+    """Find a successful self-owned result with the exact current identity."""
+    input_digest = _digest_bytes(input_digest, "input_digest")
+    processing_digest = _digest_bytes(processing_digest, "processing_digest")
+    schema_version = config.SCHEMA_VERSI if schema_version is None else schema_version
+    with span("db.write.find_reusable_result.assert_lock"):
+        assert_lock(conn)
+    with span("db.write.find_reusable_result.execute"):
+        rows = execute(conn, """SELECT run_id,period_month,status,schema_version,
+            input_digest,processing_digest,source_stamp,record_count,published_at
+            FROM runs
+            WHERE period_month=%s AND schema_version=%s
+              AND status IN ('published','superseded')
+              AND result_run_id IS NULL
+              AND input_digest=%s AND processing_digest=%s
+            ORDER BY published_at DESC,started_at DESC,run_id DESC LIMIT 1""",
+            (month, schema_version, input_digest, processing_digest))
+    if not rows:
+        return None
+    row = rows[0]
+    return {
+        "run_id": row[0],
+        "period_month": row[1],
+        "status": row[2],
+        "schema_version": row[3],
+        "input_digest": _digest_bytes(row[4], "input_digest"),
+        "processing_digest": _digest_bytes(row[5], "processing_digest"),
+        "source_stamp": row[6],
+        "record_count": int(row[7]),
+        "published_at": row[8],
+    }
+
+
 @action("db.write.start_run")
 def start_run(conn, month, source, run_id=None):
     with span("db.write.start_run.assert_lock"):
@@ -115,12 +158,105 @@ def start_run(conn, month, source, run_id=None):
             raise ValueError("run_id must be a valid UUID.") from exc
     with span("db.write.start_run.execute"):
         execute(conn, """INSERT INTO runs
-            (run_id, period_month, source, status, started_at, schema_version)
-            VALUES (%s,%s,%s,'running',UTC_TIMESTAMP(6),%s)""",
+            (run_id, period_month, source, status, started_at, schema_version,
+             input_digest, processing_digest, result_run_id)
+            VALUES (%s,%s,%s,'running',UTC_TIMESTAMP(6),%s,NULL,NULL,NULL)""",
             (run_id, month, source, config.SCHEMA_VERSI))
     with span("db.write.start_run.conn_commit"):
         conn.commit()
     return run_id
+
+
+@action("db.write.set_run_digests")
+def set_run_digests(conn, run_id, input_digest=None, processing_digest=None):
+    """Persist immutable fingerprints while a run is still running."""
+    if input_digest is None and processing_digest is None:
+        raise ValueError("Setidaknya satu digest harus diberikan.")
+    if input_digest is not None:
+        input_digest = _digest_bytes(input_digest, "input_digest")
+    if processing_digest is not None:
+        processing_digest = _digest_bytes(processing_digest, "processing_digest")
+    canonical_id = str(UUID(str(run_id)))
+    with span("db.write.set_run_digests.assert_lock"):
+        assert_lock(conn)
+    with span("db.write.set_run_digests.select"):
+        rows = execute(conn, """SELECT status,input_digest,processing_digest FROM runs
+            WHERE run_id=%s FOR UPDATE""", (canonical_id,))
+    if not rows or rows[0][0] != "running":
+        raise ValueError("Hanya run running yang boleh menerima digest.")
+    current_input, current_processing = rows[0][1], rows[0][2]
+    for name, requested, current in (
+        ("input_digest", input_digest, current_input),
+        ("processing_digest", processing_digest, current_processing),
+    ):
+        if (requested is not None and current is not None
+                and _digest_bytes(current, name) != requested):
+            raise ValueError(f"{name} run tidak boleh diganti.")
+    new_input = input_digest if input_digest is not None else current_input
+    new_processing = processing_digest if processing_digest is not None else current_processing
+    if new_input == current_input and new_processing == current_processing:
+        return
+    with span("db.write.set_run_digests.update"):
+        execute(conn, """UPDATE runs SET input_digest=%s,processing_digest=%s
+            WHERE run_id=%s AND status='running'""",
+            (new_input, new_processing, canonical_id))
+    with span("db.write.set_run_digests.conn_commit"):
+        conn.commit()
+
+
+@action("db.write.publish_reference")
+def publish_reference(conn, run_id, result_run_id):
+    """Publish a new run ID that directly references an identical root result."""
+    run_id = str(UUID(str(run_id)))
+    result_run_id = str(UUID(str(result_run_id)))
+    if run_id == result_run_id:
+        raise ValueError("Run tidak boleh mereferensikan hasilnya sendiri.")
+    with span("db.write.publish_reference.assert_lock"):
+        assert_lock(conn)
+    try:
+        with span("db.write.publish_reference.select_new"):
+            new_rows = execute(conn, """SELECT period_month,status,schema_version,
+                input_digest,processing_digest,result_run_id
+                FROM runs WHERE run_id=%s FOR UPDATE""", (run_id,))
+        with span("db.write.publish_reference.select_root"):
+            root_rows = execute(conn, """SELECT run_id,period_month,status,schema_version,
+                input_digest,processing_digest,source_stamp,record_count,result_run_id
+                FROM runs WHERE run_id=%s FOR UPDATE""", (result_run_id,))
+        if not new_rows or not root_rows:
+            raise ValueError("Run baru atau hasil root tidak ditemukan.")
+        new = new_rows[0]
+        root = root_rows[0]
+        if new[1] != "running" or new[5] is not None:
+            raise ValueError("Run baru tidak berada pada status running tanpa referensi.")
+        if root[2] not in ("published", "superseded") or root[8] is not None:
+            raise ValueError("Hasil referensi harus root yang sudah berhasil dipublikasikan.")
+        if new[0] != root[1] or new[2] != root[3]:
+            raise ValueError("Bulan atau versi skema hasil root tidak cocok.")
+        if (new[3] is None or root[4] is None or new[4] is None or root[5] is None
+                or _digest_bytes(new[3], "input_digest") != _digest_bytes(root[4], "input_digest")
+                or _digest_bytes(new[4], "processing_digest") != _digest_bytes(root[5], "processing_digest")):
+            raise ValueError("Fingerprint hasil root tidak cocok.")
+        with span("db.write.publish_reference.check_flight_count"):
+            flight_rows = execute(conn, "SELECT COUNT(*) FROM flights WHERE run_id=%s", (result_run_id,))
+        with span("db.write.publish_reference.check_global_summary"):
+            global_summary = execute(conn, """SELECT 1 FROM summaries
+                WHERE run_id=%s AND scope='global' LIMIT 1""", (result_run_id,))
+        if not flight_rows or int(flight_rows[0][0]) != int(root[7]) or not global_summary:
+            raise ValueError("Hasil root tidak lengkap untuk dipakai ulang.")
+        with span("db.write.publish_reference.supersede"):
+            execute(conn, """UPDATE runs SET status='superseded'
+                WHERE period_month=%s AND status='published'""", (new[0],))
+        with span("db.write.publish_reference.publish"):
+            execute(conn, """UPDATE runs SET status='published',phase='Selesai',progress_pct=100,
+                finished_at=UTC_TIMESTAMP(6),published_at=UTC_TIMESTAMP(6),
+                record_count=%s,source_stamp=%s,result_run_id=%s
+                WHERE run_id=%s AND status='running'""",
+                (int(root[7]), root[6], result_run_id, run_id))
+        with span("db.write.publish_reference.conn_commit"):
+            conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
 
 
 @action("db.write.progress")
@@ -198,34 +334,44 @@ def payloads(checked, report, run_id):
             raise ValueError("Indeks rekaman dan flag tidak sejajar.")
     with span("db.write.payloads.is_finding"):
         is_finding = ~flags["LENGKAP"] | flags["ISI"].ne("Valid") | flags["DUP"]
-    with span("db.write.payloads.display"):
-        display = {}
-    with span("db.write.payloads.loop__mask_name"):
-        for mask, name in ((is_finding, "findings"), (~is_finding, "valid_rows")):
-            indices = frame.loc[mask].sort_values(["FLT_DATE", "id"], kind="mergesort").index
-            if len(indices) != len(report[name]):
-                raise ValueError("Jumlah rincian laporan tidak cocok dengan rekaman.")
-            display.update(zip(indices, report[name]))
     with span("db.write.payloads.check_report_kpis_total_len_frame_or_report_kpis_total_findi"):
         if report["kpis"]["total"] != len(frame) or report["kpis"]["total_findings"] != int(is_finding.sum()):
             raise ValueError("Jumlah ringkasan tidak cocok dengan rekaman.")
     with span("db.write.payloads.positions"):
         positions = {idx: pos for pos, idx in enumerate(frame.index, 1)}
+    with span("db.write.payloads.display"):
+        display = [None] * len(frame)
+    with span("db.write.payloads.loop__mask_name"):
+        for mask, name in ((is_finding, "findings"), (~is_finding, "valid_rows")):
+            indices = frame.loc[mask].sort_values(["FLT_DATE", "id"], kind="mergesort").index
+            if len(indices) != len(report[name]):
+                raise ValueError("Jumlah rincian laporan tidak cocok dengan rekaman.")
+            for idx, result in zip(indices, report[name]):
+                display[positions[idx] - 1] = result
     with span("db.write.payloads.flights_flag_rows_nationality"):
         flights, flag_rows, nationality = [], [], []
     with span("db.write.payloads.loop__idx_row"):
-        for idx, row in frame.iterrows():
-            f = flags.loc[idx]
+        finding_values = is_finding.to_numpy(copy=False)
+        duplicate_groups = {}
+        for position, (idx, row) in enumerate(frame.iterrows()):
+            f = flags.iloc[position]
             duplicate = bool(f["DUP"])
             duplicate_key = [row[k].date() if k == "FLT_DATE" and pd.notna(row[k]) else row[k] for k in KEY]
-            group = hashlib.sha256(as_json(duplicate_key).encode()).hexdigest() if duplicate else None
-            flights.append((run_id, positions[idx], text(row.get("id")), text(row.get("ref_id")),
+            if duplicate:
+                key_json = as_json(duplicate_key)
+                group = duplicate_groups.get(key_json)
+                if group is None:
+                    group = hashlib.sha256(key_json.encode()).hexdigest()
+                    duplicate_groups[key_json] = group
+            else:
+                group = None
+            flights.append((run_id, position + 1, text(row.get("id")), text(row.get("ref_id")),
                 text(row.get("airlines_id")), text(row.get("FLT_NUMBER")),
                 None if pd.isna(row["FLT_DATE"]) else row["FLT_DATE"].date(),
                 text(row.get("ORI")), text(row.get("DEST")), bool(f["LENGKAP"]),
-                f["ISI"], duplicate, bool(is_finding.at[idx]), group,
-                as_json({k: v for k, v in row.items() if not k.endswith("_N")}), as_json(display[idx])))
-            flag_rows.extend((run_id, positions[idx], code) for code, value in f.items()
+                f["ISI"], duplicate, bool(finding_values[position]), group,
+                as_json({k: v for k, v in row.items() if not k.endswith("_N")}), as_json(display[position])))
+            flag_rows.extend((run_id, position + 1, code) for code, value in f.items()
                              if code.startswith(("MISS_", "FORMAT_", "WARN_")) and bool(value))
     with span("db.write.payloads.entries"):
         entries = {}
