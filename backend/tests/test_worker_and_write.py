@@ -6,21 +6,70 @@ import json
 from datetime import date
 from unittest.mock import Mock
 
+import config
+import fingerprints
 import pandas as pd
 import pytest
-
 import worker
 from db import write
+from etl_trace import Trace
 from pipeline import reports, rows
+
+
+def _reference_payloads_before_positional_alignment(checked, report, run_id):
+    """Baseline row assembly used to prove the optimized tuples stay identical."""
+    frame, flags, nat = checked.frame, checked.flags, checked.nationalities
+    is_finding = ~flags["LENGKAP"] | flags["ISI"].ne("Valid") | flags["DUP"]
+    display = {}
+    for mask, name in ((is_finding, "findings"), (~is_finding, "valid_rows")):
+        indices = frame.loc[mask].sort_values(["FLT_DATE", "id"], kind="mergesort").index
+        if len(indices) != len(report[name]):
+            raise ValueError("reference display length mismatch")
+        display.update(zip(indices, report[name]))
+    positions = {idx: pos for pos, idx in enumerate(frame.index, 1)}
+    flights, flag_rows, nationality = [], [], []
+    for idx, row in frame.iterrows():
+        f = flags.loc[idx]
+        duplicate = bool(f["DUP"])
+        duplicate_key = [row[k].date() if k == "FLT_DATE" and pd.notna(row[k]) else row[k]
+                         for k in write.KEY]
+        group = hashlib.sha256(write.as_json(duplicate_key).encode()).hexdigest() if duplicate else None
+        flights.append((run_id, positions[idx], write.text(row.get("id")), write.text(row.get("ref_id")),
+            write.text(row.get("airlines_id")), write.text(row.get("FLT_NUMBER")),
+            None if pd.isna(row["FLT_DATE"]) else row["FLT_DATE"].date(),
+            write.text(row.get("ORI")), write.text(row.get("DEST")), bool(f["LENGKAP"]),
+            f["ISI"], duplicate, bool(is_finding.at[idx]), group,
+            write.as_json({k: v for k, v in row.items() if not k.endswith("_N")}), write.as_json(display[idx])))
+        flag_rows.extend((run_id, positions[idx], code) for code, value in f.items()
+                         if code.startswith(("MISS_", "FORMAT_", "WARN_")) and bool(value))
+    entry_counts = {}
+    for row in nat.itertuples(index=False):
+        pos = positions[row.idx]
+        entry_counts[pos] = entry_counts.get(pos, 0) + 1
+        nationality.append((run_id, pos, entry_counts[pos], write.text(row.raw), write.text(row.pax_raw),
+            write.clean(row.mapped), write.clean(row.pax), bool(row.spec_ok), bool(row.pax_present),
+            bool(row.pax_notnum), bool(row.pax_negatif)))
+    summaries = [(run_id, "global", "global", None, None, write.as_json({
+        k: report[k] for k in ("kpis", "metrics", "insights", "findings_total_by_airline")}))]
+    for key, scope in (("scorecard", "airline"), ("daily", "day"), ("daily_by_airline", "day_airline")):
+        for row in report[key]:
+            airline = str(row["airline"]) if scope != "day" else None
+            day = row["tanggal"] if scope != "airline" else None
+            suffix = ":".join(str(v) for v in (day, airline) if v is not None)
+            summaries.append((run_id, f"{scope}:{suffix}", scope, airline, day, write.as_json(row)))
+    return flights, nationality, flag_rows, summaries
 
 
 def test_payload_identity_duplicate_evidence_and_summary(flight_records, make_frame):
     frame = make_frame(flight_records)
-    frame.index = [11, 24, 38, 52, 76, 99]
+    frame.index = [99, 11, 76, 38, 24, 52]
     frame["id"] = "same-source-id"  # Identity must never depend on source IDs.
     checked = rows.build(frame)
     report = reports.build(checked)
     flights, nationalities, flags, summaries = write.payloads(checked, report, "run")
+    assert (flights, nationalities, flags, summaries) == _reference_payloads_before_positional_alignment(
+        checked, report, "run"
+    )
     assert len(flights) == 6
     assert [r[1] for r in flights] == [1, 2, 3, 4, 5, 6]
     for saved, (idx, source) in zip(flights, checked.frame.iterrows()):
@@ -46,6 +95,23 @@ def test_payload_identity_duplicate_evidence_and_summary(flight_records, make_fr
     assert json.loads(write.as_json({"empty": float("nan"), "date": pd.NaT})) == {"empty": None, "date": None}
     with pytest.raises(ValueError, match="rincian"):
         write.payloads(checked, {**report, "findings": []}, "run")
+
+
+def test_duplicate_group_sha_is_computed_once_per_group(monkeypatch, flight_records, make_frame):
+    frame = make_frame(flight_records)
+    checked = rows.build(frame)
+    report = reports.build(checked)
+    original_sha = hashlib.sha256
+    inputs = []
+
+    def counted_sha(value=b""):
+        inputs.append(value)
+        return original_sha(value)
+
+    monkeypatch.setattr(write.hashlib, "sha256", counted_sha)
+    flights, _, _, _ = write.payloads(checked, report, "run")
+    group_ids = {row[13] for row in flights if row[11]}
+    assert len(inputs) == len(group_ids)
 
 
 def test_month_validation_preserves_unreadable_rows(make_frame, make_record):
@@ -89,6 +155,117 @@ def test_start_run_rejects_an_invalid_caller_uuid_without_insert(monkeypatch):
     with pytest.raises(ValueError, match="UUID"):
         write.start_run(conn, date(2026, 8, 1), "hubnet", "not-a-uuid")
     assert not any("INSERT INTO runs" in sql for sql in calls)
+    conn.commit.assert_not_called()
+
+
+def test_find_reusable_result_requires_exact_root_identity(monkeypatch):
+    conn = Mock()
+    input_hash, processing_hash = b"i" * 32, b"p" * 32
+    published = object()
+    row = ("root-run", date(2026, 8, 1), "superseded", 5, input_hash,
+           processing_hash, "2026-10-01T00:00:00Z", 63284, published)
+    calls = []
+    monkeypatch.setattr(write, "assert_lock", Mock())
+    monkeypatch.setattr(write, "execute", lambda c, sql, params=(): calls.append((sql, params)) or [row])
+    result = write.find_reusable_result(conn, date(2026, 8, 1), input_hash, processing_hash, 5)
+    assert result["run_id"] == "root-run"
+    assert result["status"] == "superseded"
+    assert result["input_digest"] == input_hash
+    assert result["processing_digest"] == processing_hash
+    sql, params = calls[0]
+    assert "result_run_id IS NULL" in sql
+    assert "status IN ('published','superseded')" in sql
+    assert params == (date(2026, 8, 1), 5, input_hash, processing_hash)
+
+
+def test_set_run_digests_preserves_existing_value_and_rejects_replacement(monkeypatch):
+    conn = Mock()
+    run_id = "00000000-0000-4000-8000-000000000011"
+    input_hash, processing_hash = b"i" * 32, b"p" * 32
+    calls = []
+    monkeypatch.setattr(write, "assert_lock", Mock())
+
+    def sql(c, statement, params=()):
+        calls.append((statement, params))
+        if statement.startswith("SELECT status,input_digest"):
+            return [("running", None, processing_hash)]
+        return []
+
+    monkeypatch.setattr(write, "execute", sql)
+    write.set_run_digests(conn, run_id, input_digest=input_hash)
+    update = next((statement, params) for statement, params in calls if statement.startswith("UPDATE"))
+    assert update[1] == (input_hash, processing_hash, run_id)
+    conn.commit.assert_called_once()
+
+    calls.clear()
+    conn.reset_mock()
+    with pytest.raises(ValueError, match="tidak boleh diganti"):
+        write.set_run_digests(conn, run_id, processing_digest=b"x" * 32)
+    assert not any(statement.startswith("UPDATE") for statement, _ in calls)
+    conn.commit.assert_not_called()
+
+
+def test_publish_reference_updates_only_run_metadata_and_active_version(monkeypatch):
+    conn = Mock()
+    run_id = "00000000-0000-4000-8000-000000000012"
+    root_id = "00000000-0000-4000-8000-000000000013"
+    input_hash, processing_hash = b"i" * 32, b"p" * 32
+    calls = []
+    monkeypatch.setattr(write, "assert_lock", Mock())
+
+    def sql(c, statement, params=()):
+        calls.append((statement, params))
+        if "SELECT period_month,status,schema_version" in statement:
+            return [(date(2026, 8, 1), "running", 5, input_hash, processing_hash, None)]
+        if "SELECT run_id,period_month,status,schema_version" in statement:
+            return [(root_id, date(2026, 8, 1), "superseded", 5, input_hash,
+                     processing_hash, "stamp", 63284, None)]
+        if statement.startswith("SELECT COUNT(*) FROM flights"):
+            return [(63284,)]
+        if statement.startswith("SELECT 1 FROM summaries"):
+            return [(1,)]
+        return []
+
+    monkeypatch.setattr(write, "execute", sql)
+    write.publish_reference(conn, run_id, root_id)
+    statements = [statement for statement, _ in calls]
+    assert any("UPDATE runs SET status='superseded'" in statement for statement in statements)
+    alias = next((statement, params) for statement, params in calls
+                 if "result_run_id=%s" in statement)
+    assert alias[1] == (63284, "stamp", root_id, run_id)
+    assert not any(statement.startswith(("INSERT INTO flights", "INSERT INTO flags",
+                                        "INSERT INTO nationality_entries", "INSERT INTO summaries"))
+                   for statement in statements)
+    conn.commit.assert_called_once()
+    conn.rollback.assert_not_called()
+
+
+def test_publish_reference_rejects_incomplete_root_before_switch(monkeypatch):
+    conn = Mock()
+    run_id = "00000000-0000-4000-8000-000000000017"
+    root_id = "00000000-0000-4000-8000-000000000018"
+    input_hash, processing_hash = b"i" * 32, b"p" * 32
+    statements = []
+    monkeypatch.setattr(write, "assert_lock", Mock())
+
+    def sql(c, statement, params=()):
+        statements.append(statement)
+        if "SELECT period_month,status,schema_version" in statement:
+            return [(date(2026, 8, 1), "running", 5, input_hash, processing_hash, None)]
+        if "SELECT run_id,period_month,status,schema_version" in statement:
+            return [(root_id, date(2026, 8, 1), "superseded", 5, input_hash,
+                     processing_hash, "stamp", 63284, None)]
+        if statement.startswith("SELECT COUNT(*) FROM flights"):
+            return [(63283,)]
+        if statement.startswith("SELECT 1 FROM summaries"):
+            return [(1,)]
+        return []
+
+    monkeypatch.setattr(write, "execute", sql)
+    with pytest.raises(ValueError, match="tidak lengkap"):
+        write.publish_reference(conn, run_id, root_id)
+    assert not any(statement.startswith("UPDATE runs") for statement in statements)
+    conn.rollback.assert_called_once()
     conn.commit.assert_not_called()
 
 
@@ -145,6 +322,81 @@ def test_worker_busy_does_not_load_or_create_run(monkeypatch):
     load.assert_not_called()
     conn.commit.assert_not_called()
     conn.close.assert_called_once()
+
+
+def test_raw_input_fingerprint_hit_keeps_trace_id_and_skips_normalization(monkeypatch, tmp_path):
+    from contextlib import nullcontext
+
+    conn = Mock()
+    run_id = "00000000-0000-4000-8000-000000000014"
+    root_id = "00000000-0000-4000-8000-000000000015"
+    records = [{"id": "source-record", "unused_source_field": "included"}]
+    input_hash, processing_hash = b"i" * 32, b"p" * 32
+    monkeypatch.setattr(write, "worker_lock", lambda c: nullcontext())
+    monkeypatch.setattr(write, "get_run", Mock(return_value=None))
+    monkeypatch.setattr(write, "recover_interrupted", Mock())
+    monkeypatch.setattr(write, "start_run", Mock(return_value=run_id))
+    digests = Mock()
+    monkeypatch.setattr(write, "set_run_digests", digests)
+    monkeypatch.setattr(fingerprints, "processing_digest", Mock(return_value=processing_hash))
+    monkeypatch.setattr(fingerprints, "input_digest", Mock(return_value=input_hash))
+    monkeypatch.setattr(write, "find_reusable_result", Mock(return_value={"run_id": root_id}))
+    publish_reference = Mock()
+    monkeypatch.setattr(write, "publish_reference", publish_reference)
+    load_records = Mock(return_value=records)
+    normalize_records = Mock(side_effect=AssertionError("must reuse before normalization"))
+    monkeypatch.setattr(write, "progress", Mock())
+
+    with Trace(tmp_path, "2026-08") as trace:
+        result = worker.run(date(2026, 8, 1), source="hubnet", connect=lambda: conn,
+                            run_id=run_id, load_records=load_records,
+                            normalize_records=normalize_records)
+
+    assert result == run_id
+    load_records.assert_called_once_with()
+    normalize_records.assert_not_called()
+    assert [call.kwargs for call in digests.call_args_list] == [
+        {"processing_digest": processing_hash}, {"input_digest": input_hash}
+    ]
+    publish_args = publish_reference.call_args.args
+    assert publish_args[0].conn is conn
+    assert publish_args[1:] == (run_id, root_id)
+    events = [json.loads(line) for line in trace.path.read_text(encoding="utf-8").splitlines()]
+    fingerprint_events = [event for event in events if event["operation"] in
+                          ("fingerprint.processing", "fingerprint.input", "db.write.reuse_lookup")]
+    assert len(fingerprint_events) == 3
+    assert all(event["run_id"] == run_id for event in fingerprint_events)
+    conn.close.assert_called_once()
+
+
+def test_raw_input_without_reusable_result_runs_normal_pipeline(monkeypatch, make_frame):
+    from contextlib import nullcontext
+
+    conn = Mock()
+    run_id = "00000000-0000-4000-8000-000000000016"
+    records, frame = [{"id": "source-record"}], make_frame()
+    input_hash, processing_hash = b"i" * 32, b"p" * 32
+    monkeypatch.setattr(write, "worker_lock", lambda c: nullcontext())
+    monkeypatch.setattr(write, "get_run", Mock(return_value=None))
+    monkeypatch.setattr(write, "recover_interrupted", Mock())
+    monkeypatch.setattr(write, "start_run", Mock(return_value=run_id))
+    monkeypatch.setattr(write, "set_run_digests", Mock())
+    monkeypatch.setattr(fingerprints, "processing_digest", Mock(return_value=processing_hash))
+    monkeypatch.setattr(fingerprints, "input_digest", Mock(return_value=input_hash))
+    reusable = Mock(return_value=None)
+    monkeypatch.setattr(write, "find_reusable_result", reusable)
+    publish = Mock()
+    monkeypatch.setattr(write, "publish", publish)
+    monkeypatch.setattr(write, "progress", Mock())
+    normalize = Mock(return_value=frame)
+
+    result = worker.run(date(2026, 8, 1), source="hubnet", connect=lambda: conn,
+                        load_records=lambda: records, normalize_records=normalize)
+    assert result == run_id
+    normalize.assert_called_once_with(records)
+    reusable.assert_called_once_with(conn, date(2026, 8, 1), input_hash, processing_hash,
+                                     config.SCHEMA_VERSI)
+    publish.assert_called_once()
 
 
 def test_worker_failure_records_failure_without_exposing_source_message(monkeypatch, capsys, make_frame):
