@@ -246,7 +246,7 @@
   
 
   <!-- Tombol Pengecekan -->   
-  <div id="runCheckControl" class="relative hidden sm:justify-self-end">
+  <div id="runCheckControl" class="grid w-full grid-cols-1">
     <button
         id="runCheck"
         type="button"
@@ -271,6 +271,43 @@
       </button>
       <span id="runCheckTooltip" class="run-tooltip" role="tooltip">Khusus simulasi. Operasi rutin dijalankan otomatis oleh Task Scheduler.</span>
     </div>
+
+    <div
+      id="confirmCheckModal"
+      class="fixed inset-0 z-[9999] hidden items-center justify-center bg-black/40 p-4 backdrop-blur-sm"
+    >
+    <div class="w-full max-w-sm rounded-xl bg-white p-6 shadow-2xl">
+      <div class="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-full bg-blue-50 text-blue-600">
+        <!-- Icon peringatan -->
+        <svg xmlns="http://www.w3.org/2000/svg" width="28" height="28"
+          viewBox="0 0 24 24" fill="none" stroke="currentColor"
+          stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 9v4" />
+          <path d="M12 17h.01" />
+          <path d="M10.3 3.9 1.8 18.2a2 2 0 0 0 2 2.5h16.4a2 2 0 0 0 2-2.5L13.7 3.9a2 2 0 0 0-3.4 0Z" />
+        </svg>
+      </div>
+
+      <h3 class="mb-2 text-center text-lg font-bold text-gray-800">
+        Apakah Anda Yakin?
+      </h3>
+
+      <p class="mb-6 text-center text-sm leading-relaxed text-gray-500">
+        Jalankan simulasi setelah mendapat persetujuan.
+      </p>
+
+      <div class="flex justify-center gap-3">
+        <button id="cancelCheck" type="button"
+          class="flex-1 rounded-lg border border-gray-300 px-4 py-2.5 text-sm font-semibold text-gray-600 hover:bg-gray-100">
+          Batal
+        </button>
+
+        <button id="confirmCheck" type="button"
+          class="flex-1 rounded-lg bg-navy px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-900">
+          Ya, Jalankan
+        </button>
+      </div>    
+
   </div>
 
   <!-- Progress -->

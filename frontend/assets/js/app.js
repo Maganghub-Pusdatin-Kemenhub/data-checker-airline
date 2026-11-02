@@ -2639,3 +2639,59 @@ function findingMarkup(f, i) {
       </td>
     </tr>`;
 }
+
+
+document.addEventListener("DOMContentLoaded", function () {
+  const runCheckBtn = document.getElementById("runCheck");
+  const modal = document.getElementById("confirmCheckModal");
+  const confirmBtn = document.getElementById("confirmCheck");
+  const cancelBtn = document.getElementById("cancelCheck");
+
+  // Pastikan semua elemen tersedia
+  if (!runCheckBtn || !modal || !confirmBtn || !cancelBtn) {
+    console.error("Elemen tombol atau modal konfirmasi tidak ditemukan.");
+    return;
+  }
+
+  // Tampilkan popup ketika tombol pengecekan ditekan
+  runCheckBtn.addEventListener("click", function (event) {
+    event.preventDefault();
+
+    modal.classList.remove("hidden");
+    modal.classList.add("flex");
+  });
+
+  // Fungsi menutup popup
+  function closeModal() {
+    modal.classList.add("hidden");
+    modal.classList.remove("flex");
+  }
+
+  // Tombol Batal
+  cancelBtn.addEventListener("click", closeModal);
+
+  // Klik di luar popup
+  modal.addEventListener("click", function (event) {
+    if (event.target === modal) {
+      closeModal();
+    }
+  });
+
+  // Tombol konfirmasi menjalankan pengecekan
+  confirmBtn.addEventListener("click", async function () {
+    closeModal();
+
+    if (typeof runCheck === "function") {
+      await runCheck();
+    } else {
+      console.error("Fungsi runCheck() tidak ditemukan.");
+    }
+  });
+
+  // Tutup popup dengan Escape
+  document.addEventListener("keydown", function (event) {
+    if (event.key === "Escape") {
+      closeModal();
+    }
+  });
+});
