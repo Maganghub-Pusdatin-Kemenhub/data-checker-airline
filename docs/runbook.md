@@ -109,3 +109,189 @@ Jangan menjumlahkan `duration_ms` induk dan anak. Durasi total adalah rentang mo
 - POST atau koneksi terputus sehingga hasil awal tidak diketahui: lanjutkan pemeriksaan pada `run_id` yang sama; jangan membuat versi baru secara buta. CLI mengulang POST dengan ID yang sama dalam satu proses.
 - SQL gagal sebelum COMMIT: publikasi semua atau tidak sama sekali dan versi lama tetap aktif. Jika koneksi putus saat COMMIT, periksa status `run_id` di MySQL sebelum mencoba lagi.
 - Trace tersedia di `backend/results/etl-traces/`; cocokkan trace ID worker/sumber dengan `run_id` MySQL. Jangan menghapus trace atau versi run untuk menutup kegagalan.
+
+## 8. Backup dan migrasi payload
+
+Migrasi schema menambah digest dan rujukan owner pada `runs`. Konsolidasi dapat menghapus payload duplikat, tetapi tidak menghapus baris `runs`. Buat backup penuh dan pulihkan backup ke schema clone sebelum migrasi. Terapkan perubahan ke schema kerja hanya setelah hasil clone, pembacaan API, dan restore rollback cocok.
+
+### Buat backup SQL penuh
+
+Backup ini mencakup schema dan semua versi run. Simpan file di `backend/results/backups/`, yang masuk gitignore. Jangan commit atau kirim file ini. Perintah PowerShell berikut membaca koneksi dari `backend/.env`; password hanya masuk ke environment proses dan tidak muncul di argumen atau output.
+
+```powershell
+$mysqlSettings = @{}
+Get-Content backend/.env | ForEach-Object {
+  if ($_ -match '^\s*(MYSQL_[A-Z_]+)=(.*)$') {
+    $mysqlSettings[$Matches[1]] = $Matches[2].Trim()
+  }
+}
+$mysqldumpPath = (Get-Command mysqldump -ErrorAction SilentlyContinue).Source
+if (-not $mysqldumpPath) {
+  $mysqldumpPath = 'C:\Program Files\MySQL\MySQL Server 8.4\bin\mysqldump.exe'
+}
+$backupDir = 'backend/results/backups'
+New-Item -ItemType Directory -Path $backupDir -Force | Out-Null
+$stamp = [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ')
+$backupPath = Join-Path $backupDir "database-$stamp.sql"
+if (Test-Path -LiteralPath $backupPath) { throw 'Pilih nama backup baru.' }
+$env:MYSQL_PWD = $mysqlSettings['MYSQL_PASSWORD']
+try {
+  $dumpArgs = @(
+    "--host=$($mysqlSettings['MYSQL_HOST'])", "--port=$($mysqlSettings['MYSQL_PORT'])",
+    "--user=$($mysqlSettings['MYSQL_USER'])", '--single-transaction', '--quick',
+    '--skip-lock-tables', '--no-tablespaces', '--set-gtid-purged=OFF',
+    '--default-character-set=utf8mb4', '--hex-blob', '--triggers', '--routines',
+    '--events', '--skip-comments', '--skip-dump-date', '--order-by-primary',
+    $mysqlSettings['MYSQL_DATABASE'], "--result-file=$backupPath"
+  )
+  & $mysqldumpPath @dumpArgs
+  if ($LASTEXITCODE -ne 0) { throw "mysqldump gagal, exit code $LASTEXITCODE." }
+} finally {
+  Remove-Item Env:MYSQL_PWD -ErrorAction SilentlyContinue
+}
+Get-FileHash -LiteralPath $backupPath -Algorithm SHA256
+```
+
+`--single-transaction` membuat snapshot konsisten untuk tabel InnoDB. Hentikan API, ETL, worker, dan penjadwal sebelum maintenance. Jangan jalankan DDL selama dump berlangsung. Simpan path dan SHA-256 backup.
+
+### Pulihkan ke schema clone
+
+1. Pilih nama schema clone yang belum ada. Buat schema itu dengan charset dan collation yang sama seperti source.
+2. Pulihkan file dengan MySQL client dan schema clone sebagai default database. Dump di atas tidak memakai `--databases`; dump tidak berpindah ke schema kerja.
+3. Cocokkan jumlah baris dan isi bertipe untuk lima tabel. Bandingkan juga struktur `SHOW CREATE TABLE` setelah menormalkan nilai `AUTO_INCREMENT` dan tampilan charset kolom yang ekuivalen.
+4. Jalankan API baca pada clone. Bandingkan JSON publik sebelum dan sesudah migrasi. Uji juga bahwa alias `run_id` lama tetap terbaca.
+
+Jangan lanjut jika hitungan, isi, struktur, atau respons API berbeda. Pertahankan dump penuh dan schema clone sampai rollback lulus.
+
+### Tambah kolom digest dan owner
+
+Jalankan perintah berikut pada clone setelah API dan worker yang memakai clone berhenti:
+
+```powershell
+python backend/src/migrate_results.py --migrate-schema --api-offline
+```
+
+Perintah ini menambah `runs.input_digest`, `runs.processing_digest`, `runs.result_run_id`, index owner, check constraint, dan self foreign key. Perintah tidak mengisi digest untuk row lama. Operasi DDL MySQL dapat commit otomatis; `--api-offline` adalah konfirmasi operator, bukan pemeriksaan proses otomatis.
+
+### Tinjau dan terapkan konsolidasi
+
+Setelah schema berubah, jalankan CLI tanpa flag apply. Mode bawaan hanya menampilkan rencana dan tidak menulis:
+
+```powershell
+python backend/src/migrate_results.py
+```
+
+Rencana mengelompokkan run berhasil menurut bulan dan versi schema. Digest dan hitungan memilih calon. Program membandingkan seluruh kolom bertipe dalam `flights`, `flags`, `nationality_entries`, dan `summaries`. Nilai, tipe, urutan rincian, dan struktur JSON harus sama. Jika ada nilai beda, program tidak menghapus payload dari group itu.
+
+Jika rencana benar, pilih nama file JSONL backup baru lalu terapkan:
+
+```powershell
+python backend/src/migrate_results.py --apply --backup "backend/results/backups/payloads-<nama-baru>.jsonl" --api-offline
+```
+
+Program menulis backup JSONL lengkap dan SHA-256 sebelum mengubah data. Program mengamankan ACL file dan menolak menimpa file yang ada. Program menghapus hanya payload redundan dari empat tabel data. Program mempertahankan setiap row `runs`, status, waktu, dan UUID.
+
+### Pulihkan setelah konsolidasi
+
+Untuk memulihkan payload hasil konsolidasi di clone, gunakan file JSONL yang dibuat oleh `--apply`:
+
+```powershell
+python backend/src/migrate_results.py --restore-backup "backend/results/backups/payloads-<nama-baru>.jsonl" --api-offline
+```
+
+Restore memeriksa footer SHA-256, jumlah row, dan owner sebelum menulis. Restore mengembalikan payload dan nilai `result_run_id` sebelumnya. Restore ini tidak menghapus kolom digest atau index; untuk kembali ke schema penuh sebelumnya, pulihkan backup SQL penuh ke schema clone.
+
+Jalankan migrasi pada schema kerja hanya setelah restore clone, perbandingan API, konsolidasi, dan rollback berhasil. Hentikan API dan scheduler selama maintenance. Jangan hapus run atau backup untuk mengatasi kegagalan.
+
+## 8. Backup dan migrasi hasil bersama
+
+Migrasi ini menambah identitas input dan logika ke `runs`. Migrasi ini tidak menghapus row di `runs`. Konsolidasi hanya menghapus payload yang sama setelah perbandingan typed penuh. Pulihkan backup ke schema clone dan bandingkan data sebelum menyentuh schema kerja.
+
+### Backup database penuh
+
+Backup SQL mencakup kelima tabel dan semua versi run. Folder `backend/results/backups/` masuk gitignore. Jangan commit atau kirim dump ini. Jalankan dari akar repo di PowerShell:
+
+```powershell
+$settings = @{}
+Get-Content backend/.env | ForEach-Object {
+  if ($_ -match '^\s*(MYSQL_[A-Z_]+)=(.*)$') {
+    $settings[$Matches[1]] = $Matches[2].Trim()
+  }
+}
+$mysqldumpPath = (Get-Command mysqldump -ErrorAction SilentlyContinue).Source
+if (-not $mysqldumpPath) {
+  $mysqldumpPath = 'C:\Program Files\MySQL\MySQL Server 8.4\bin\mysqldump.exe'
+}
+$backupDir = 'backend/results/backups'
+New-Item -ItemType Directory -Path $backupDir -Force | Out-Null
+$stamp = [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ')
+$backupPath = Join-Path $backupDir "database-$stamp.sql"
+if (Test-Path -LiteralPath $backupPath) { throw 'Pilih nama backup baru.' }
+$env:MYSQL_PWD = $settings['MYSQL_PASSWORD']
+try {
+  $dumpArgs = @(
+    "--host=$($settings['MYSQL_HOST'])", "--port=$($settings['MYSQL_PORT'])",
+    "--user=$($settings['MYSQL_USER'])", '--single-transaction', '--quick',
+    '--skip-lock-tables', '--no-tablespaces', '--set-gtid-purged=OFF',
+    '--default-character-set=utf8mb4', '--hex-blob', '--triggers', '--routines',
+    '--events', '--skip-comments', '--skip-dump-date', '--order-by-primary',
+    $settings['MYSQL_DATABASE'], "--result-file=$backupPath"
+  )
+  & $mysqldumpPath @dumpArgs
+  if ($LASTEXITCODE -ne 0) { throw "mysqldump gagal, exit code $LASTEXITCODE." }
+} finally {
+  Remove-Item Env:MYSQL_PWD -ErrorAction SilentlyContinue
+}
+Get-FileHash -LiteralPath $backupPath -Algorithm SHA256
+```
+
+Perintah membaca password dari `backend/.env` ke environment proses. Perintah tidak menaruh password di argumen program atau output terminal. Simpan nama dan SHA-256 backup. Jangan pakai `--databases`; dump harus dapat diarahkan ke schema clone saat restore.
+
+### Clone dan bukti restore
+
+1. Buat nama schema clone yang baru. Pakai charset dan collation source yang sama. Jangan pakai nama schema kerja.
+2. Restore dump ke clone dengan `mysql` client dan `--database=<nama-clone>`. Karena dump tidak memilih schema, semua CREATE dan INSERT masuk ke clone.
+3. Cocokkan `COUNT(*)` untuk `runs`, `flights`, `flags`, `nationality_entries`, dan `summaries`. Bandingkan juga isi bertipe setiap row, struktur tabel, dan respons API pada clone.
+4. Catat SHA-256 dump dan hasil verifikasi. Pertahankan file backup dan clone sampai rollback test lulus.
+
+Jangan lanjut jika jumlah atau isi salah. Jangan bersihkan data source untuk memaksa hasil cocok.
+
+### Schema dan konsolidasi payload
+
+Hentikan API baca, layanan ETL, CLI aktif, dan penjadwal sebelum operasi schema. `--api-offline` adalah konfirmasi operator; opsi ini tidak mematikan layanan. Worker memakai lock MySQL yang sama dan proses migrasi menolaknya saat lock tidak tersedia.
+
+Jalankan schema migration pada clone terlebih dahulu:
+
+```powershell
+python backend/src/migrate_results.py --migrate-schema --api-offline
+```
+
+Perintah menambah tiga kolom nullable pada `runs`, satu index, satu check, dan satu foreign key. Perintah tidak mengisi digest legacy. DDL MySQL dapat commit otomatis, jadi backup penuh adalah rollback untuk struktur schema.
+
+Setelah schema ada, perintah tanpa flag hanya membuat rencana. Perintah ini tidak menulis:
+
+```powershell
+python backend/src/migrate_results.py
+```
+
+Periksa bulan, versi schema, hitungan per tabel, owner pilihan, dan grup duplikat. Hitungan dan digest memilih kandidat. Sebelum konsolidasi, program membandingkan semua kolom typed dan JSON di `flights`, `flags`, `nationality_entries`, dan `summaries`. Jika satu nilai berbeda, grup tidak boleh dihapus.
+
+Terapkan konsolidasi hanya setelah rencana dan backup clone diperiksa. Gunakan nama JSONL baru yang belum ada:
+
+```powershell
+python backend/src/migrate_results.py --apply --backup "backend/results/backups/payloads-<stempel-baru>.jsonl" --api-offline
+```
+
+Backup JSONL berisi payload redundant dan perubahan owner. Program menulis footer SHA-256 dan hitungan tabel, lalu mengamankan ACL file. Program menolak menimpa file yang ada. Program menghapus payload per grup dalam transaksi dan mempertahankan semua row `runs`. Program tidak menghapus run.
+
+### Pulihkan payload dari backup migrasi
+
+Jika konsolidasi harus dibatalkan, pulihkan payload dan owner dari JSONL:
+
+```powershell
+python backend/src/migrate_results.py --restore-backup "backend/results/backups/payloads-<stempel-baru>.jsonl" --api-offline
+```
+
+Restore memeriksa footer SHA-256, hitungan, dan owner sebelum menulis payload. Restore berjalan di transaksi MySQL. Restore JSONL membatalkan konsolidasi payload; restore ini tidak menghapus kolom schema. Untuk memulihkan schema penuh, gunakan backup SQL pada clone atau prosedur pemulihan database yang sudah disetujui.
+
+Terapkan langkah yang sama ke schema kerja hanya setelah clone restore, API before/after, alias `run_id`, hitungan, dan rollback terbukti, lalu operator menyetujui jendela maintenance.

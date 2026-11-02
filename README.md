@@ -4,7 +4,9 @@ Data Checker Airline memeriksa kualitas data penumpang penerbangan setiap bulan.
 Worker menarik data satu bulan dari HUBNET, memeriksa setiap rekaman, lalu
 menerbitkan satu versi hasil ke MySQL. Browser memuat berkas frontend, lalu
 membaca hasil itu melalui API baca. Filter di dashboard hanya membaca hasil yang
-sudah terbit; filter tidak menjalankan pemeriksaan ulang.
+sudah terbit; filter tidak menjalankan pemeriksaan ulang. Sistem memakai baris
+hasil yang sama untuk input dan logika yang sama, tetapi tetap membuat catatan
+run baru.
 
 Berkas frontend hanya berisi HTML, CSS, dan JavaScript tanpa build step. Berkas
 itu tidak menyimpan data. Setiap angka diambil dari API saat halaman dibuka.
@@ -39,7 +41,7 @@ pip install -r backend/requirements.txt
 ### Arti variabel layanan ETL
 
 Panduan ini hanya menjelaskan variabel `ETL_*`, karena kelompok itu yang mengatur
-layanan kendali dan paling mudah salah setel. Kelompok lain (`HUBNET_*`,
+layanan pemicu ETL dan paling mudah salah setel. Kelompok lain (`HUBNET_*`,
 `MYSQL_*`, `DATA_FILE`, `FRONTEND_ORIGINS`, `SIMULATION_MODE`) memakai nilai
 bawaan di `backend/.env.example`.
 
@@ -75,10 +77,30 @@ Kalau token kosong, layanan ETL menolak setiap perintah dengan HTTP 503 dan CLI
 berhenti dengan kode keluar 2. Kalau token tidak cocok, layanan ETL menjawab
 HTTP 401.
 
-### Lima proses
+### Satu terminal
 
-Pemisahan proses membuat jalur lokal memakai lima terminal. Jalankan semua
-perintah dari akar repo.
+Ini cara tercepat untuk memulai. Satu perintah menjalankan fake HUBNET, layanan
+pemicu ETL, API baca, dan frontend sekaligus. Anda tidak perlu membuka lima terminal
+dan mengetik lima perintah.
+
+Dari akar repo, jalankan:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\start-local.ps1
+```
+
+Launcher memeriksa koneksi MySQL, lalu menjalankan keempat proses. Launcher tidak
+memulai MySQL dan tidak menerbitkan bulan. Biarkan terminal terbuka. Tekan Ctrl+C
+untuk menghentikan proses yang dimulai launcher. Log ada di
+`backend/results/local-launcher/`. Port fake HUBNET, layanan pemicu ETL, dan frontend
+serta pemetaan bulan dapat diatur dengan parameter script. API baca tetap di port
+8000.
+
+### Lima proses terpisah
+
+Bagian ini hanya perlu jika Anda ingin menjalankan satu proses sendiri atau membaca
+lognya langsung. Jalur ini memakai lima terminal. Jalankan semua perintah dari akar
+repo.
 
 **Terminal 1, sumber uji:**
 
@@ -89,7 +111,7 @@ python backend/dev/fake_hubnet.py --port 8100 --month-file "2026-08=backend/data
 Pemetaan `--month-file YYYY-MM=PATH` harus eksplisit. Semua tanggal di ekspor
 contoh adalah Agustus 2026, walaupun nama berkas memuat 202508.
 
-**Terminal 2, layanan kendali ETL:**
+**Terminal 2, layanan pemicu ETL:**
 
 ```powershell
 uvicorn api.etl_app:app --app-dir backend/src --host 127.0.0.1 --port 8001
@@ -121,14 +143,9 @@ itu memuat arti kode keluar dan cara pemulihan.
 
 ## Status
 
-| Status | Bagian sistem |
-| --- | --- |
-| Sudah ada | Worker bulanan, lima tabel MySQL, API baca, layanan kendali ETL, CLI pemicu, fake HUBNET, dan berkas frontend. Satu run Agustus 2026 sudah berjalan dari sumber HTTP sampai browser. |
-| Direncanakan | Tugas Task Scheduler yang memanggil CLI, dan deployment Docker/container. |
-| Belum diputuskan | Parameter jadwal, penempatan layanan produksi, akses jaringan, pencadangan, dan aturan operasi. |
-
-Kontrak HUBNET asli belum diverifikasi. Simulasi lokal tidak membuktikan
-kesiapan produksi.
+Status komponen, keputusan yang belum diambil, dan batas bukti produksi ada di
+[desain sistem](docs/design.md). Langkah uji dan bukti run ada di
+[panduan menjalankan](docs/runbook.md).
 
 ## Dokumentasi
 

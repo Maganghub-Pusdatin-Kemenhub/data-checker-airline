@@ -7,10 +7,12 @@ Sistem sudah tersedia untuk pengembangan lokal. Dokumen ini menjelaskan keadaan 
 | Status | Bagian |
 | --- | --- |
 | Sudah ada | Simulasi lokal dengan frontend statis, API baca, layanan ETL, fake HUBNET, worker, MySQL, dan CLI pemicu. Satu run Agustus 2026 telah diproses dari sumber HTTP sampai MySQL dan API; browser juga diuji membaca API dan mempertahankan versi yang dipilih. Binding port dicatat di [runbook](runbook.md). |
-| Direncanakan | Tugas Task Scheduler untuk memanggil CLI dan deployment Docker/container. |
+| Direncanakan | Migrasi schema kerja untuk digest/owner dan konsolidasi payload legacy setelah clone restore/rollback lulus; tugas Task Scheduler dan deployment Docker/container. |
 | Belum diputuskan | Parameter tugas Task Scheduler, penempatan layanan produksi, akses jaringan produksi, backup, dan pengaturan operasi. |
 
 Kontrak HUBNET asli masih perlu diperiksa sebelum sistem dinyatakan siap memakai sumber asli. Pengujian lokal mencakup tampilan semua maskapai dan pemilihan maskapai JT setelah state filter direset. Versi hasil tetap disimpan sampai ada permintaan penghapusan eksplisit.
+
+Schema kerja masih memakai versi sebelum kolom digest dan owner. Worker baru memerlukan kolom itu. Jangan jalankan worker baru pada schema kerja sebelum migrasi yang dijelaskan di [runbook](runbook.md) selesai.
 
 ## Ringkasan
 
@@ -67,7 +69,7 @@ Worker memakai modul Python di proses yang sama. Secara ringkas, `worker.py` mem
 
 Ekspor JSON bulanan adalah berkas sumber. Fake HUBNET hanya mengirim byte yang dipilih; ia tidak membersihkan atau memfilter baris. Worker membaca respons HTTP lengkap, lalu mengubahnya menjadi DataFrame dan kolom bantu untuk menjalankan aturan. Nama lama `PASSANGER`, `PASSANGER_SEAT`, dan `details` dipetakan ke nama yang digunakan kode saat ini. Nilai sumber tetap dapat dilacak dan tidak diperbaiki diam-diam. Tanggal yang tidak terbaca tetap menjadi bukti untuk pemeriksaan; data dari bulan yang salah atau respons yang tidak lengkap menggagalkan pemuatan.
 
-Satu percobaan untuk satu bulan diberi `run_id`. Hasil setiap percobaan dipertahankan. Hanya versi terbaru yang berhasil dipublikasikan menjadi versi aktif untuk bulan tersebut; versi lama tetap tersedia untuk pembaca yang sudah memakai `run_id` itu. Worker memakai pengunci MySQL untuk mencegah dua penerbitan bersamaan. Penyimpanan memeriksa hitungan lalu menerbitkan satu versi secara utuh. Kegagalan sebelum commit tidak mengganti hasil aktif; jika koneksi putus saat commit, status run harus diperiksa sebelum mencoba ulang.
+Satu percobaan untuk satu bulan diberi `run_id`. Row `runs` tiap percobaan dipertahankan. Run baru dapat menunjuk ke payload root yang sama setelah fingerprint lengkap input dan logika cocok. Hanya versi terbaru yang berhasil dipublikasikan menjadi versi aktif untuk bulan tersebut; versi lama tetap tersedia untuk pembaca yang sudah memakai `run_id` itu. Worker memakai pengunci MySQL untuk mencegah dua penerbitan bersamaan. Penyimpanan memeriksa hitungan lalu menerbitkan satu versi secara utuh. Kegagalan sebelum commit tidak mengganti hasil aktif; jika koneksi putus saat commit, status run harus diperiksa sebelum mencoba ulang.
 
 ## Data dan hubungan MySQL
 
@@ -75,15 +77,29 @@ Skema memiliki lima tabel InnoDB:
 
 | Tabel | Isi |
 |---|---|
-| `runs` | Bulan, status, waktu, dan identitas tiap usaha. |
+| `runs` | Bulan, status, waktu, identitas tiap usaha, dua digest opsional, dan pemilik hasil yang dipakai bersama. |
 | `flights` | Satu baris per rekaman sumber per run, payload sumber, label, hasil, dan status duplikat. |
 | `flags` | Temuan aturan per penerbangan. Foreign key ke `(run_id,row_no)`. |
 | `nationality_entries` | Rincian kebangsaan per penerbangan. Foreign key ke `(run_id,row_no)`. |
 | `summaries` | Ringkasan global, maskapai, harian, dan harian per maskapai. Foreign key ke `runs`. |
 
-Kunci `run_id` menjaga semua pembacaan tetap pada satu versi. `row_no` adalah identitas baris dalam run, bukan klaim bahwa sumber memberi ID bisnis yang unik. Nilai JSON pada kolom MySQL adalah payload tersimpan di database, bukan file JSON yang dibaca dashboard. SQL dijalankan langsung melalui MySQL Connector/Python; proyek ini tidak menggunakan ORM.
+Kolom `runs.input_digest` dan `runs.processing_digest` bertipe `BINARY(32)`, yaitu field MySQL untuk 32 byte. Kedua kolom boleh `NULL`. Kolom `runs.result_run_id` bertipe `CHAR(36)` dan boleh `NULL`. Index `ix_runs_result_run_id` mempercepat pencarian owner. Foreign key mengaitkannya ke `runs.run_id`, dan check constraint melarang run menunjuk dirinya sendiri. Skema tetap lima tabel.
 
-Pemeriksaan memakai batch bulanan agar dashboard tidak menghitung ulang puluhan ribu baris ketika pengguna mengganti filter. Ringkasan disimpan supaya halaman overview hanya membaca data ringkas. Worker masih memuat satu bulan ke memori; penggunaan RAM untuk volume yang jauh lebih besar belum diuji. Cache hasil baru tidak ditambahkan.
+`backend/src/db/schema.sql` membuat schema baru dengan kolom ini. Schema kerja lama tidak berubah saat API atau worker mulai. Gunakan `backend/src/db/result_migration.py` untuk migrasi yang sudah disetujui.
+
+`run_id` tetap mengidentifikasi setiap usaha. `row_no` mengidentifikasi baris dalam satu run; ini bukan ID bisnis dari sumber. Nilai JSON pada kolom MySQL adalah payload database, bukan file JSON yang dibaca dashboard. SQL dijalankan langsung melalui MySQL Connector/Python; proyek ini tidak menggunakan ORM.
+
+Digest adalah sidik digital yang dihitung dengan SHA-256. `input_digest` mewakili nilai JSON lengkap setelah parsing. Bentuk canonical JSON mengurutkan key object dan membuang spasi yang tidak mengubah nilai. Bentuk ini mempertahankan urutan array, duplikat, field yang ada, tipe nilai, dan semua field sumber. Digest mewakili isi yang diproses, bukan byte transfer.
+
+`processing_digest` adalah SHA-256 dari manifest logika hasil. Manifest berisi hash file ETL yang menghasilkan hasil, versi Python, versi paket yang relevan, versi skema, nama kolom, aturan, dan mapping kebangsaan manual. Manifest tidak berisi URL, kredensial, port, atau jadwal. Perubahan pada input atau manifest menghentikan penggunaan ulang hasil.
+
+Untuk hasil baru, `result_run_id=NULL` berarti run itu memiliki payloadnya sendiri. Sistem hanya memakai ulang hasil yang lengkap pada bulan dan versi skema yang sama, dengan kedua digest yang cocok. Sistem tetap membuat row `runs` dan UUID baru. Row baru menunjuk ke owner payload melalui `result_run_id`. API menerima UUID lama, mencari owner payload, lalu membaca empat tabel hasil. Semua row, status, waktu, dan riwayat run tetap tersimpan.
+
+Run legacy adalah run yang dibuat sebelum kolom digest tersedia. Nilai ketiga kolom baru tetap `NULL` untuk row ini. Sistem tidak menebak fingerprint dari hasil lama dan tidak memakai run legacy untuk jalur penggunaan ulang. Migrasi menambah kolom, tetapi tidak mengisi digest lama.
+
+Konsolidasi legacy hanya boleh berbagi payload setelah memeriksa empat tabel: `flights`, `flags`, `nationality_entries`, dan `summaries`. Perbandingan typed berarti nilai dan tipe setiap field harus sama; urutan baris dan JSON juga dibandingkan. Digest dan hitungan memilih kandidat, tetapi tidak membuktikan kesamaan. Jika satu nilai berbeda, sistem tidak menghapus payload group tersebut. Sistem menyimpan semua row `runs` walaupun payload yang sama hanya tinggal di satu owner.
+
+Pemeriksaan memakai batch bulanan agar dashboard tidak menghitung ulang puluhan ribu baris ketika pengguna mengganti filter. Ringkasan disimpan supaya halaman overview hanya membaca data ringkas. Worker masih memuat satu bulan ke memori; penggunaan RAM untuk volume yang jauh lebih besar belum diuji. Penggunaan ulang hasil hanya terjadi pada worker setelah fingerprint cocok. Dashboard tidak memakai cache hasil.
 
 ## Pemeriksaan dan hasil
 
@@ -143,9 +159,9 @@ Alur berikut membedakan pemicu simulasi dari pembacaan dashboard. API baca tidak
 
 ```text
 Disk sumber (ekspor JSON bulanan yang tidak diubah)
-  -[pemetaan --month-file YYYY-MM=PATH]-> fake_hubnet.py, proses HTTP lokal
+  -[pemetaan berkas untuk bulan yang ditetapkan]-> fake_hubnet.py, proses HTTP lokal
   -[HTTP POST /nle-udara/get-data-pax-airlines, Basic Auth, form month=YYYY-MM]-> layanan ETL api.etl_app, proses FastAPI
-  -[subprocess worker.py --month YYYY-MM --hubnet --run-id UUID]-> worker.py, proses Python terpisah
+  -[subprocess worker dengan bulan dan run_id]-> worker.py, proses Python terpisah
        Extract: satu body HTTP lengkap, JSON array
        Transform: file_loader.normalize -[normalisasi tabel kerja]-> pipeline.rows -[pemeriksaan baris]-> pipeline.reports
        Load: db.write -[koneksi MySQL dan publikasi]-> lima tabel
@@ -155,7 +171,7 @@ Browser -[HTTP JSON GET /api/months, /api/overview, /api/findings]-> API baca
 Browser -[HTTP GET aset statis]-> frontend; detail penuh diambil ketika panel dibuka
 
 Pemicu terpisah:
-trigger_etl.py --month YYYY-MM -[HTTP privat POST /runs?month=...&run_id=UUID]-> layanan ETL
+trigger_etl.py -[bulan eksplisit, HTTP privat POST dan GET /runs]-> layanan ETL
 API baca -[HTTP privat dengan Bearer token server, hanya SIMULATION_MODE=true]-> layanan ETL
 ```
 
@@ -163,7 +179,7 @@ Tidak ada sambungan langsung browser ke MySQL, fake HUBNET, atau layanan ETL. AP
 
 | Lokasi aktual | Masukan dan pekerjaan | Keluaran dan kondisi gagal |
 |---|---|---|
-| `backend/dev/fake_hubnet.py` | Pemetaan eksplisit `--month-file YYYY-MM=PATH`; buka dan kirim berkas terpilih per chunk | Array JSON asli lewat HTTP. Bulan salah 422, tidak tersedia 404, autentikasi salah 401. Tidak menyaring tanggal baris atau mengubah isi |
+| `backend/dev/fake_hubnet.py` | Mapping bulan ke path sumber yang ditetapkan operator | Membuka dan mengirim berkas terpilih per chunk sebagai array JSON asli. Bulan salah 422, tidak tersedia 404, autentikasi salah 401. Tidak menyaring tanggal baris atau mengubah isi |
 | `backend/src/ingest/hubnet_client.py:fetch_month` | Satu POST, baca body lengkap, periksa status, uraikan JSON dan bentuk array objek | Seluruh rekaman; putus, JSON rusak, bentuk salah, dan kosong menggagalkan usaha. Tidak beralih ke pengambilan per tanggal atau per halaman jika pemuatan bulanan gagal |
 | `backend/src/ingest/file_loader.py:normalize` | Ejaan lama dipetakan, kolom diperiksa, FLT_DATE diurai, setiap kolom numerik dikonversi ke kolom bantu | DataFrame dengan indeks sejajar. Nilai mentah numerik tidak ditimpa. Tanggal rusak menjadi NaT, tetap dibawa ke pemeriksaan |
 | `backend/src/pipeline/rows.py:build` | Salin tabel, aturan `domain/spec_rules.py`, kebangsaan, label dua penanda, duplikat | CheckedRows: frame, flags, nationalities. Indeks tidak unik ditolak |
@@ -175,9 +191,9 @@ Tidak ada sambungan langsung browser ke MySQL, fake HUBNET, atau layanan ETL. AP
 
 ### Penyimpanan dan alasannya
 
-MySQL menyimpan `runs` (usaha/status/bulan), `flights` (rekaman dan hasil per baris), `nationality_entries` (rincian kebangsaan), `flags` (pelanggaran), dan `summaries` (hasil per cakupan). Kunci `(run_id,row_no)` menjaga dua kiriman yang terlihat sama tetap menjadi dua bukti. Foreign key menjaga rincian tidak terlepas dari penerbangannya. JSON pada kolom `record_payload`, `row_result`, dan `payload` adalah bagian database, bukan fallback berkas.
+InnoDB menyimpan payload dan metadata run dalam satu database agar publikasi dan pembacaan memiliki batas transaksi yang jelas. Foreign key menjaga rincian melekat pada penerbangan. Key `(run_id,row_no)` mempertahankan identitas baris untuk tiap run. JSON pada `record_payload`, `row_result`, dan `payload` adalah bagian database, bukan fallback berkas.
 
-Pemeriksaan dilakukan sebagai batch bulanan di worker supaya membuka atau memfilter dashboard tidak mengulang aturan atas puluhan ribu rekaman. Ringkasan disimpan karena ukuran tampilan jauh lebih kecil dari data mentah. Skema tetap lima tabel; tidak ada ORM, pool, indeks baru, cache hasil, atau database lain pada perubahan ini. Semua data satu bulan masih ditahan worker dalam memori; konsumsi RAM worker bukan kapasitas yang sudah dibuktikan untuk bulan jauh lebih besar.
+Worker memeriksa satu bulan sebagai batch. Dashboard membaca ringkasan yang sudah disimpan agar filter tidak menghitung ulang data. Skema tetap lima tabel; tidak ada ORM, connection pool baru, cache dashboard, atau database lain. Penggunaan memori untuk volume yang jauh lebih besar belum dibuktikan.
 
 Angka data lokal dan jumlah baris yang dibaca untuk run tertentu dicatat di [runbook](runbook.md), bersama sumber dan batas bukti masing-masing.
 
@@ -197,7 +213,7 @@ Worker memakai `backend/src/etl_trace.py` untuk mencatat waktu aksi. Format trac
 
 Satu respons bulanan merupakan bentuk masukan pada pengembangan lokal. Klien tanggal/pagination lama tetap ada untuk bentuk permintaannya sendiri dan tidak dipakai sebagai fallback.
 
-`storage.py`, `check_service.py`, `jobs/export_snapshot.py`, `jobs/daily_ingest.py`, dan snapshot lama tetap tersimpan tetapi tidak dipanggil API/dashboard. Tidak ada fallback JSON, angka contoh, cache hasil baru, atau penghapusan run. [Catatan pengujian](runbook.md) membedakan bukti nyata, fixture buatan, dan batas yang tersisa.
+`storage.py`, `check_service.py`, `jobs/export_snapshot.py`, `jobs/daily_ingest.py`, dan snapshot lama tetap tersimpan tetapi tidak dipanggil API/dashboard. Tidak ada fallback JSON, angka contoh, cache pada dashboard, atau penghapusan run. Pemakaian ulang payload ETL lewat `result_run_id` bukan sumber pengganti untuk pembacaan API. [Catatan pengujian](runbook.md) membedakan bukti nyata, fixture buatan, dan batas yang tersisa.
 
 ## Kontrak antarbagian
 
@@ -207,7 +223,7 @@ Dokumen ini hanya memuat kontrak antarbagian: masukan dan keluaran tiap komponen
 
 | Komponen | Masukan | Keluaran / jaminan |
 |---|---|---|
-| `backend/dev/fake_hubnet.py` | Mapping eksplisit `--month-file YYYY-MM=PATH` | Menyajikan byte sumber melalui HTTP. Tidak menormalkan, membersihkan, atau menghapus baris. |
+| `backend/dev/fake_hubnet.py` | Mapping eksplisit bulan ke path sumber | Menyajikan byte sumber melalui HTTP. Tidak menormalkan, membersihkan, atau menghapus baris. |
 | `ingest/hubnet_client.fetch_month(month)` | Bulan `date` dari worker | Satu respons HTTP lengkap sebagai daftar objek. Error HTTP, JSON tidak sah, bentuk salah, dan array kosong menggagalkan run. Tidak fallback ke pagination lama. |
 | `ingest/file_loader.normalize(records)` | Respons array sumber | DataFrame dengan nama kolom dan kolom bantu numerik; nilai mentah tetap ada. Tanggal tidak terbaca menjadi `NaT`, tidak dibuang. |
 | `pipeline.rows.build(frame, progress=None)` | DataFrame ternormalisasi dengan indeks unik | `CheckedRows(frame, flags, nationalities)`. Indeks mengaitkan rincian ke baris sumber. Fungsi tidak menyimpan data atau mengubah input pemanggil. |
@@ -216,7 +232,7 @@ Dokumen ini hanya memuat kontrak antarbagian: masukan dan keluaran tiap komponen
 | `db.read` | Bulan dan opsional `run_id` | Membaca bulan/run yang konsisten; menjalankan filter, hitungan, halaman, dan detail dalam SQL. Tidak membaca file JSON. |
 | `api.app` | Parameter HTTP dashboard | Memvalidasi parameter dan membaca melalui `db.read`; pemicu manual hanya diproxy ke ETL saat mode simulasi aktif. Tidak menjalankan worker dan tidak menyajikan frontend statis. |
 | `api.etl_app` | HTTP privat bertoken dari API atau CLI | Meminta lock dan menyimpan row `running`, baru kemudian menjawab 202; menyediakan status tepat per `run_id` dan mengatur worker. |
-| `backend/src/trigger_etl.py` | Bulan eksplisit `--month YYYY-MM` | Membuat UUID, mengirimnya ke layanan ETL, mengulang permintaan yang jawabannya hilang dengan UUID yang sama, memantau status run itu tiap satu detik, dan keluar sesuai hasil akhir. |
+| `backend/src/trigger_etl.py` | Bulan eksplisit | Membuat UUID, mengirimnya ke layanan ETL, mengulang permintaan yang jawabannya hilang dengan UUID yang sama, memantau status run itu tiap satu detik, dan keluar sesuai hasil akhir. Perintah lengkap ada di runbook. |
 | `frontend/assets/js/app.js` | API dan state bulan/run aktif | Menampilkan hasil satu versi; tidak berbicara langsung ke MySQL atau file sumber. |
 
 ### Bentuk pipeline pemeriksaan
