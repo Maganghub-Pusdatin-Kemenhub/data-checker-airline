@@ -38,12 +38,77 @@ Pasang dependensi:
 pip install -r backend/requirements.txt
 ```
 
+### Menyalakan MySQL dan membuat database pertama
+
+Lakukan langkah ini di komputer yang menjalankan MySQL. `127.0.0.1` menunjuk
+komputer sendiri. Database dan `backend/.env` tidak ikut terunduh dari GitHub.
+Pasang MySQL Server terlebih dahulu; MySQL Workbench saja tidak menyediakan server.
+
+Buka PowerShell sebagai Administrator untuk memeriksa dan menyalakan layanan:
+
+```powershell
+Get-Service *mysql*
+Start-Service MySQL84
+```
+
+Ganti `MySQL84` dengan nama layanan yang ditemukan. Jika statusnya `Running`,
+lewati `Start-Service`. Jika tidak ada layanan, selesaikan instalasi dan
+konfigurasi MySQL Server terlebih dahulu.
+
+Selanjutnya, buka PowerShell dari akar repo. Masuk dengan akun administrator
+MySQL yang dibuat saat instalasi. Password diminta setelah perintah dijalankan:
+
+```powershell
+mysql -u root -p
+```
+
+Jika `mysql` tidak dikenali, gunakan lokasi program sesuai instalasi Anda:
+
+```powershell
+& "C:\Program Files\MySQL\MySQL Server 8.4\bin\mysql.exe" -u root -p
+```
+
+Untuk database baru yang kosong, jalankan perintah berikut di prompt `mysql>`:
+
+```sql
+CREATE DATABASE airline_checker CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;
+USE airline_checker;
+SOURCE backend/src/db/schema.sql;
+SHOW TABLES;
+EXIT;
+```
+
+Pastikan lima tabel muncul: `runs`, `flights`, `flags`, `nationality_entries`,
+dan `summaries`. Jangan jalankan `schema.sql` pada database yang sudah memiliki
+tabel proyek. Untuk upgrade database lama, ikuti migrasi di
+[panduan menjalankan](docs/runbook.md).
+
+Jika `backend/.env` belum ada, salin `backend/.env.example` menjadi
+`backend/.env`. Jangan timpa konfigurasi yang sudah ada. Untuk percobaan lokal,
+isi koneksi berikut dengan akun dan password MySQL Anda:
+
+```dotenv
+MYSQL_HOST=127.0.0.1
+MYSQL_PORT=3306
+MYSQL_DATABASE=airline_checker
+MYSQL_USER=root
+MYSQL_PASSWORD=ganti_dengan_password_mysql_anda
+```
+
+Pemakaian `root` di atas hanya untuk percobaan lokal. Jangan kirim atau commit
+password. Setelah itu, buat token ETL dan jalankan launcher sesuai bagian berikut.
+Database baru belum berisi hasil. Setelah layanan siap, jalankan
+`python backend/src/trigger_etl.py --month 2026-08` dari terminal kedua untuk
+mengisi hasil dari sumber contoh. Launcher tidak menyalakan MySQL dan tidak
+menjalankan pemeriksaan ETL secara otomatis.
+
 ### Arti variabel layanan ETL
 
 Panduan ini hanya menjelaskan variabel `ETL_*`, karena kelompok itu yang mengatur
 layanan pemicu ETL dan paling mudah salah setel. Kelompok lain (`HUBNET_*`,
-`MYSQL_*`, `DATA_FILE`, `FRONTEND_ORIGINS`, `SIMULATION_MODE`) memakai nilai
-bawaan di `backend/.env.example`.
+`MYSQL_*`, `DATA_FILE`, `FRONTEND_ORIGINS`, `SIMULATION_MODE`) mengacu pada
+`backend/.env.example`. Isi `MYSQL_*` sesuai instalasi Anda; kredensial database
+tidak memiliki nilai bawaan yang dapat langsung dipakai.
 
 | Variabel | Arti | Nilai simulasi |
 | --- | --- | --- |
