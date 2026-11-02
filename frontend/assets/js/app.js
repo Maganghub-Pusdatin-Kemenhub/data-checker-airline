@@ -1183,7 +1183,7 @@ async function refreshCompletedRun(job) {
   setRunButtonLabel('Jalankan Pengecekan');
 }
 
-document.getElementById('runCheck').addEventListener('click', async () => {
+async function startRunCheck() {
   const bar = document.getElementById('progressBar');
   const value = document.getElementById('processValue');
   const text = document.getElementById('processText');
@@ -1334,6 +1334,17 @@ document.getElementById('runCheck').addEventListener('click', async () => {
   } finally {
     btn.disabled = false;
   }
+}
+
+// Klik tombol pengecekan hanya membuka pop up; run dimulai dari tombol konfirmasi.
+// Run yang sudah berstatus akhir cukup dimuat ulang, jadi tidak perlu konfirmasi.
+document.getElementById('runCheck').addEventListener('click', () => {
+  if (!simulationMode) return;
+  if (pendingRun?.terminalStatus) {
+    startRunCheck();
+    return;
+  }
+  openConfirmCheck();
 });
 
 const runCheckControl = document.getElementById('runCheckControl');
@@ -2641,57 +2652,39 @@ function findingMarkup(f, i) {
 }
 
 
-document.addEventListener("DOMContentLoaded", function () {
-  const runCheckBtn = document.getElementById("runCheck");
-  const modal = document.getElementById("confirmCheckModal");
-  const confirmBtn = document.getElementById("confirmCheck");
-  const cancelBtn = document.getElementById("cancelCheck");
+// --- Pop up konfirmasi pengecekan ---
+const runCheckButton = document.getElementById("runCheck");
+const confirmCheckModal = document.getElementById("confirmCheckModal");
+const confirmCheckButton = document.getElementById("confirmCheck");
+const cancelCheckButton = document.getElementById("cancelCheck");
 
-  // Pastikan semua elemen tersedia
-  if (!runCheckBtn || !modal || !confirmBtn || !cancelBtn) {
-    console.error("Elemen tombol atau modal konfirmasi tidak ditemukan.");
-    return;
+function openConfirmCheck() {
+  if (!confirmCheckModal) return;
+  confirmCheckModal.classList.remove("hidden");
+  confirmCheckModal.classList.add("flex");
+  cancelCheckButton?.focus();
+}
+
+function closeConfirmCheck({ restoreFocus = true } = {}) {
+  if (!confirmCheckModal) return;
+  confirmCheckModal.classList.add("hidden");
+  confirmCheckModal.classList.remove("flex");
+  if (restoreFocus) runCheckButton?.focus();
+}
+
+cancelCheckButton?.addEventListener("click", () => closeConfirmCheck());
+
+confirmCheckButton?.addEventListener("click", () => {
+  closeConfirmCheck({ restoreFocus: false });
+  startRunCheck();
+});
+
+confirmCheckModal?.addEventListener("click", (event) => {
+  if (event.target === confirmCheckModal) closeConfirmCheck();
+});
+
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && confirmCheckModal && !confirmCheckModal.classList.contains("hidden")) {
+    closeConfirmCheck();
   }
-
-  // Tampilkan popup ketika tombol pengecekan ditekan
-  runCheckBtn.addEventListener("click", function (event) {
-    event.preventDefault();
-
-    modal.classList.remove("hidden");
-    modal.classList.add("flex");
-  });
-
-  // Fungsi menutup popup
-  function closeModal() {
-    modal.classList.add("hidden");
-    modal.classList.remove("flex");
-  }
-
-  // Tombol Batal
-  cancelBtn.addEventListener("click", closeModal);
-
-  // Klik di luar popup
-  modal.addEventListener("click", function (event) {
-    if (event.target === modal) {
-      closeModal();
-    }
-  });
-
-  // Tombol konfirmasi menjalankan pengecekan
-  confirmBtn.addEventListener("click", async function () {
-    closeModal();
-
-    if (typeof runCheck === "function") {
-      await runCheck();
-    } else {
-      console.error("Fungsi runCheck() tidak ditemukan.");
-    }
-  });
-
-  // Tutup popup dengan Escape
-  document.addEventListener("keydown", function (event) {
-    if (event.key === "Escape") {
-      closeModal();
-    }
-  });
 });

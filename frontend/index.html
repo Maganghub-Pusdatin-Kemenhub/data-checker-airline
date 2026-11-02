@@ -246,7 +246,7 @@
   
 
   <!-- Tombol Pengecekan -->   
-  <div id="runCheckControl" class="grid w-full grid-cols-1">
+  <div id="runCheckControl" class="relative hidden sm:justify-self-end">
     <button
         id="runCheck"
         type="button"
@@ -270,9 +270,12 @@
         <span>Jalankan Pengecekan</span>
       </button>
       <span id="runCheckTooltip" class="run-tooltip" role="tooltip">Khusus simulasi. Operasi rutin dijalankan otomatis oleh Task Scheduler.</span>
-    </div>
+  </div>
 
-    <div
+  </div>
+
+  <!-- Pop up konfirmasi pengecekan -->
+  <div
       id="confirmCheckModal"
       class="fixed inset-0 z-[9999] hidden items-center justify-center bg-black/40 p-4 backdrop-blur-sm"
     >
@@ -309,7 +312,8 @@
       </div>  
         
   </div>
-</section>
+  </div>
+
   <!-- Progress -->
   <div class="mt-2">
     <div class="flex items-center justify-between text-[11px] font-medium text-navy">
@@ -326,7 +330,7 @@
     </div>
   </div>
   
-<!-- </section> -->
+</section>
 
 
 
