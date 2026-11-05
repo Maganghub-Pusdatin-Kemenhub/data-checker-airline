@@ -4,9 +4,8 @@ Data Checker Airline memeriksa kualitas data penumpang penerbangan setiap bulan.
 Worker menarik data satu bulan dari HUBNET, memeriksa setiap rekaman, lalu
 menerbitkan satu versi hasil ke MySQL. Browser memuat berkas frontend, lalu
 membaca hasil itu melalui API baca. Filter di dashboard hanya membaca hasil yang
-sudah terbit; filter tidak menjalankan pemeriksaan ulang. Sistem memakai baris
-hasil yang sama untuk input dan logika yang sama, tetapi tetap membuat catatan
-run baru.
+sudah terbit; filter tidak menjalankan pemeriksaan ulang. Setiap run menghitung ulang input dan mengganti hasil bulan tersebut setelah
+penerbitan berhasil. Catatan pelaksanaan lama tetap disimpan.
 
 Berkas frontend hanya berisi HTML, CSS, dan JavaScript tanpa build step. Berkas
 itu tidak menyimpan data. Setiap angka diambil dari API saat halaman dibuka.
@@ -160,6 +159,105 @@ untuk menghentikan proses yang dimulai launcher. Log ada di
 `backend/results/local-launcher/`. Port fake HUBNET, layanan pemicu ETL, dan frontend
 serta pemetaan bulan dapat diatur dengan parameter script. API baca tetap di port
 8000.
+
+### Simulasi Task Scheduler setiap lima menit
+
+Task Scheduler adalah penjadwal bawaan Windows. Tugas ini memicu satu bulan
+setiap lima menit selama Anda login Windows. Mode awal memutar Juni, Juli,
+dan Agustus 2026. Layanan tetap dinyalakan melalui launcher manual.
+
+Pastikan Python, MySQL, schema, dan `backend/.env` sudah siap sesuai langkah
+di atas. Database lama memerlukan
+[backup dan migrasi penanda hasil](docs/runbook.md#8-backup-dan-migrasi-penanda-hasil)
+sebelum menjalankan worker baru.
+
+Untuk simulasi tiga bulan, gunakan urutan berikut sebagai pengganti perintah
+launcher satu bulan di atas. Jika launcher sudah berjalan, hentikan dengan
+Ctrl+C di terminalnya terlebih dahulu. Dari akar repo, buat sumber simulasi:
+
+```powershell
+python backend/dev/generate_months.py
+```
+
+Di terminal pertama, jalankan launcher dengan ketiga pemetaan sumber. Biarkan
+terminal ini terbuka:
+
+```powershell
+.\start-local.ps1 -MonthFile @('2026-06=backend/data/simulation_2026-06.json','2026-07=backend/data/simulation_2026-07.json','2026-08=backend/data/dummy_passanger_airlines_export_202508.json')
+```
+
+Di terminal kedua, pasang tugas sekali, lalu aktifkan:
+
+```powershell
+.\simulation.ps1 -Action Install
+.\simulation.ps1 -Action Start
+.\simulation.ps1 -Action Status
+```
+
+`Install` mendaftarkan tugas `HUBNET-ETL-Simulation` melalui PowerShell dan
+membiarkannya nonaktif. `Start` mengaktifkannya pada batas lima menit berikutnya.
+Jika tugas sudah terpasang, lewati `Install` dan gunakan `Start` atau `Status`.
+Jika Windows menolak eksekusi skrip, jalankan perintah dari sesi
+`powershell -ExecutionPolicy Bypass`, seperti pada quick start di atas.
+
+#### Pilih satu dari tiga mode
+
+Satu tugas Windows tetap berjalan setiap lima menit. Mode menentukan bulan yang
+dipilih oleh `backend/dev/simulation.py`. Jalankan **satu** perintah berikut sesuai
+skenario yang ingin diuji:
+
+| Mode | Perilaku setiap pemicu |
+| --- | --- |
+| `rotate` | Juni → Juli → Agustus → Juni, berulang. Urutan maju setelah run berhasil. |
+| `latest` | Ulangi bulan terbesar dalam daftar sumber, yaitu Agustus 2026. Ini tidak mengikuti bulan kalender laptop. |
+| `custom` | Ulangi satu bulan pilihan yang sumbernya sudah dipetakan, misalnya Juli 2026. |
+
+Putar semua bulan:
+
+```powershell
+.\simulation.ps1 -Action Mode -Mode rotate
+```
+
+Ulangi bulan terbaru:
+
+```powershell
+.\simulation.ps1 -Action Mode -Mode latest
+```
+
+Ulangi bulan pilihan:
+
+```powershell
+.\simulation.ps1 -Action Mode -Mode custom -Month 2026-07
+```
+
+`Mode` menyimpan pilihan ke `backend/results/simulation/config.json`.
+`state.json` menyimpan posisi urutan dan UUID percobaan tertunda. Perubahan mode
+dipakai pada pemicu berikutnya setelah percobaan tertunda selesai direkonsiliasi.
+Memilih `rotate` kembali memulai urutan dari Juni. Bulan custom tanpa pemetaan
+sumber ditolak. Setiap run baru menghitung ulang dan mengganti hasil bulan itu,
+termasuk ketika sumbernya identik.
+
+Mengubah mode tidak mengaktifkan tugas yang nonaktif. Gunakan `Start` untuk
+mengaktifkan tugas, lalu `Status` untuk melihat mode, state, dan keadaan tugas:
+
+```powershell
+.\simulation.ps1 -Action Status
+```
+
+#### Hentikan simulasi
+
+Untuk menghentikan pemicu berikutnya:
+
+```powershell
+.\simulation.ps1 -Action Stop
+```
+
+Worker yang sedang berjalan dibiarkan selesai. Setelah worker selesai,
+Ctrl+C pada terminal launcher menghentikan layanan lokal. Ctrl+C pada launcher
+saja tidak menonaktifkan tugas Windows.
+
+Cara membaca log dan menangani kegagalan ada di
+[panduan simulasi](docs/runbook.md#10-simulasi-task-scheduler-lima-menit).
 
 ### Start manual
 
