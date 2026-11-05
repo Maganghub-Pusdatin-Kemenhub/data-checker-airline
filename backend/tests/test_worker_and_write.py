@@ -324,7 +324,7 @@ def test_worker_busy_does_not_load_or_create_run(monkeypatch):
     conn.close.assert_called_once()
 
 
-def test_raw_input_fingerprint_hit_keeps_trace_id_and_skips_normalization(monkeypatch, tmp_path):
+def test_raw_input_always_recomputes_even_when_legacy_reuse_would_match(monkeypatch, tmp_path, make_frame):
     from contextlib import nullcontext
 
     conn = Mock()
@@ -344,7 +344,9 @@ def test_raw_input_fingerprint_hit_keeps_trace_id_and_skips_normalization(monkey
     publish_reference = Mock()
     monkeypatch.setattr(write, "publish_reference", publish_reference)
     load_records = Mock(return_value=records)
-    normalize_records = Mock(side_effect=AssertionError("must reuse before normalization"))
+    normalize_records = Mock(return_value=make_frame())
+    publish = Mock()
+    monkeypatch.setattr(write, "publish", publish)
     monkeypatch.setattr(write, "progress", Mock())
 
     with Trace(tmp_path, "2026-08") as trace:
@@ -354,18 +356,18 @@ def test_raw_input_fingerprint_hit_keeps_trace_id_and_skips_normalization(monkey
 
     assert result == run_id
     load_records.assert_called_once_with()
-    normalize_records.assert_not_called()
-    assert [call.kwargs for call in digests.call_args_list] == [
-        {"processing_digest": processing_hash}, {"input_digest": input_hash}
-    ]
-    publish_args = publish_reference.call_args.args
-    assert publish_args[0].conn is conn
-    assert publish_args[1:] == (run_id, root_id)
+    normalize_records.assert_called_once_with(records)
+    digests.assert_not_called()
+    fingerprints.processing_digest.assert_not_called()
+    fingerprints.input_digest.assert_not_called()
+    write.find_reusable_result.assert_not_called()
+    publish_reference.assert_not_called()
+    publish.assert_called_once()
     events = [json.loads(line) for line in trace.path.read_text(encoding="utf-8").splitlines()]
     fingerprint_events = [event for event in events if event["operation"] in
                           ("fingerprint.processing", "fingerprint.input", "db.write.reuse_lookup")]
-    assert len(fingerprint_events) == 3
-    assert all(event["run_id"] == run_id for event in fingerprint_events)
+    assert fingerprint_events == []
+    assert any(event["run_id"] == run_id for event in events)
     conn.close.assert_called_once()
 
 
@@ -394,8 +396,7 @@ def test_raw_input_without_reusable_result_runs_normal_pipeline(monkeypatch, mak
                         load_records=lambda: records, normalize_records=normalize)
     assert result == run_id
     normalize.assert_called_once_with(records)
-    reusable.assert_called_once_with(conn, date(2026, 8, 1), input_hash, processing_hash,
-                                     config.SCHEMA_VERSI)
+    reusable.assert_not_called()
     publish.assert_called_once()
 
 

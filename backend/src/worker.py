@@ -9,7 +9,6 @@ from pathlib import Path
 from uuid import UUID
 
 import config
-import fingerprints
 from db import connection, write
 from etl_trace import TimedConnection, Trace, action, current, span
 from ingest import file_loader, hubnet_client
@@ -55,28 +54,11 @@ def run(month, load_frame=None, source="file", connect=connection.connect, run_i
                 current().run_id = run_id
             try:
                 print(f"Started run: {run_id}", file=sys.stderr, flush=True)
-                if load_records is not None:
-                    with span("fingerprint.processing"):
-                        process_digest = fingerprints.processing_digest()
-                    write.set_run_digests(conn, run_id, processing_digest=process_digest)
                 def notify(phase, pct):
                     write.progress(conn, run_id, phase, pct)
                 notify("Memuat sumber", 5)
                 if load_records is not None:
                     records = load_records()
-                    with span("fingerprint.input") as info:
-                        source_digest = fingerprints.input_digest(records)
-                        if isinstance(records, list):
-                            info["records"] = len(records)
-                    write.set_run_digests(conn, run_id, input_digest=source_digest)
-                    with span("db.write.reuse_lookup") as info:
-                        reusable = write.find_reusable_result(
-                            conn, month, source_digest, process_digest, config.SCHEMA_VERSI
-                        )
-                        info["reused"] = reusable is not None
-                    if reusable is not None:
-                        write.publish_reference(conn, run_id, reusable["run_id"])
-                        return run_id
                     frame = normalize_records(records)
                     del records
                 else:
