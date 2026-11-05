@@ -54,10 +54,12 @@ def test_rotation_modes_and_revision_reset(simulation, monkeypatch):
         assert m.tick() == 0
         assert json.loads((m.DIRECTORY / 'ticks.jsonl').read_text().splitlines()[-1])['month'] == month
     settings = m.load(m.CONFIG)
-    settings.update(mode='latest', revision='v2'); m.save(m.CONFIG, settings)
+    settings.update(mode='latest', revision='v2')
+    m.save(m.CONFIG, settings)
     assert m.tick() == 0
     assert json.loads((m.DIRECTORY / 'ticks.jsonl').read_text().splitlines()[-1])['month'] == '2026-08'
-    settings.update(mode='custom', month='2026-07', revision='v3'); m.save(m.CONFIG, settings)
+    settings.update(mode='custom', month='2026-07', revision='v3')
+    m.save(m.CONFIG, settings)
     assert m.tick() == 0
     assert json.loads((m.DIRECTORY / 'ticks.jsonl').read_text().splitlines()[-1])['month'] == '2026-07'
 
@@ -86,14 +88,20 @@ def test_uncertain_run_reuses_uuid_and_failed_run_retries_same_month(simulation,
 def test_running_pending_is_reconciled_before_mode_change(simulation, monkeypatch):
     m = simulation
     monkeypatch.setattr(m, 'status', lambda *args: (None, 'unreachable'))
-    m.tick(); first = m.load(m.STATE)['pending']
-    settings = m.load(m.CONFIG); settings.update(mode='latest', revision='v2'); m.save(m.CONFIG, settings)
+    m.tick()
+    first = m.load(m.STATE)['pending']
+    settings = m.load(m.CONFIG)
+    settings.update(mode='latest', revision='v2')
+    m.save(m.CONFIG, settings)
     calls = []
     def status(run, month):
-        calls.append((run, month)); return {'status': 'published'}, None
+        calls.append((run, month))
+        return {'status': 'published'}, None
     monkeypatch.setattr(m, 'status', status)
-    m.tick(); assert calls[-1] == (first['run_id'], '2026-06')
-    m.tick(); assert calls[-1][1] == '2026-08'
+    m.tick()
+    assert calls[-1] == (first['run_id'], '2026-06')
+    m.tick()
+    assert calls[-1][1] == '2026-08'
 
 
 def test_replaced_result_is_410_for_all_payload_routes(monkeypatch):

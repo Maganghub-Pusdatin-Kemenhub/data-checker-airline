@@ -6,7 +6,6 @@ import json
 from datetime import date
 from unittest.mock import Mock
 
-import config
 import fingerprints
 import pandas as pd
 import pytest

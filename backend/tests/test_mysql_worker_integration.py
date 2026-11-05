@@ -214,11 +214,13 @@ with write.worker_lock(c):
         assert read.overview('2026-08')['meta']['run_id'] == fifth
         # Corrupt cross-month ownership must block publication before deletion.
         conn.rollback()
-        write.execute(conn, 'UPDATE runs SET result_run_id=%s WHERE run_id=%s', (september_id, alias)); conn.commit()
+        write.execute(conn, 'UPDATE runs SET result_run_id=%s WHERE run_id=%s', (september_id, alias))
+        conn.commit()
         with pytest.raises(ValueError, match='lintas bulan'):
             worker.run(month, load)
         assert read.overview('2026-08')['meta']['run_id'] == fifth
-        write.execute(conn, 'UPDATE runs SET result_run_id=%s WHERE run_id=%s', (fourth, alias)); conn.commit()
+        write.execute(conn, 'UPDATE runs SET result_run_id=%s WHERE run_id=%s', (fourth, alias))
+        conn.commit()
 
     finally:
         conn.close()
