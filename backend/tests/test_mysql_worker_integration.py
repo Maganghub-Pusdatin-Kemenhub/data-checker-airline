@@ -87,7 +87,7 @@ def test_mysql_publication_rollback_lock_and_recovery(monkeypatch, flight_record
         assert public() == second
         assert read.latest_report()["run_id"] == second
         assert write.execute(conn, "SELECT status FROM runs WHERE run_id=%s", (first,))[0][0] == "superseded"
-        assert write.execute(conn, "SELECT COUNT(*) FROM flights")[0][0] == 12
+        assert write.execute(conn, "SELECT COUNT(*) FROM flights")[0][0] == 6
         # Retrying a completed run cannot duplicate children or replace its status.
         with write.worker_lock(conn):
             with pytest.raises(ValueError, match="sudah selesai"):
@@ -106,7 +106,7 @@ def test_mysql_publication_rollback_lock_and_recovery(monkeypatch, flight_record
                     worker.run(month, load)
             assert public() == second
             assert read.latest_report()["run_id"] == second
-            assert write.execute(conn, "SELECT COUNT(*) FROM flights")[0][0] == 12
+            assert write.execute(conn, "SELECT COUNT(*) FROM flights")[0][0] == 6
             assert write.execute(conn, "SELECT COUNT(*) FROM runs WHERE status='failed'")[0][0] >= 1
         # Invalid source months and empty sources cannot replace public results.
         for invalid_loader in (lambda: load().iloc[:0],):
@@ -123,7 +123,7 @@ def test_mysql_publication_rollback_lock_and_recovery(monkeypatch, flight_record
         with pytest.raises(mysql.connector.Error):
             worker.run(month, oversized_source)
         assert public() == second
-        assert write.execute(conn, "SELECT COUNT(*) FROM flights")[0][0] == 12
+        assert write.execute(conn, "SELECT COUNT(*) FROM flights")[0][0] == 6
 
         env = {**os.environ, "PYTHONPATH": str(Path(__file__).parents[1] / "src")}
         conn.rollback()
@@ -179,14 +179,46 @@ with write.worker_lock(c):
         assert read.months()["default_month"] == "2026-09"
         assert read.public_run_id() == september_id
         assert read.overview("2026-08")["meta"]["run_id"] == fourth
-        assert read.overview("2026-08", first)["meta"]["run_id"] == first
-        assert read.findings(month="2026-08", run_id=first)["total"] == 5
+        with pytest.raises(read.ReplacedReport):
+            read.overview("2026-08", first)
+        with pytest.raises(read.ReplacedReport):
+            read.findings(month="2026-08", run_id=first)
+        assert read.run_status(run_id=first)["result_available"] is False
         with pytest.raises(LookupError):
             read.overview("2026-09", first)
         with pytest.raises(LookupError):
             read.overview("2026-10")
         with pytest.raises(ValueError):
             read.overview("2026-8")
+        # Legacy owner+alias remain metadata, but both become unavailable.
+        conn.rollback()
+        with write.worker_lock(conn):
+            write.execute(conn, "UPDATE runs SET input_digest=%s,processing_digest=%s WHERE run_id=%s", (b'i'*32,b'p'*32,fourth))
+            alias = write.start_run(conn, month, 'legacy-alias')
+            write.set_run_digests(conn, alias, input_digest=b'i'*32, processing_digest=b'p'*32)
+            write.publish_reference(conn, alias, fourth)
+        assert read.overview('2026-08', alias)['meta']['run_id'] == alias
+        # A reader holding a snapshot can finish its old response after deletion.
+        reader = read._connect()
+        assert read._select_run(reader, '2026-08', alias)['_data_run_id'] == fourth
+        fifth = worker.run(month, load)
+        with reader.cursor() as q:
+            q.execute('SELECT COUNT(*) FROM flights WHERE run_id=%s', (fourth,))
+            assert q.fetchone()[0] == 6
+        reader.close()
+        for retired in (fourth, alias):
+            with pytest.raises(read.ReplacedReport):
+                read.overview('2026-08', retired)
+            assert read.run_status(run_id=retired)['result_available'] is False
+        assert read.overview('2026-09')['meta']['run_id'] == september_id
+        assert read.overview('2026-08')['meta']['run_id'] == fifth
+        # Corrupt cross-month ownership must block publication before deletion.
+        conn.rollback()
+        write.execute(conn, 'UPDATE runs SET result_run_id=%s WHERE run_id=%s', (september_id, alias)); conn.commit()
+        with pytest.raises(ValueError, match='lintas bulan'):
+            worker.run(month, load)
+        assert read.overview('2026-08')['meta']['run_id'] == fifth
+        write.execute(conn, 'UPDATE runs SET result_run_id=%s WHERE run_id=%s', (fourth, alias)); conn.commit()
 
     finally:
         conn.close()

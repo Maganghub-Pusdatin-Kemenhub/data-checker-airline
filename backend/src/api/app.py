@@ -1,14 +1,13 @@
 from argparse import ArgumentTypeError
 from uuid import UUID
 
+import config
 import httpx
 import mysql.connector
+from db import connection, read
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-
-import config
-from db import connection, read
 from services import report_service
 from worker import parse_month
 
@@ -33,6 +32,11 @@ async def no_store(request, call_next):
 @app.exception_handler(read.MissingReport)
 async def missing(request, exc):
     return JSONResponse(status_code=404, content={"detail": str(exc)})
+
+
+@app.exception_handler(read.ReplacedReport)
+async def replaced(request, exc):
+    return JSONResponse(status_code=410, content={"code": "RESULT_REPLACED", "detail": str(exc)})
 
 
 @app.exception_handler(read.InvalidQuery)

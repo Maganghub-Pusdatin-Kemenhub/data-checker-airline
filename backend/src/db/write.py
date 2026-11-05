@@ -125,6 +125,7 @@ def find_reusable_result(conn, month, input_digest, processing_digest, schema_ve
             WHERE period_month=%s AND schema_version=%s
               AND status IN ('published','superseded')
               AND result_run_id IS NULL
+              AND payload_deleted_at IS NULL
               AND input_digest=%s AND processing_digest=%s
             ORDER BY published_at DESC,started_at DESC,run_id DESC LIMIT 1""",
             (month, schema_version, input_digest, processing_digest))
@@ -419,6 +420,21 @@ def publish(conn, run_id, checked, report):
         for table, records in zip(("flights", "nationality_entries", "flags", "summaries"), groups):
             if execute(conn, f"SELECT COUNT(*) FROM {table} WHERE run_id=%s", (run_id,))[0][0] != len(records):
                 raise ValueError("Rekonsiliasi jumlah hasil gagal.")
+        # Both inbound and outbound owner references must stay within this month.
+        invalid = execute(conn, """SELECT r.run_id FROM runs r JOIN runs owner
+            ON owner.run_id=r.result_run_id
+            WHERE (r.period_month=%s OR owner.period_month=%s)
+            AND r.period_month<>owner.period_month LIMIT 1""", (month, month))
+        if invalid:
+            raise ValueError("Rujukan pemilik hasil lintas bulan tidak sah.")
+        with span("db.write.replace_month"):
+            for table in ("flags", "nationality_entries", "flights", "summaries"):
+                execute(conn, f"""DELETE payload FROM {table} payload JOIN runs r
+                    ON payload.run_id=r.run_id
+                    WHERE r.period_month=%s AND r.run_id<>%s""", (month, run_id))
+            execute(conn, """UPDATE runs SET payload_deleted_at=COALESCE(payload_deleted_at,UTC_TIMESTAMP(6))
+                WHERE period_month=%s AND run_id<>%s
+                AND status IN ('published','superseded')""", (month, run_id))
         execute(conn, "UPDATE runs SET status='superseded' WHERE period_month=%s AND status='published'", (month,))
         execute(conn, """UPDATE runs SET status='published', phase='Selesai', progress_pct=100,
             finished_at=UTC_TIMESTAMP(6), published_at=UTC_TIMESTAMP(6), record_count=%s,

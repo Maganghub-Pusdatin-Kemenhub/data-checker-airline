@@ -1019,6 +1019,8 @@ async function errorMessage(response) {
 }
 
 async function fetchJson(path, options = {}, timeoutMs = API_REQUEST_TIMEOUT_MS) {
+  const generation = overviewToken;
+  const requestedRun = new URL(path, window.location.href).searchParams.get('run_id');
   const key = path.startsWith('/api/flights/') ? '/api/flights' : path.split('?')[0];
   if (key !== '/api/runs' && key !== '/api/runs/status') activeRequests.get(key)?.abort();
   const ctrl = new AbortController();
@@ -1026,6 +1028,20 @@ async function fetchJson(path, options = {}, timeoutMs = API_REQUEST_TIMEOUT_MS)
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
     const r = await fetch(`${API_BASE}${path}`, { ...options, cache: 'no-store', signal: ctrl.signal });
+    if (r.status === 410 && generation === overviewToken
+        && (!requestedRun || !D || D.meta.run_id === requestedRun)) {
+      ++overviewToken; ++scopeToken; ++findingsState.token;
+      for (const [requestKey, request] of activeRequests) {
+        if (requestKey !== '/api/runs' && requestKey !== '/api/runs/status') request.abort();
+      }
+      D = null;
+      tampilkanDataKosong();
+      if (pendingRun?.terminalStatus && pendingRun.runId === requestedRun) {
+        pendingRun = null;
+        setRunButtonLabel('Jalankan Pengecekan');
+      }
+      document.getElementById('resultReplaced')?.classList.remove('hidden');
+    }
     if (!r.ok) throw new ApiRequestError(r.status, await errorMessage(r));
     return await r.json();
   } finally {
@@ -1034,7 +1050,8 @@ async function fetchJson(path, options = {}, timeoutMs = API_REQUEST_TIMEOUT_MS)
   }
 }
 
-async function loadData(month = activeMonth, runId = null) {
+async function loadData(month = activeMonth, runId = null, refreshCatalog = false) {
+  document.getElementById('resultReplaced')?.classList.add('hidden');
   const runButton = document.getElementById('runCheck');
   const choosingInitialMonth = !month;
   if (choosingInitialMonth) runButton.disabled = true;
@@ -1048,11 +1065,11 @@ async function loadData(month = activeMonth, runId = null) {
   while (airlines.options.length > 1) airlines.remove(1);
   tampilkanDataKosong();
   try {
-    if (!month) {
+    if (!month || refreshCatalog) {
       const catalog = await fetchJson('/api/months');
       if (token !== overviewToken) return false;
       setSimulationMode(catalog.simulation_mode === true);
-      month = catalog.default_month;
+      month = month || catalog.default_month;
       const list = document.getElementById('publishedMonths');
       const months = Array.isArray(catalog.months) ? catalog.months : [];
       if (list) list.replaceChildren(...months.map(item => {
@@ -1081,6 +1098,14 @@ async function loadData(month = activeMonth, runId = null) {
     return false;
   }
 }
+
+document.getElementById('reloadResult')?.addEventListener('click', async () => {
+  const button = document.getElementById('reloadResult');
+  button.disabled = true;
+  try {
+    if (await loadData(activeMonth, null, true)) { renderSelects(); renderAll(); await applyFilter(); }
+  } finally { button.disabled = false; }
+});
 
 // Pilih maskapai: gauge, rincian skor, KPI, dan tren ikut berubah.
 // Baris harian maskapai dimuat otomatis oleh applyFilter (ensureScopeRows).

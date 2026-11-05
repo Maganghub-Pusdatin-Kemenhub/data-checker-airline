@@ -9,6 +9,7 @@ from etl_trace import TimedConnection, current, span
 def _connect():
     with span("read.mysql.connect"):
         conn = connection.connect()
+        conn.start_transaction(isolation_level="REPEATABLE READ", consistent_snapshot=True, readonly=True)
         return TimedConnection(conn) if current() else conn
 
 
@@ -18,6 +19,10 @@ class InvalidQuery(ValueError):
 
 class MissingReport(LookupError):
     pass
+
+
+class ReplacedReport(LookupError):
+    """Metadata exists, but this version's result has been replaced."""
 
 
 def _json(value):
@@ -54,29 +59,33 @@ def _select_run(conn, month=None, run_id=None):
         clauses.append("period_month=%s")
         params.append(month)
     with conn.cursor() as cur:
-        cur.execute("SELECT run_id,period_month,published_at,source_stamp,status,schema_version,result_run_id "
+        cur.execute("SELECT run_id,period_month,published_at,source_stamp,status,schema_version,result_run_id,payload_deleted_at "
                     "FROM runs WHERE " +
                     " AND ".join(clauses) + " ORDER BY period_month DESC LIMIT 1", tuple(params))
         row = cur.fetchone()
     if not row:
         raise MissingReport("Belum ada hasil terbit untuk bulan/versi ini.")
-    requested_id, period_month, published_at, source_stamp, status, schema_version, result_run_id = row
+    requested_id, period_month, published_at, source_stamp, status, schema_version, result_run_id, deleted_at = row
+    if deleted_at is not None:
+        raise ReplacedReport("Hasil pemeriksaan sudah diganti. Muat hasil terbaru untuk bulan ini.")
     requested_month = period_month.strftime("%Y-%m")
     if status not in ("published", "superseded"):
         raise MissingReport("Run belum memiliki hasil terbit.")
     owner_id = requested_id if result_run_id is None else result_run_id
     if result_run_id is not None:
         with conn.cursor() as cur:
-            cur.execute("""SELECT run_id,period_month,status,schema_version,result_run_id
+            cur.execute("""SELECT run_id,period_month,status,schema_version,result_run_id,payload_deleted_at
                 FROM runs WHERE run_id=%s""", (result_run_id,))
             owner = cur.fetchone()
         if not owner:
             raise MissingReport("Run hasil yang dirujuk tidak ditemukan.")
-        owner_id, owner_month, owner_status, owner_schema, owner_parent = owner
+        owner_id, owner_month, owner_status, owner_schema, owner_parent, owner_deleted = owner
         if (owner_id == requested_id or owner_parent is not None
                 or owner_month != period_month or owner_schema != schema_version
                 or owner_status not in ("published", "superseded")):
             raise MissingReport("Rujukan hasil run tidak sah.")
+        if owner_deleted is not None:
+            raise ReplacedReport("Hasil pemilik versi ini sudah diganti.")
     return {"run_id": requested_id, "month": requested_month,
             "published_at": published_at.isoformat() if published_at else None,
             "source_stamp": source_stamp, "_data_run_id": owner_id}
@@ -238,10 +247,10 @@ def run_status(month=None, run_id=None):
     try:
         with conn.cursor() as cur:
             if canonical_id is not None:
-                cur.execute("""SELECT run_id,period_month,status,phase,progress_pct,error_message
+                cur.execute("""SELECT run_id,period_month,status,phase,progress_pct,error_message,payload_deleted_at
                     FROM runs WHERE run_id=%s""", (canonical_id,))
             else:
-                cur.execute("""SELECT run_id,period_month,status,phase,progress_pct,error_message FROM runs
+                cur.execute("""SELECT run_id,period_month,status,phase,progress_pct,error_message,payload_deleted_at FROM runs
                     WHERE (%s IS NULL OR period_month=%s) ORDER BY started_at DESC,run_id DESC LIMIT 1""",
                     (requested, requested))
             row = cur.fetchone()
@@ -251,12 +260,13 @@ def run_status(month=None, run_id=None):
         if canonical_id is not None:
             raise MissingReport("Run tidak ditemukan.")
         return {"running": False, "pct": 0, "fase": "", "run_id": None,
-                "error": None, "status": None,
+                "error": None, "status": None, "result_available": False,
                 "month": requested.strftime("%Y-%m") if requested else None}
-    result_id, period_month, status, phase, pct, error = row
+    result_id, period_month, status, phase, pct, error, deleted_at = row
     result_month = period_month.strftime("%Y-%m")
     if requested is not None and result_month != requested.strftime("%Y-%m"):
         raise InvalidQuery("run_id tidak cocok dengan bulan.")
     return {"running": status == "running", "pct": int(pct), "fase": phase,
             "run_id": result_id, "error": error, "status": status,
-            "month": result_month}
+            "month": result_month,
+            "result_available": status in ("published", "superseded") and deleted_at is None}
