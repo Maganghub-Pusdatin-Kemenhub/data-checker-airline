@@ -290,14 +290,14 @@ def test_run_status_can_read_one_exact_superseded_run(monkeypatch):
     conn.cursor.return_value.__enter__.return_value = cursor
     cursor.fetchone.return_value = (
         "00000000-0000-4000-8000-000000000001", date(2026, 8, 1),
-        "superseded", "Selesai", 100, None,
+        "superseded", "Selesai", 100, None, None,
     )
     monkeypatch.setattr(read, "_connect", lambda: conn)
     status = read.run_status(run_id="00000000-0000-4000-8000-000000000001")
     assert status == {
         "run_id": "00000000-0000-4000-8000-000000000001",
         "month": "2026-08", "status": "superseded", "running": False,
-        "pct": 100, "fase": "Selesai", "error": None,
+        "pct": 100, "fase": "Selesai", "error": None, "result_available": True,
     }
     sql, params = cursor.execute.call_args.args
     assert "WHERE run_id=%s" in sql
@@ -313,7 +313,7 @@ def test_run_status_exact_id_rejects_wrong_month_and_missing_id(monkeypatch):
     conn.cursor.return_value.__enter__.return_value = cursor
     cursor.fetchone.return_value = (
         "00000000-0000-4000-8000-000000000001", date(2026, 8, 1),
-        "published", "Selesai", 100, None,
+        "published", "Selesai", 100, None, None,
     )
     monkeypatch.setattr(read, "_connect", lambda: conn)
     with pytest.raises(InvalidQuery, match="tidak cocok"):
@@ -332,7 +332,7 @@ def test_run_status_month_only_keeps_legacy_boolean_and_adds_exact_state(monkeyp
     status = read.run_status(month="2026-08")
     assert status == {
         "running": False, "pct": 0, "fase": "", "run_id": None,
-        "error": None, "status": None, "month": "2026-08",
+        "error": None, "status": None, "month": "2026-08", "result_available": False,
     }
 
 

@@ -17,6 +17,7 @@ CREATE TABLE runs (
     input_digest BINARY(32) NULL,
     processing_digest BINARY(32) NULL,
     result_run_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NULL,
+    payload_deleted_at DATETIME(6) NULL,
     source_stamp VARCHAR(32) NOT NULL DEFAULT '',
     record_count BIGINT UNSIGNED NOT NULL DEFAULT 0,
     published_month DATE GENERATED ALWAYS AS

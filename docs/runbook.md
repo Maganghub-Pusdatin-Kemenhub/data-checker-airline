@@ -66,7 +66,7 @@ Layanan ETL menerima `POST /runs?month=YYYY-MM&run_id=<UUID>` dengan `Authorizat
 
 Untuk tombol manual dashboard, setel `SIMULATION_MODE=true` sebelum memulai API baca. Tombol hanya muncul pada mode tersebut dan memiliki keterangan saat pointer berada di atas tombol atau saat tombol mendapat fokus keyboard. API menerima `POST /api/runs?month=YYYY-MM&run_id=<UUID>&source=hubnet` hanya pada mode simulasi, lalu memproxy permintaan ke layanan ETL. API menolak pemicu dengan HTTP 403 saat mode simulasi mati. Jangan gunakan tombol dan CLI bersamaan untuk memulai bulan yang sama.
 
-Task Scheduler belum dipasang. CLI menerima bulan eksplisit sehingga dapat dipanggil oleh tugas yang nanti dikonfigurasi, tetapi jadwal, bulan, dan penanganan jadwal terlewat belum ditetapkan.
+Untuk pemicu lima menit, gunakan bagian Simulasi Task Scheduler di bawah. CLI juga menerima `--run-id <UUID>` untuk melanjutkan percobaan yang sama.
 
 ## 6. Periksa jalur sampai browser
 
@@ -74,10 +74,12 @@ Task Scheduler belum dipasang. CLI menerima bulan eksplisit sehingga dapat dipan
 2. Di browser, buka dashboard dan pastikan `GET /api/months` mengembalikan `months`, `default_month`, dan `simulation_mode`.
 3. Pastikan dashboard meminta satu `GET /api/overview` untuk bulan terpilih. Responsnya menetapkan `run_id`; semua permintaan temuan, grafik, filter, dan rincian berikutnya harus tetap membawa pasangan `month` dan `run_id` itu.
 4. Minta `GET /api/runs/status?run_id=<UUID>` dan cocokkan `run_id`, bulan, serta status akhirnya dengan keluaran CLI. API membaca status tepat dari MySQL, bukan meneruskan permintaan status ke layanan ETL. `GET /api/runs/status?month=YYYY-MM` tetap mengembalikan status run terbaru untuk kompatibilitas.
-5. Periksa tabel MySQL `runs`, `flights`, `flags`, `nationality_entries`, dan `summaries` untuk run tersebut. Cocokkan jumlah yang benar-benar disimpan dengan ringkasan run. Jangan mengubah atau menghapus versi lama.
+5. Periksa tabel MySQL `runs`, `flights`, `flags`, `nationality_entries`, dan `summaries` untuk run tersebut. Cocokkan jumlah yang benar-benar disimpan dengan ringkasan run. Metadata run lama harus tetap ada. Hasil lama bulan yang diganti memiliki payload_deleted_at dan tidak menyimpan rincian lagi.
 6. Buka tab bulan atau filter dashboard dan pastikan hanya request baca ke API port 8000 yang terjadi. Data sumber fake HUBNET dan MySQL tidak boleh diakses browser secara langsung.
 
-## Bukti uji lokal per 30 Oktober 2026
+## Bukti historis per 30 Oktober 2026
+
+Bukti berikut merekam kebijakan penyimpanan pada saat uji. Kontrak penggantian bulanan sekarang dijelaskan dalam desain. Pembacaan versi lama pada bukti ini tidak menjadi jaminan retensi baru.
 
 | Pemeriksaan | Hasil teramati |
 | --- | --- |
@@ -110,188 +112,171 @@ Jangan menjumlahkan `duration_ms` induk dan anak. Durasi total adalah rentang mo
 - SQL gagal sebelum COMMIT: publikasi semua atau tidak sama sekali dan versi lama tetap aktif. Jika koneksi putus saat COMMIT, periksa status `run_id` di MySQL sebelum mencoba lagi.
 - Trace tersedia di `backend/results/etl-traces/`; cocokkan trace ID worker/sumber dengan `run_id` MySQL. Jangan menghapus trace atau versi run untuk menutup kegagalan.
 
-## 8. Backup dan migrasi payload
+## 8. Backup dan migrasi penanda hasil
 
-Migrasi schema menambah digest dan rujukan owner pada `runs`. Konsolidasi dapat menghapus payload duplikat, tetapi tidak menghapus baris `runs`. Buat backup penuh dan pulihkan backup ke schema clone sebelum migrasi. Terapkan perubahan ke schema kerja hanya setelah hasil clone, pembacaan API, dan restore rollback cocok.
-
-### Buat backup SQL penuh
-
-Backup ini mencakup schema dan semua versi run. Simpan file di `backend/results/backups/`, yang masuk gitignore. Jangan commit atau kirim file ini. Perintah PowerShell berikut membaca koneksi dari `backend/.env`; password hanya masuk ke environment proses dan tidak muncul di argumen atau output.
+Hentikan pemicu otomatis dan tunggu worker selesai. Tutup launcher dengan Ctrl+C. Periksa tidak ada worker running dan layanan aplikasi telah berhenti. Jangan mematikan MySQL untuk backup.
 
 ```powershell
-$mysqlSettings = @{}
-Get-Content backend/.env | ForEach-Object {
-  if ($_ -match '^\s*(MYSQL_[A-Z_]+)=(.*)$') {
-    $mysqlSettings[$Matches[1]] = $Matches[2].Trim()
-  }
-}
-$mysqldumpPath = (Get-Command mysqldump -ErrorAction SilentlyContinue).Source
-if (-not $mysqldumpPath) {
-  $mysqldumpPath = 'C:\Program Files\MySQL\MySQL Server 8.4\bin\mysqldump.exe'
-}
-$backupDir = 'backend/results/backups'
-New-Item -ItemType Directory -Path $backupDir -Force | Out-Null
-$stamp = [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ')
-$backupPath = Join-Path $backupDir "database-$stamp.sql"
-if (Test-Path -LiteralPath $backupPath) { throw 'Pilih nama backup baru.' }
-$env:MYSQL_PWD = $mysqlSettings['MYSQL_PASSWORD']
-try {
-  $dumpArgs = @(
-    "--host=$($mysqlSettings['MYSQL_HOST'])", "--port=$($mysqlSettings['MYSQL_PORT'])",
-    "--user=$($mysqlSettings['MYSQL_USER'])", '--single-transaction', '--quick',
-    '--skip-lock-tables', '--no-tablespaces', '--set-gtid-purged=OFF',
-    '--default-character-set=utf8mb4', '--hex-blob', '--triggers', '--routines',
-    '--events', '--skip-comments', '--skip-dump-date', '--order-by-primary',
-    $mysqlSettings['MYSQL_DATABASE'], "--result-file=$backupPath"
-  )
-  & $mysqldumpPath @dumpArgs
-  if ($LASTEXITCODE -ne 0) { throw "mysqldump gagal, exit code $LASTEXITCODE." }
-} finally {
-  Remove-Item Env:MYSQL_PWD -ErrorAction SilentlyContinue
-}
-Get-FileHash -LiteralPath $backupPath -Algorithm SHA256
+.\simulation.ps1 -Action Stop
+python backend/dev/backup_simulation.py
 ```
 
-`--single-transaction` membuat snapshot konsisten untuk tabel InnoDB. Hentikan API, ETL, worker, dan penjadwal sebelum maintenance. Jangan jalankan DDL selama dump berlangsung. Simpan path dan SHA-256 backup.
+Jika tugas belum dipasang, lewati perintah Stop. Backup SQL dan receipt `verification.json` berada di folder baru `backend/results/simulation-backups/<stempel-UTC>/`. Program tidak menampilkan password. Program memakai pengunci worker, membuat schema restore baru, dan membandingkan struktur serta seluruh row bertipe dalam urutan primary key. Charset eksplisit yang ekuivalen dinormalkan saat membandingkan teks DDL. SHA-256 pada receipt hanya memeriksa integritas backup.
 
-### Pulihkan ke schema clone
+Pertahankan dump, receipt, dan schema restore. Kegagalan tidak menghapus artefak tersebut. Program berhenti jika masih ada run running; periksa status dan pemulihan worker sebelum mengulang. Jangan membersihkan database untuk memaksa backup lolos.
 
-1. Pilih nama schema clone yang belum ada. Buat schema itu dengan charset dan collation yang sama seperti source.
-2. Pulihkan file dengan MySQL client dan schema clone sebagai default database. Dump di atas tidak memakai `--databases`; dump tidak berpindah ke schema kerja.
-3. Cocokkan jumlah baris dan isi bertipe untuk lima tabel. Bandingkan juga struktur `SHOW CREATE TABLE` setelah menormalkan nilai `AUTO_INCREMENT` dan tampilan charset kolom yang ekuivalen.
-4. Jalankan API baca pada clone. Bandingkan JSON publik sebelum dan sesudah migrasi. Uji juga bahwa alias `run_id` lama tetap terbaca.
+Untuk database lama yang sudah memiliki digest/owner, tambahkan penanda hasil. Ganti path receipt dengan hasil backup yang benar:
 
-Jangan lanjut jika hitungan, isi, struktur, atau respons API berbeda. Pertahankan dump penuh dan schema clone sampai rollback lulus.
+```powershell
+python backend/src/db/replacement_migration.py --backup-verification "backend/results/simulation-backups/<stempel-UTC>/verification.json"
+```
 
-### Tambah kolom digest dan owner
+Uji migrasi pada schema restore terlebih dahulu dengan `MYSQL_DATABASE` sementara menunjuk clone, lalu bandingkan respons overview dan rincian terhadap database kerja. Pulihkan nilai environment sebelum migrasi database kerja. Migrasi hanya menambah `runs.payload_deleted_at DATETIME(6) NULL`; tidak menghapus hasil atau metadata. Database baru memakai schema.sql lengkap. Database yang belum memiliki digest/owner memerlukan migrasi legacy di bagian berikut sebelum migrasi penanda.
 
-Jalankan perintah berikut pada clone setelah API dan worker yang memakai clone berhenti:
+DDL MySQL dapat commit otomatis. Jika migrasi gagal, periksa struktur aktif sebelum mencoba lagi. Pemulihan struktur penuh memakai dump SQL yang sudah diuji pada schema restore. Jangan mengganti database kerja dari backup tanpa memastikan target dan penghentian layanan.
+
+## 9. Alat konsolidasi legacy
+
+Alat ini dipertahankan untuk kompatibilitas. Jalur worker aktif tidak memanggil konsolidasi, fingerprint, atau penggunaan ulang hasil. Jangan menjalankannya sebagai bagian jadwal simulasi. Semua operasi legacy memerlukan layanan offline dan backup penuh yang sudah diuji.
 
 ```powershell
 python backend/src/migrate_results.py --migrate-schema --api-offline
-```
-
-Perintah ini menambah `runs.input_digest`, `runs.processing_digest`, `runs.result_run_id`, index owner, check constraint, dan self foreign key. Perintah tidak mengisi digest untuk row lama. Operasi DDL MySQL dapat commit otomatis; `--api-offline` adalah konfirmasi operator, bukan pemeriksaan proses otomatis.
-
-### Tinjau dan terapkan konsolidasi
-
-Setelah schema berubah, jalankan CLI tanpa flag apply. Mode bawaan hanya menampilkan rencana dan tidak menulis:
-
-```powershell
 python backend/src/migrate_results.py
 ```
 
-Rencana mengelompokkan run berhasil menurut bulan dan versi schema. Digest dan hitungan memilih calon. Program membandingkan seluruh kolom bertipe dalam `flights`, `flags`, `nationality_entries`, dan `summaries`. Nilai, tipe, urutan rincian, dan struktur JSON harus sama. Jika ada nilai beda, program tidak menghapus payload dari group itu.
+Perintah pertama menambah kolom digest/owner pada database lama. Perintah kedua hanya menampilkan rencana. Penerapan konsolidasi lama memakai `--apply --backup <path-baru> --api-offline`. Pemulihan memakai `--restore-backup <path> --api-offline`. Alat membandingkan payload bertipe dan memverifikasi backup JSONL. Kebijakan penggantian bulanan sekarang dimiliki desain; konsolidasi legacy tidak menggantikannya.
 
-Jika rencana benar, pilih nama file JSONL backup baru lalu terapkan:
+## 10. Simulasi Task Scheduler lima menit
 
-```powershell
-python backend/src/migrate_results.py --apply --backup "backend/results/backups/payloads-<nama-baru>.jsonl" --api-offline
-```
+Simulasi memakai sumber Juni/Juli hasil turunan dari Agustus. Ini pengujian lokal, bukan data tiga bulan HUBNET asli. Jalankan semua perintah dari akar repo. Akun Windows yang memasang tugas harus sama dengan akun yang menjalankan launcher dan memiliki dependensi Python.
 
-Program menulis backup JSONL lengkap dan SHA-256 sebelum mengubah data. Program mengamankan ACL file dan menolak menimpa file yang ada. Program menghapus hanya payload redundan dari empat tabel data. Program mempertahankan setiap row `runs`, status, waktu, dan UUID.
-
-### Pulihkan setelah konsolidasi
-
-Untuk memulihkan payload hasil konsolidasi di clone, gunakan file JSONL yang dibuat oleh `--apply`:
+Buat sumber pengembangan:
 
 ```powershell
-python backend/src/migrate_results.py --restore-backup "backend/results/backups/payloads-<nama-baru>.jsonl" --api-offline
+python backend/dev/generate_months.py
 ```
 
-Restore memeriksa footer SHA-256, jumlah row, dan owner sebelum menulis. Restore mengembalikan payload dan nilai `result_run_id` sebelumnya. Restore ini tidak menghapus kolom digest atau index; untuk kembali ke schema penuh sebelumnya, pulihkan backup SQL penuh ke schema clone.
-
-Jalankan migrasi pada schema kerja hanya setelah restore clone, perbandingan API, konsolidasi, dan rollback berhasil. Hentikan API dan scheduler selama maintenance. Jangan hapus run atau backup untuk mengatasi kegagalan.
-
-## 8. Backup dan migrasi hasil bersama
-
-Migrasi ini menambah identitas input dan logika ke `runs`. Migrasi ini tidak menghapus row di `runs`. Konsolidasi hanya menghapus payload yang sama setelah perbandingan typed penuh. Pulihkan backup ke schema clone dan bandingkan data sebelum menyentuh schema kerja.
-
-### Backup database penuh
-
-Backup SQL mencakup kelima tabel dan semua versi run. Folder `backend/results/backups/` masuk gitignore. Jangan commit atau kirim dump ini. Jalankan dari akar repo di PowerShell:
+Generator mempertahankan sumber asli. Juni tidak memuat tanggal 31. Keluaran berbeda ditolak kecuali operator memilih `--replace`. Selanjutnya jalankan launcher di terminal pertama:
 
 ```powershell
-$settings = @{}
-Get-Content backend/.env | ForEach-Object {
-  if ($_ -match '^\s*(MYSQL_[A-Z_]+)=(.*)$') {
-    $settings[$Matches[1]] = $Matches[2].Trim()
-  }
-}
-$mysqldumpPath = (Get-Command mysqldump -ErrorAction SilentlyContinue).Source
-if (-not $mysqldumpPath) {
-  $mysqldumpPath = 'C:\Program Files\MySQL\MySQL Server 8.4\bin\mysqldump.exe'
-}
-$backupDir = 'backend/results/backups'
-New-Item -ItemType Directory -Path $backupDir -Force | Out-Null
-$stamp = [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ')
-$backupPath = Join-Path $backupDir "database-$stamp.sql"
-if (Test-Path -LiteralPath $backupPath) { throw 'Pilih nama backup baru.' }
-$env:MYSQL_PWD = $settings['MYSQL_PASSWORD']
-try {
-  $dumpArgs = @(
-    "--host=$($settings['MYSQL_HOST'])", "--port=$($settings['MYSQL_PORT'])",
-    "--user=$($settings['MYSQL_USER'])", '--single-transaction', '--quick',
-    '--skip-lock-tables', '--no-tablespaces', '--set-gtid-purged=OFF',
-    '--default-character-set=utf8mb4', '--hex-blob', '--triggers', '--routines',
-    '--events', '--skip-comments', '--skip-dump-date', '--order-by-primary',
-    $settings['MYSQL_DATABASE'], "--result-file=$backupPath"
-  )
-  & $mysqldumpPath @dumpArgs
-  if ($LASTEXITCODE -ne 0) { throw "mysqldump gagal, exit code $LASTEXITCODE." }
-} finally {
-  Remove-Item Env:MYSQL_PWD -ErrorAction SilentlyContinue
-}
-Get-FileHash -LiteralPath $backupPath -Algorithm SHA256
+.\start-local.ps1 -MonthFile @('2026-06=backend/data/simulation_2026-06.json','2026-07=backend/data/simulation_2026-07.json','2026-08=backend/data/dummy_passanger_airlines_export_202508.json')
 ```
 
-Perintah membaca password dari `backend/.env` ke environment proses. Perintah tidak menaruh password di argumen program atau output terminal. Simpan nama dan SHA-256 backup. Jangan pakai `--databases`; dump harus dapat diarahkan ke schema clone saat restore.
-
-### Clone dan bukti restore
-
-1. Buat nama schema clone yang baru. Pakai charset dan collation source yang sama. Jangan pakai nama schema kerja.
-2. Restore dump ke clone dengan `mysql` client dan `--database=<nama-clone>`. Karena dump tidak memilih schema, semua CREATE dan INSERT masuk ke clone.
-3. Cocokkan `COUNT(*)` untuk `runs`, `flights`, `flags`, `nationality_entries`, dan `summaries`. Bandingkan juga isi bertipe setiap row, struktur tabel, dan respons API pada clone.
-4. Catat SHA-256 dump dan hasil verifikasi. Pertahankan file backup dan clone sampai rollback test lulus.
-
-Jangan lanjut jika jumlah atau isi salah. Jangan bersihkan data source untuk memaksa hasil cocok.
-
-### Schema dan konsolidasi payload
-
-Hentikan API baca, layanan ETL, CLI aktif, dan penjadwal sebelum operasi schema. `--api-offline` adalah konfirmasi operator; opsi ini tidak mematikan layanan. Worker memakai lock MySQL yang sama dan proses migrasi menolaknya saat lock tidak tersedia.
-
-Jalankan schema migration pada clone terlebih dahulu:
+Di terminal kedua, pasang tugas sekali lalu aktifkan:
 
 ```powershell
-python backend/src/migrate_results.py --migrate-schema --api-offline
+.\simulation.ps1 -Action Install
+.\simulation.ps1 -Action Start
+.\simulation.ps1 -Action Status
 ```
 
-Perintah menambah tiga kolom nullable pada `runs`, satu index, satu check, dan satu foreign key. Perintah tidak mengisi digest legacy. DDL MySQL dapat commit otomatis, jadi backup penuh adalah rollback untuk struktur schema.
+Install membuat tugas nonaktif dan menolak menimpa tugas yang sudah ada. Start menjadwalkan pemicu pertama pada batas lima menit berikutnya. Tugas `HUBNET-ETL-Simulation` berjalan tiap lima menit selama sesi login Windows. Tidak perlu login dashboard. Layanan tetap dinyalakan manual. Tugas tidak membangunkan laptop, tidak mengejar jadwal terlewat, tidak membatasi operasi ke daya listrik, dan tidak menumpuk instance.
 
-Setelah schema ada, perintah tanpa flag hanya membuat rencana. Perintah ini tidak menulis:
+Pilih satu mode:
 
 ```powershell
-python backend/src/migrate_results.py
+.\simulation.ps1 -Action Mode -Mode rotate
+.\simulation.ps1 -Action Mode -Mode latest
+.\simulation.ps1 -Action Mode -Mode custom -Month 2026-07
 ```
 
-Periksa bulan, versi schema, hitungan per tabel, owner pilihan, dan grup duplikat. Hitungan dan digest memilih kandidat. Sebelum konsolidasi, program membandingkan semua kolom typed dan JSON di `flights`, `flags`, `nationality_entries`, dan `summaries`. Jika satu nilai berbeda, grup tidak boleh dihapus.
+Rotate memulai lagi dari Juni saat dipilih, lalu Juli dan Agustus berulang. Latest mengulang Agustus berdasarkan daftar sumber. Custom mengulang satu bulan terpetakan. Mode baru berlaku sesudah UUID tertunda direkonsiliasi. Bulan custom yang belum dipetakan ditolak; tambahkan sumber dan pemetaan fake HUBNET secara eksplisit sebelum memperluas daftar.
 
-Terapkan konsolidasi hanya setelah rencana dan backup clone diperiksa. Gunakan nama JSONL baru yang belum ada:
+Periksa `backend/results/simulation/config.json`, `state.json`, `ticks.jsonl`, dan `runner.log`. Config menyimpan mode/sumber; state menyimpan posisi dan UUID tertunda; ticks mencatat bulan, mode, UUID, hasil, waktu UTC, serta durasi. Runner menyimpan keluaran CLI. Tidak ada berkas tersebut yang dibaca dashboard.
+
+Stop hanya menonaktifkan pemicu berikutnya:
 
 ```powershell
-python backend/src/migrate_results.py --apply --backup "backend/results/backups/payloads-<stempel-baru>.jsonl" --api-offline
+.\simulation.ps1 -Action Stop
 ```
 
-Backup JSONL berisi payload redundant dan perubahan owner. Program menulis footer SHA-256 dan hitungan tabel, lalu mengamankan ACL file. Program menolak menimpa file yang ada. Program menghapus payload per grup dalam transaksi dan mempertahankan semua row `runs`. Program tidak menghapus run.
+Worker aktif dibiarkan selesai. Ctrl+C pada launcher menghentikan layanan milik launcher, tetapi tidak menonaktifkan tugas Windows. Untuk mengakhiri simulasi, gunakan Stop, tunggu worker selesai, lalu Ctrl+C pada launcher. Untuk melanjutkan, mulai launcher dan gunakan Start.
 
-### Pulihkan payload dari backup migrasi
+Jika layanan mati, state tidak maju. Jika hasil belum pasti, UUID yang sama diperiksa lagi. Run gagal memakai UUID baru pada interval berikutnya untuk bulan yang sama. Kode 267009 pada Task Scheduler berarti tugas masih berjalan; periksa status run dan trace sebelum menilai kegagalan. Durasi melebihi lima menit menyebabkan instance pemicu berikutnya dilewati, bukan ditambahkan ke antrean.
 
-Jika konsolidasi harus dibatalkan, pulihkan payload dan owner dari JSONL:
+### Pemeriksaan DBeaver
 
-```powershell
-python backend/src/migrate_results.py --restore-backup "backend/results/backups/payloads-<stempel-baru>.jsonl" --api-offline
+Pakai koneksi localhost, lalu pilih database yang sama dengan MYSQL_DATABASE. Set as default memastikan editor SQL tidak melekat ke database lain. Buka Tables untuk lima tabel dan View Diagram untuk relasi. DBeaver adalah klien; MySQL Server tetap proses terpisah.
+
+Jalankan kueri baca berikut untuk ringkasan operasi:
+
+```sql
+SELECT run_id, period_month, status, started_at, finished_at,
+       record_count, result_run_id, payload_deleted_at
+FROM runs ORDER BY started_at DESC;
+
+SELECT DATE_FORMAT(r.period_month,'%Y-%m') AS month,
+       r.run_id, r.record_count, COUNT(f.row_no) AS stored_flights
+FROM runs r LEFT JOIN flights f ON f.run_id=COALESCE(r.result_run_id,r.run_id)
+WHERE r.status='published'
+GROUP BY r.period_month,r.run_id,r.record_count;
 ```
 
-Restore memeriksa footer SHA-256, hitungan, dan owner sebelum menulis payload. Restore berjalan di transaksi MySQL. Restore JSONL membatalkan konsolidasi payload; restore ini tidak menghapus kolom schema. Untuk memulihkan schema penuh, gunakan backup SQL pada clone atau prosedur pemulihan database yang sudah disetujui.
+Metadata run lama tetap terlihat walau hasilnya sudah dihapus. Periksa detail dan ringkasan pada UUID published. Refresh DBeaver setelah ETL selesai. Jangan mengubah angka hasil melalui editor tabel.
 
-Terapkan langkah yang sama ke schema kerja hanya setelah clone restore, API before/after, alias `run_id`, hitungan, dan rollback terbukti, lalu operator menyetujui jendela maintenance.
+### Bukti pengujian simulasi
+
+Audit awal melalui MySQL 8.4.13 menemukan dua run Agustus dengan satu pemilik hasil: 63.284 flights, 46.584 flags, 293.739 nationality_entries, dan 2.080 summaries. Pemeriksaan dimensi ringkasan menemukan 0 kombinasi ganda dan 0 ketidaksesuaian summary_key. Ini baseline audit, bukan bukti 3NF.
+
+#### Interval nyata, 4 November 2026
+
+Delapan pemicu Windows Task Scheduler selesai dengan hasil published. Waktu mulai ETL berasal dari runs.started_at, ditampilkan dalam UTC+7. Durasi runner berasal dari jam monotonic pada ticks.jsonl dan mencakup permintaan/status HTTP. Angka ini berasal dari laptop dengan pekerjaan verifikasi lain berjalan, bukan baseline atau kapasitas produksi.
+
+| Mode | Bulan | Mulai ETL (UTC+7) | UUID | Durasi runner (detik) | Kode CLI |
+| --- | --- | --- | --- | ---: | ---: |
+| rotate | 2026-06 | 13:35:09 | `57510a36-de90-489a-bc8f-76436c108be7` | 72.594 | 0 |
+| rotate | 2026-07 | 13:40:05 | `fc65baea-b4fe-4054-b71a-5f457577be5c` | 76.031 | 0 |
+| rotate | 2026-08 | 13:45:06 | `7e6138eb-391b-4b8a-a990-ef598b3fccf6` | 100.312 | 0 |
+| rotate | 2026-06 | 13:50:06 | `6e8611b8-a49b-48fb-8818-c00738222578` | 102.812 | 0 |
+| latest | 2026-08 | 13:55:13 | `9e4492b6-1786-4671-a922-02251a13d218` | 126.11 | 0 |
+| latest | 2026-08 | 14:00:07 | `7e41f732-0968-432c-8858-2f90ae17da6d` | 118.0 | 0 |
+| custom | 2026-07 | 14:05:05 | `aa17d857-5a3c-4ad0-969d-cb2dec514954` | 77.11 | 0 |
+| custom | 2026-07 | 14:10:08 | `84a01bce-1972-478d-bd69-44b90d7eb54a` | 101.297 | 0 |
+
+Keempat pemicu rotate membuktikan Juni → Juli → Agustus → Juni. Dua latest mengulang Agustus dan dua custom mengulang Juli. Seluruh trace worker memuat pemeriksaan, laporan, dan db.write.replace_month; tidak memuat fingerprint input/logika atau lookup penggunaan ulang. Metadata seluruh run awal tetap ada. Tidak ada payload tersisa pada UUID yang ditandai terhapus. Hasil aktif tiap bulan cocok dengan jumlah flights yang tersimpan.
+
+Tes biasa: 265 lulus dan 1 integration opt-in dilewati. Subset opt-in MySQL: 6 lulus. Ruff file baru dan sintaks JavaScript lulus. Uji HTTP nyata memberi 410 dan Cache-Control no-store pada sembilan rute hasil lama; metadata run tetap dapat dibaca. Browser headless membuktikan pembersihan angka, pemuatan versi terbaru, pelepasan terminal UUID lama, dan perlindungan terhadap respons 410 terlambat.
+
+Runner dengan layanan mati diuji pada state terpisah dalam dua proses; UUID dan posisi tetap. Stop diuji saat worker aktif: tugas Enabled=false tanpa membatalkan worker, lalu Enabled=true; UUID yang sama selesai published. Tidak ada run yang melampaui lima menit pada uji ini; perilaku penolakan overlap dibuktikan melalui pengunci MySQL dan konfigurasi IgnoreNew, bukan klaim uji durasi di atas lima menit.
+
+Bukti lokal: backend/results/simulation/acceptance.json, ticks.jsonl, audit.json, api-verification.json, browser-verification.json, generator-verification.json, stop-test.json, offline-test/verification.json, dan trace ETL. Backup sebelum perubahan tetap ada di backend/results/simulation-backups/20261104T062423Z/; utility backup juga diuji pada clone dengan receipt 20261104T064617Z. DBeaver diatur ke airline_checker dan View Diagram dibuka; verifikasi GUI lanjutan dihentikan atas permintaan pengguna.
+
+#### Uji database kosong, 5 November 2026
+
+Uji ini mengukur pengisian awal dan penggantian hasil melalui HTTP, worker Python, MySQL, API, dan browser. Database kerja dikosongkan setelah backup berhasil dipulihkan dan diverifikasi. Aplikasi dimulai ulang melalui launcher manual, sedangkan MySQL tetap hidup. Sentinel memeriksa bukti pada tiap batas langkah dan memberi FINAL PASS. Ini uji simulasi lokal, bukan kapasitas produksi atau bukti cache dingin.
+
+**Persiapan dan pemulihan.** Backup berada pada `backend/results/cold-start-20261105/20261105T025937Z/database.sql`. Ukurannya 324.307.387 byte. SHA-256 integritas backup adalah `2279f9eaa995cb85727072555436f840c0bb59faef62854b70fcee5f3ed0d8a2`. Dump berlangsung pukul 09:59:38 sampai 09:59:43 UTC+7. Restore memakai database benchmark yang sudah ada, `airline_perf_audit_20261105`. Tidak ada database baru. Seluruh nilai baris bertipe pada lima tabel, DDL, constraint, foreign key, hubungan pemilik hasil, dan respons API katalog/overview/KPI/status untuk tiga bulan cocok. Layanan API sementara dihentikan setelah pembandingan.
+
+Reset database kerja dilakukan dengan semua atau tidak sama sekali. Urutannya: hapus flags, nationality_entries, flights, summaries; kosongkan result_run_id; hapus runs; pastikan lima tabel kosong; lalu selesaikan bersama. Tidak ada TRUNCATE, DROP, atau penonaktifan foreign key yang dieksekusi. Penghapusan 11 metadata run adalah pengecualian satu kali yang dipilih pengguna. Backup dan schema hasil restore mempertahankan catatan awal. Aturan ETL normal tetap mempertahankan metadata run. Restore kembali ke `airline_checker` tidak dilatih; pemulihan hanya dibuktikan pada database benchmark.
+
+**Pengukuran.** CLI memicu layanan ETL HTTP yang menjalankan worker. Setiap percobaan memakai UUID baru. Setiap run menunggu status published dan PASS Sentinel sebelum run berikutnya. Tidak ada percobaan ulang. Waktu berikut berasal dari run nyata. Waktu mulai adalah awal pengamatan CLI. Durasi CLI mencakup startup, permintaan HTTP, dan polling. Durasi worker berasal dari trace, hingga pembersihan koneksi.
+
+| Urutan | Bulan | Mulai CLI (UTC+7) | UUID | CLI (detik) | Worker (detik) | Flights | Kode keluar |
+| --- | --- | --- | --- | ---: | ---: | ---: | ---: |
+| 1 | 2026-06 | 10:10:25 | `aad34ae3-38a4-472a-b983-12ec6ae40b77` | 80,393 | 74,431 | 61.257 | 0 |
+| 2 | 2026-07 | 10:13:31 | `32aa09e2-07bc-4a31-aac3-ff1e3218c6b0` | 80,481 | 74,682 | 63.284 | 0 |
+| 3 | 2026-08 | 10:16:38 | `5127f72c-ba1a-49b7-b9da-55a43245156c` | 76,530 | 71,088 | 63.284 | 0 |
+| 4 | 2026-08 | 10:19:51 | `3b85e8c7-5d5b-439c-9e70-311673d544a9` | 89,556 | 83,452 | 63.284 | 0 |
+
+Tahap worker berikut tidak saling tumpang tindih. Kolom lain mencakup pekerjaan worker di luar tahap yang dipisahkan.
+
+| Run | Pemeriksaan | Laporan | Payload | INSERT | Penggantian | Lain | Satuan |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| Juni | 1,913 | 20,204 | 20,025 | 28,097 | 0,004 | 4,188 | detik |
+| Juli | 1,891 | 20,195 | 22,357 | 26,188 | 0,027 | 4,024 | detik |
+| Agustus pertama | 2,234 | 19,501 | 18,242 | 26,650 | 0,055 | 4,405 | detik |
+| Agustus pengganti | 2,492 | 19,716 | 19,512 | 27,090 | 9,337 | 5,306 | detik |
+
+Agustus pengganti lebih lama 12,364 detik daripada Agustus pertama pada pasangan observasi ini. Tahap penggantian bertambah 9,281 detik. Tahap lain menjelaskan sisa selisih durasi yang terukur. Ini satu observasi per kondisi. Perbandingan ini tidak mengisolasi sebab seluruh perubahan performa dan tidak membandingkan versi kode lama dengan baru. Durasi historis 112,356 detik berasal dari trace.complete pada `backend/results/etl-traces/656f03cd-f4a1-4414-bc55-c7acc90a8d30.jsonl`: run `7e41f732-0968-432c-8858-2f90ae17da6d`, Agustus, 4 November 2026, duration_ms 112356.0384. Durasi tersebut tidak direproduksi dan penyebabnya belum terbukti. Tidak ada perubahan kode aplikasi untuk uji ini.
+
+Prioritas semua worker adalah Normal (nilai Windows 32). Sampel CPU masing-masing 57,031; 58,359; 55,703; dan 57,594 detik. Puncak RSS yang teramati masing-masing 510.332.928; 521.121.792; 522.756.096; dan 522.366.976 byte. RSS adalah RAM proses yang teramati, bukan seluruh penggunaan RAM sistem. Penghitung MySQL berlaku untuk seluruh server, termasuk pembacaan API dan pengawasan. Pada run Agustus pertama/pengganti, selisih Innodb_data_reads adalah 14.620/34.625; Innodb_data_writes 41.459/69.487; Innodb_os_log_written 179.851.264/272.711.168 byte; Innodb_buffer_pool_wait_free 0/6; dan Innodb_row_lock_waits 0/0. Nilai ini bukan bukti bahwa seluruh aktivitas tersebut berasal dari worker saja.
+
+**Integritas hasil.** Setiap trace memuat pemeriksaan, pembentukan laporan, penulisan payload penuh, dan publikasi. Tidak ada fingerprint input/logika atau lookup penggunaan ulang hasil. Run Agustus pengganti menulis 63.284 flights, 293.739 nationality_entries, 46.584 flags, serta 2.080 summaries. Metadata dan seluruh nilai payload Juni/Juli tidak berubah selama publikasi bulan lain. Pembandingan akhir seluruh nilai baris bertipe pada empat tabel payload untuk ketiga bulan cocok dengan hasil restore, setelah run_id dikecualikan. Jumlah akhir: 187.825 flights, 138.394 flags, 871.592 nationality_entries, serta 6.175 summaries. Empat metadata run terdiri dari tiga published dan satu superseded. Payload Agustus pertama habis terhapus dan payload_deleted_at terisi.
+
+**API dan browser.** Selama penggantian, sampel overview dan pembacaan browser masih memberi hasil lengkap dari UUID Agustus pertama. Setelah publikasi, sembilan rute hasil lama memberi HTTP 410 dengan RESULT_REPLACED dan Cache-Control no-store: overview, flights/1, kpis, metrics, trends, daily, findings, scorecard, dan insights. Rute runs/status tetap memberi HTTP 200 dengan status superseded dan result_available=false. Katalog tetap memuat tepat Juni, Juli, serta Agustus. Browser headless menerima 410 pada findings, mengosongkan D dan angka KPI menjadi tanda minus, lalu menampilkan Muat hasil terbaru. Klik tombol tersebut mengambil katalog dan overview baru. Permintaan findings berikutnya terikat UUID Agustus pengganti. Angka kembali 63.284 dan pesan penggantian hilang. Sesi browser uji ditutup tanpa mengendalikan layar pengguna.
+
+**Batas dan bukti.** Cache MySQL dan Windows tidak dikosongkan. Pengosongan tabel mempertahankan alokasi fisik. Agustus pertama berjalan setelah Juni dan Juli. Pengamat proses serta sampel API sekitar tiap lima sampai enam detik berjalan selama pengukuran. Browser juga membaca versi lama selama penggantian. Sentinel mendapat Access denied saat membaca tugas Windows; bukti Disabled berasal dari keluaran Get-ScheduledTask yang diarsipkan Forge, pemeriksaan akhir Forge, serta pemeriksaan wajib sebelum reset dalam reset.py. Uji ini bukan pengukuran proses yang terisolasi dan bukan uji interval lima menit.
+
+API Agustus pada kedua run memberi skor 85,1; kelengkapan 82,5; kesesuaian 73,2; kewajaran 87,4; serta keunikan 97,3. Nilai ini berbeda dari ledger historis 13 Oktober untuk skor dan kewajaran. Payload sebelum reset dan hasil baru cocok, sehingga selisih tersebut sudah ada sebelum uji ini. Penyebab selisih ledger belum diperiksa dalam pekerjaan ini.
+
+Bukti lokal berada dalam direktori backup yang sama: `verification.json`, `before.json`, `restored.json`, `api-comparison.json`, `reset-receipt.json`, `readiness.json`, `runs/1/` sampai `runs/4/`, `final-verification.json`, `browser-*.json`, `summary.json`, serta `evidence-index.md`. Trace worker asli berada di `backend/results/etl-traces/`; salinannya ada pada setiap folder run. Keputusan pengawasan tersimpan dalam `sentinel-history.json`. Direktori results tidak dilacak Git dan tidak menjadi sumber dashboard.

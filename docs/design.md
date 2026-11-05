@@ -2,23 +2,15 @@
 
 Sistem sudah tersedia untuk pengembangan lokal. Dokumen ini menjelaskan keadaan sekarang dan membedakannya dari target produksi. Langkah menjalankan sistem dan bukti uji ada di [runbook](runbook.md), sedangkan aturan pemeriksaan ada di [persyaratan sistem](requirements.md).
 
-## Status sistem
+## Batas penerapan
 
-| Status | Bagian |
-| --- | --- |
-| Sudah ada | Simulasi lokal dengan frontend statis, API baca, layanan ETL, fake HUBNET, worker, MySQL, dan CLI pemicu. Satu run Agustus 2026 telah diproses dari sumber HTTP sampai MySQL dan API; browser juga diuji membaca API dan mempertahankan versi yang dipilih. Binding port dicatat di [runbook](runbook.md). |
-| Direncanakan | Migrasi schema kerja untuk digest/owner dan konsolidasi payload legacy setelah clone restore/rollback lulus; tugas Task Scheduler dan deployment Docker/container. |
-| Belum diputuskan | Parameter tugas Task Scheduler, penempatan layanan produksi, akses jaringan produksi, backup, dan pengaturan operasi. |
-
-Kontrak HUBNET asli masih perlu diperiksa sebelum sistem dinyatakan siap memakai sumber asli. Pengujian lokal mencakup tampilan semua maskapai dan pemilihan maskapai JT setelah state filter direset. Versi hasil tetap disimpan sampai ada permintaan penghapusan eksplisit.
-
-Schema kerja masih memakai versi sebelum kolom digest dan owner. Worker baru memerlukan kolom itu. Jangan jalankan worker baru pada schema kerja sebelum migrasi yang dijelaskan di [runbook](runbook.md) selesai.
+Dokumen ini menetapkan kontrak pengembangan lokal. Bukti pelaksanaan, perintah, port, dan pemulihan ada di [runbook](runbook.md). Kontrak HUBNET asli, deployment Docker/container, serta kapasitas produksi tetap perlu diverifikasi pada lingkungan target.
 
 ## Ringkasan
 
 Sistem memeriksa data penumpang per bulan dan menyimpan versi hasilnya di MySQL. Browser memuat frontend statis dan meminta hasil melalui API baca; browser tidak menghubungi MySQL, fake HUBNET, atau layanan ETL langsung. Layanan kendali ETL menerima perintah privat bertoken dari CLI pemicu atau, hanya dalam simulasi, dari API baca. Binding port, jalur full lokal, dan pemeriksaan UI dicatat di [runbook](runbook.md).
 
-Python, Uvicorn, FastAPI, dan MySQL tetap dipakai saat sistem dipindahkan. Yang belum diputuskan ialah mesin mana yang menjalankan setiap proses, apakah aplikasi dan database berada di mesin yang sama, alamat jaringan, perlindungan akses, pencadangan, jadwal bulan yang diambil, serta aturan retensi.
+Python, Uvicorn, FastAPI, dan MySQL tetap dipakai saat sistem dipindahkan. Yang belum diputuskan ialah mesin mana yang menjalankan setiap proses, apakah aplikasi dan database berada di mesin yang sama, alamat jaringan, perlindungan akses, pencadangan, jadwal bulan yang diambil, serta kebijakan retensi produksi di luar simulasi ini.
 
 ## Alur saat ini dan tujuan operasi
 
@@ -35,16 +27,16 @@ API baca -[Bearer token, mode simulasi saja]-> layanan ETL
 trigger_etl.py -[bulan eksplisit, HTTP privat POST dan GET /runs]-> layanan ETL
 
 OPERASI TARGET
-Task Scheduler -[menjalankan CLI setelah jadwal ditentukan]-> trigger_etl.py
+Task Scheduler -[interval lima menit, satu bulan, kendali simulation.py]-> trigger_etl.py
 trigger_etl.py -[HTTP privat dengan token dan run_id]-> layanan ETL -[subprocess worker]-> worker Python
 worker Python -[HTTP ke HUBNET asli, kontrak belum diverifikasi]-> HUBNET asli
 worker Python -[SQL insert dan publikasi versi]-> MySQL
 Browser -[HTTP GET aset]-> frontend statis
 Browser -[HTTP GET JSON]-> API baca -[kueri SQL]-> MySQL
-Parameter dan pemasangan tugas penjadwal belum ditetapkan.
+Penjadwal simulasi memakai mode rotate, latest, atau custom. Layanan dinyalakan manual.
 ```
 
-Dalam simulasi, `backend/dev/fake_hubnet.py` menyajikan ekspor bulanan tanpa mengubah isinya. Layanan ETL mengambil sumber dan menerbitkan hasil ke MySQL; API baca tidak menjalankan worker. `POST /api/runs?month=YYYY-MM&run_id=<UUID>&source=hubnet` hanya menjadi pintu pemicu UI ketika `SIMULATION_MODE=true`, lalu API meneruskan perintah ke layanan ETL dengan token yang tidak pernah dikirim ke browser. Saat mode simulasi mati, pemicu UI ditolak dengan HTTP 403. CLI `trigger_etl.py` memakai layanan ETL secara langsung dengan bulan eksplisit. Tugas Task Scheduler belum dipasang dan parameternya belum ditetapkan.
+Dalam simulasi, `backend/dev/fake_hubnet.py` menyajikan ekspor bulanan tanpa mengubah isinya. Layanan ETL mengambil sumber dan menerbitkan hasil ke MySQL; API baca tidak menjalankan worker. `POST /api/runs?month=YYYY-MM&run_id=<UUID>&source=hubnet` hanya menjadi pintu pemicu UI ketika `SIMULATION_MODE=true`, lalu API meneruskan perintah ke layanan ETL dengan token yang tidak pernah dikirim ke browser. Saat mode simulasi mati, pemicu UI ditolak dengan HTTP 403. CLI `trigger_etl.py` memakai layanan ETL secara langsung dengan bulan eksplisit. Task Scheduler simulasi memanggil CLI melalui kendali yang menyimpan UUID percobaan.
 
 Frontend statis, API baca, layanan kendali ETL, fake HUBNET, worker, dan MySQL memiliki batas proses yang jelas walaupun dijalankan pada satu laptop untuk simulasi. Binding loopback dan port contoh lokal dirinci di [runbook](runbook.md). Penempatan jaringan produksi belum diputuskan; perubahan ini tidak membuktikan kontrak HUBNET asli atau kesiapan deployment.
 
@@ -61,7 +53,7 @@ Frontend statis, API baca, layanan kendali ETL, fake HUBNET, worker, dan MySQL m
 | Layanan kendali ETL FastAPI/Uvicorn | Sudah ada. Endpoint privat bertoken menerima perintah run, memastikan lock dan row run tersimpan sebelum menjawab 202, lalu mengembalikan status berdasarkan `run_id`. Jalur full lokal sudah diuji. |
 | Frontend statis | Sudah ada sebagai berkas di `frontend/` dan dilayani terpisah. Tampilan semua maskapai dan JT berhasil dimuat pada pemeriksaan UI. |
 | CLI pemicu | Sudah ada di `backend/src/trigger_etl.py`. Menerima bulan eksplisit, membuat satu UUID, mengirim perintah ke layanan ETL, lalu memeriksa run yang sama setiap satu detik. Satu run lokal berstatus `published`. |
-| Penjadwal | Belum dipasang. Task Scheduler dipilih untuk memanggil CLI setelah pemilik operasi menentukan bulan dan jadwal; parameter tugas belum diputuskan. |
+| Penjadwal | Task Scheduler memanggil kendali simulasi, lalu CLI dan layanan ETL. Satu bulan diproses setiap lima menit saat pengguna login Windows. |
 
 Worker memakai modul Python di proses yang sama. Secara ringkas, `worker.py` memanggil `ingest.hubnet_client` dan `ingest.file_loader`, lalu `pipeline.rows` dan `pipeline.reports`, kemudian `db.write` dan `db.connection`. `etl_trace.py` mencatat rentang waktu. API baca berjalan sebagai proses terpisah dan memakai `db.read`; layanan kendali ETL juga terpisah dan mengatur pemanggilan worker. Fake HUBNET dan server frontend statis masing-masing merupakan proses HTTP terpisah saat simulasi.
 
@@ -69,37 +61,49 @@ Worker memakai modul Python di proses yang sama. Secara ringkas, `worker.py` mem
 
 Ekspor JSON bulanan adalah berkas sumber. Fake HUBNET hanya mengirim byte yang dipilih; ia tidak membersihkan atau memfilter baris. Worker membaca respons HTTP lengkap, lalu mengubahnya menjadi DataFrame dan kolom bantu untuk menjalankan aturan. Nama lama `PASSANGER`, `PASSANGER_SEAT`, dan `details` dipetakan ke nama yang digunakan kode saat ini. Nilai sumber tetap dapat dilacak dan tidak diperbaiki diam-diam. Tanggal yang tidak terbaca tetap menjadi bukti untuk pemeriksaan; data dari bulan yang salah atau respons yang tidak lengkap menggagalkan pemuatan.
 
-Satu percobaan untuk satu bulan diberi `run_id`. Row `runs` tiap percobaan dipertahankan. Run baru dapat menunjuk ke payload root yang sama setelah fingerprint lengkap input dan logika cocok. Hanya versi terbaru yang berhasil dipublikasikan menjadi versi aktif untuk bulan tersebut; versi lama tetap tersedia untuk pembaca yang sudah memakai `run_id` itu. Worker memakai pengunci MySQL untuk mencegah dua penerbitan bersamaan. Penyimpanan memeriksa hitungan lalu menerbitkan satu versi secara utuh. Kegagalan sebelum commit tidak mengganti hasil aktif; jika koneksi putus saat commit, status run harus diperiksa sebelum mencoba ulang.
+Satu percobaan memiliki UUID `run_id`. Setiap run baru mengunduh dan menghitung ulang sumber. Worker aktif tidak menghitung fingerprint input atau logika dan tidak mencari hasil identik. Pengunci MySQL mencegah worker bertumpuk. Penggantian hasil mengikuti kontrak penyimpanan di bawah.
 
-## Data dan hubungan MySQL
+## Data, retensi, dan audit MySQL
 
-Skema memiliki lima tabel InnoDB:
+Lima tabel InnoDB mempertahankan hubungan berikut:
 
-| Tabel | Isi |
-|---|---|
-| `runs` | Bulan, status, waktu, identitas tiap usaha, dua digest opsional, dan pemilik hasil yang dipakai bersama. |
-| `flights` | Satu baris per rekaman sumber per run, payload sumber, label, hasil, dan status duplikat. |
-| `flags` | Temuan aturan per penerbangan. Foreign key ke `(run_id,row_no)`. |
-| `nationality_entries` | Rincian kebangsaan per penerbangan. Foreign key ke `(run_id,row_no)`. |
-| `summaries` | Ringkasan global, maskapai, harian, dan harian per maskapai. Foreign key ke `runs`. |
+| Tabel | Fakta dan primary key | Hubungan dan batas |
+| --- | --- | --- |
+| `runs` | Satu pelaksanaan; PK `run_id`. Bulan, status, progres, waktu, kegagalan, versi schema, dan jumlah hasil. | `result_run_id` adalah FK legacy ke pemilik hasil. Metadata run tidak dihapus oleh ETL. |
+| `flights` | Satu baris hasil; PK `(run_id,row_no)`. | FK ke `runs`. Posisi input menentukan `row_no`; ini bukan identitas penerbangan lintas run. |
+| `flags` | Satu flag pada satu baris; PK `(run_id,row_no,flag_code)`. | FK ke `flights`. |
+| `nationality_entries` | Satu entri kebangsaan pada satu baris; PK `(run_id,row_no,entry_no)`. | FK ke `flights`. Posisi entri tidak menjadi kode negara. |
+| `summaries` | Satu dokumen agregasi; PK `(run_id,summary_key)`. | FK ke `runs`. Empat scope: global, airline, day, dan day_airline. |
 
-Kolom `runs.input_digest` dan `runs.processing_digest` bertipe `BINARY(32)`, yaitu field MySQL untuk 32 byte. Kedua kolom boleh `NULL`. Kolom `runs.result_run_id` bertipe `CHAR(36)` dan boleh `NULL`. Index `ix_runs_result_run_id` mempercepat pencarian owner. Foreign key mengaitkannya ke `runs.run_id`, dan check constraint melarang run menunjuk dirinya sendiri. Skema tetap lima tabel.
+`source_id` dan `source_ref_id` menyalin `id` dan `ref_id` sumber. Keduanya bukan PK atau FK dan tidak memiliki constraint unik. Identitas bisnis untuk pemeriksaan duplikat adalah `FLT_NUMBER + FLT_DATE + ORI + DEST`. Dua identitas sumber berbeda dapat menghasilkan kunci duplikat yang sama. Makna timestamp pada ekspor pengembangan belum membuktikan kontrak HUBNET asli.
 
-`backend/src/db/schema.sql` membuat schema baru dengan kolom ini. Schema kerja lama tidak berubah saat API atau worker mulai. Gunakan `backend/src/db/result_migration.py` untuk migrasi yang sudah disetujui.
+### Kontrak penggantian bulanan
 
-`run_id` tetap mengidentifikasi setiap usaha. `row_no` mengidentifikasi baris dalam satu run; ini bukan ID bisnis dari sumber. Nilai JSON pada kolom MySQL adalah payload database, bukan file JSON yang dibaca dashboard. SQL dijalankan langsung melalui MySQL Connector/Python; proyek ini tidak menggunakan ORM.
+Worker menulis hasil baru pada UUID baru, lalu memeriksa jumlah baris. Dalam satu penerbitan, worker menghapus payload run terdahulu pada bulan yang sama, memberi `payload_deleted_at`, mengganti status aktif, dan menyelesaikan seluruh perubahan bersama. Urutan penghapusan mengikuti FK: flags, nationality_entries, flights, lalu summaries. Bulan lain tidak dihapus. Kegagalan sebelum commit membatalkan penulisan dan penghapusan hasil. Putus ketika commit memerlukan pemeriksaan UUID yang sama sebelum mencoba ulang.
 
-Digest adalah sidik digital yang dihitung dengan SHA-256. `input_digest` mewakili nilai JSON lengkap setelah parsing. Bentuk canonical JSON mengurutkan key object dan membuang spasi yang tidak mengubah nilai. Bentuk ini mempertahankan urutan array, duplikat, field yang ada, tipe nilai, dan semua field sumber. Digest mewakili isi yang diproses, bukan byte transfer.
+Metadata `runs` tetap ada. `superseded` berarti pernah diterbitkan dan telah digantikan; `payload_deleted_at` menyatakan rincian hasilnya sudah dihapus. `published` adalah versi aktif. `running` dan `failed` tidak menjadi sumber angka dashboard. Kolom turunan `published_month` dan unique key `uq_one_public_run` membatasi satu versi aktif per bulan. Kolom turunan ini merupakan pengecualian teknis yang disengaja.
 
-`processing_digest` adalah SHA-256 dari manifest logika hasil. Manifest berisi hash file ETL yang menghasilkan hasil, versi Python, versi paket yang relevan, versi skema, nama kolom, aturan, dan mapping kebangsaan manual. Manifest tidak berisi URL, kredensial, port, atau jadwal. Perubahan pada input atau manifest menghentikan penggunaan ulang hasil.
+Kolom legacy `input_digest`, `processing_digest`, dan `result_run_id` dipertahankan. Run baru membiarkannya NULL. Reader masih menyelesaikan alias legacy ke pemilik satu tingkat, memeriksa bulan/schema/status, dan menolak pemilik yang hasilnya telah dihapus. Penggantian bulan menandai pemilik dan seluruh alias berhasil pada bulan itu. Rujukan pemilik lintas bulan menghentikan penggantian. Modul fingerprint dan konsolidasi legacy tetap tersedia sebagai alat kompatibilitas; keduanya bukan jalur worker aktif.
 
-Untuk hasil baru, `result_run_id=NULL` berarti run itu memiliki payloadnya sendiri. Sistem hanya memakai ulang hasil yang lengkap pada bulan dan versi skema yang sama, dengan kedua digest yang cocok. Sistem tetap membuat row `runs` dan UUID baru. Row baru menunjuk ke owner payload melalui `result_run_id`. API menerima UUID lama, mencari owner payload, lalu membaca empat tabel hasil. Semua row, status, waktu, dan riwayat run tetap tersimpan.
+SHA-256 untuk kunci duplikat, nama pengunci, trace SQL, dan integritas backup tetap dipakai. Penghapusan pemeriksaan kesamaan input tidak mengubah fungsi tersebut.
 
-Run legacy adalah run yang dibuat sebelum kolom digest tersedia. Nilai ketiga kolom baru tetap `NULL` untuk row ini. Sistem tidak menebak fingerprint dari hasil lama dan tidak memakai run legacy untuk jalur penggunaan ulang. Migrasi menambah kolom, tetapi tidak mengisi digest lama.
+### Audit ketergantungan dan normalisasi
 
-Konsolidasi legacy hanya boleh berbagi payload setelah memeriksa empat tabel: `flights`, `flags`, `nationality_entries`, dan `summaries`. Perbandingan typed berarti nilai dan tipe setiap field harus sama; urutan baris dan JSON juga dibandingkan. Digest dan hitungan memilih kandidat, tetapi tidak membuktikan kesamaan. Jika satu nilai berbeda, sistem tidak menghapus payload group tersebut. Sistem menyimpan semua row `runs` walaupun payload yang sama hanya tinggal di satu owner.
+Targetnya 3NF untuk inti relasional. Audit ini menilai struktur relasional dengan JSON sebagai satu nilai dokumen. Penilaian itu bukan bukti bahwa seluruh isi JSON telah dimodelkan secara relasional. Calon kunci dan ketergantungan harus dibenarkan dari aturan domain, bukan kebetulan data sampel.
 
-Pemeriksaan memakai batch bulanan agar dashboard tidak menghitung ulang puluhan ribu baris ketika pengguna mengganti filter. Ringkasan disimpan supaya halaman overview hanya membaca data ringkas. Worker masih memuat satu bulan ke memori; penggunaan RAM untuk volume yang jauh lebih besar belum diuji. Penggunaan ulang hasil hanya terjadi pada worker setelah fingerprint cocok. Dashboard tidak memakai cache hasil.
+| Tabel | Ketergantungan yang dapat dipertanggungjawabkan | Penilaian dan pengecualian |
+| --- | --- | --- |
+| `runs` | `run_id` menentukan atribut pelaksanaan. Bulan tidak menentukan run karena pemeriksaan dapat diulang. | Inti lifecycle memiliki kunci tunggal. `published_month` turunan dari status/bulan. Identitas owner dan record_count legacy membawa informasi hasil bersama. Karena pengecualian ini, jangan menyebut seluruh tabel murni 3NF. |
+| `flights` | `(run_id,row_no)` menentukan nilai baris. Identitas sumber bukan calon kunci yang dijamin. | JSON sumber/hasil dan kolom pencarian menyimpan proyeksi yang dapat berulang. Label dan finding juga terkait aturan domain. Ini pengecualian dokumen hasil dan proyeksi baca; 3NF seluruh tabel belum terbukti. |
+| `flags` | Seluruh key mengidentifikasi keanggotaan flag. Tidak ada atribut non-key. | Relasi inti memenuhi 3NF berdasarkan atribut dan aturan yang tersedia. Ini tidak membuktikan konsistensi isi flag terhadap JSON hasil. |
+| `nationality_entries` | Key penuh menentukan nilai entri. Kode mentah, pemetaan, nilai numerik, dan hasil pemeriksaan dapat memiliki ketergantungan semantik. | Pemisahan antara fakta sumber dan hasil turunan perlu rancangan lebih lanjut. 3NF seluruh tabel belum terbukti. |
+| `summaries` | Key penuh menentukan payload. Menurut format aplikasi, `summary_key` sendiri menentukan scope, maskapai, dan tanggal. | Ada indikasi ketergantungan parsial pada key gabungan. Ini agregasi tersimpan dengan pengecualian terjelaskan; jangan mengklaim 2NF/3NF penuh. |
+
+Pada `summaries`, NULL berarti dimensi tidak berlaku: global tidak memakai maskapai/tanggal, airline hanya memakai maskapai, day hanya tanggal, dan day_airline memakai keduanya. Constraint pola NULL tidak menjamin isi key cocok dengan dimensi. Database juga belum memberi unique key terpisah untuk kombinasi dimensi. Audit data memeriksa kedua kondisi tersebut; hasil kuerinya dicatat di runbook.
+
+Nilai maskapai/tanggal yang hilang pada sumber tetap masuk total global, tetapi dapat tidak membentuk kelompok. Karena itu jumlah kelompok tidak wajib sama dengan global. Jangan memperbaikinya dengan baris default buatan.
+
+Belum ada migrasi pemecahan tabel untuk normalisasi. BCNF bukan sasaran wajib. Desain pemisahan berikutnya memerlukan daftar ketergantungan domain yang lengkap dan keputusan pengecualian per tabel. Migrasi simulasi hanya menambah penanda ketersediaan hasil.
 
 ## Pemeriksaan dan hasil
 
@@ -126,7 +130,7 @@ API utama:
 | `GET /api/flights/{row_no}?month=...&run_id=...` | Rincian satu penerbangan saat panel detail dibuka. |
 | `GET /api/daily?month=...&run_id=...` | Rangkaian harian, dapat dibatasi maskapai. |
 | `POST /api/runs?month=YYYY-MM&run_id=<UUID>` | Pintu pemicu UI yang hanya aktif ketika `SIMULATION_MODE=true`. API meneruskan perintah ke layanan ETL; worker tidak dijalankan di proses API. Jika mode simulasi mati, rute menolak permintaan dengan HTTP 403. |
-| `GET /api/runs/status?run_id=<UUID>` | Status run tertentu. Jika hanya `month` yang diberikan, rute tetap mengembalikan status terbaru untuk bulan itu. Respons menyertakan `run_id`, `month`, `status`, `running`, `pct`, `fase`, dan `error`. |
+| `GET /api/runs/status?run_id=<UUID>` | Status run tertentu. Jika hanya `month` yang diberikan, rute tetap mengembalikan status terbaru untuk bulan itu. Respons menyertakan `run_id`, `month`, `status`, `running`, `pct`, `fase`, `error`, dan `result_available`. |
 
 Layanan kendali ETL yang privat menyediakan `POST /runs?month=YYYY-MM&run_id=<UUID>` dan `GET /runs/{run_id}`. Keduanya memerlukan `Authorization: Bearer <ETL_CONTROL_TOKEN>`. POST bersifat replay-safe untuk UUID yang sama dan baru menjawab HTTP 202 setelah worker memperoleh lock serta row `running` tersimpan di MySQL. Status GET mengacu ke run tepat tersebut. Token hanya berada di konfigurasi server, bukan di browser. CLI `backend/src/trigger_etl.py` memanggil layanan ini langsung, membuat satu UUID, dan memeriksa run yang sama tiap satu detik.
 
@@ -141,11 +145,11 @@ Bukti perintah, trace ETL, pengujian unit/integrasi, dan angka dari run lokal di
 | Jenis | Hal yang perlu diselesaikan |
 | --- | --- |
 | Perlu diperiksa | Alamat dan rincian API HUBNET asli, autentikasi, bentuk respons, rincian penumpang, batas ukuran, kelengkapan transfer, waktu tunggu, dan aturan kirim ulang. |
-| Belum diputuskan | Parameter tugas Task Scheduler: bulan yang diperiksa, jadwal, penanganan gagal atau jadwal terlewat, dan cara memperbarui halaman yang sudah terbuka. Tugasnya belum dipasang. |
+| Perlu diuji di lingkungan target | Operasi penjadwal produksi, jadwal, pemilihan bulan, dan pemulihan setelah host restart. |
 | Belum diputuskan | Mesin, jaringan, alamat layanan, akses, backup, pemulihan, serta pemilik operasi. |
 | Perlu diuji | Deployment Docker/container, penggunaan memori, waktu muat, dan konsistensi versi ketika ETL serta pengguna berjalan bersamaan. |
 
-Teknologi dan batas proses dipertahankan saat deployment. Versi hasil yang tersimpan tidak dihapus oleh rencana ini. Hasil pengujian lokal dijelaskan di [panduan pengujian](runbook.md), bukan dianggap sebagai kapasitas produksi.
+Teknologi dan batas proses dipertahankan saat deployment. Retensi hasil mengikuti kontrak penggantian bulanan; metadata run tetap disimpan. Hasil pengujian lokal dijelaskan di [panduan pengujian](runbook.md), bukan dianggap sebagai kapasitas produksi.
 
 ## Alur data bulanan
 
@@ -153,7 +157,7 @@ Bagian ini menjelaskan batas proses yang digunakan pemisahan lokal. Fake HUBNET 
 
 ### Batas penjelasan
 
-Alur berikut membedakan pemicu simulasi dari pembacaan dashboard. API baca tidak menjalankan worker; pemicu browser hanya diteruskan ke layanan ETL saat mode simulasi diaktifkan. CLI memanggil layanan ETL secara langsung. Task Scheduler belum dipasang.
+Alur berikut membedakan pemicu simulasi dari pembacaan dashboard. API baca tidak menjalankan worker; pemicu browser hanya diteruskan ke layanan ETL saat mode simulasi diaktifkan. CLI memanggil layanan ETL secara langsung. Task Scheduler simulasi memanggil kendali bulanan lalu CLI layanan ETL.
 
 ### Proses dan sambungan yang benar-benar berjalan
 
@@ -165,7 +169,7 @@ Disk sumber (ekspor JSON bulanan yang tidak diubah)
        Extract: satu body HTTP lengkap, JSON array
        Transform: file_loader.normalize -[normalisasi tabel kerja]-> pipeline.rows -[pemeriksaan baris]-> pipeline.reports
        Load: db.write -[koneksi MySQL dan publikasi]-> lima tabel
-  -[SQL write]-> MySQL 8.4 LTS, satu versi publik per bulan dan semua versi lama disimpan
+  -[SQL write]-> MySQL 8.4 LTS, satu versi publik per bulan dan metadata semua run disimpan; payload lama bulan yang diganti dihapus
 MySQL -[kueri db.read]-> api.app, API baca FastAPI
 Browser -[HTTP JSON GET /api/months, /api/overview, /api/findings]-> API baca
 Browser -[HTTP GET aset statis]-> frontend; detail penuh diambil ketika panel dibuka
@@ -199,7 +203,7 @@ Angka data lokal dan jumlah baris yang dibaca untuk run tertentu dicatat di [run
 
 ### Bulan, versi, dan kegagalan
 
-Default adalah bulan kalender terbesar yang berstatus published, sehingga memeriksa ulang Agustus sesudah September tidak memindahkan default. Overview memilih run_id sekali. Semua halaman, filter, deret maskapai dan detail memakai pasangan month/run_id tersebut; versi superseded tetap dapat diselesaikan pembaca. Tidak menerima running/failed sebagai sumber tampilan.
+Default adalah bulan kalender terbesar yang berstatus published, sehingga memeriksa ulang Agustus sesudah September tidak memindahkan default. Overview memilih run_id sekali. Semua halaman, filter, deret maskapai dan detail memakai pasangan month/run_id tersebut; versi superseded dengan payload terhapus memberi HTTP 410. Satu respons yang sudah memegang snapshot baca dapat diselesaikan secara konsisten. Tidak menerima running/failed sebagai sumber tampilan.
 
 Layanan ETL memastikan `GET_LOCK` didapatkan dan row run tersimpan sebelum menerima perintah sebagai HTTP 202. Setelah itu worker mengambil sumber, memeriksa data, dan menerbitkan hasil. Penguncian menolak run lain yang bertabrakan. Worker memulihkan usaha yang terputus, menyimpan progress, dan menolak bulan kosong, seluruh tanggal tak terbaca, atau tanggal terbaca di luar bulan yang diminta. Tanggal rusak pada sebagian baris tidak dibuang. Kelengkapan unduhan tidak sama dengan kualitas isian: data buruk tetap perlu dinilai, transfer sebagian harus ditolak.
 
@@ -213,7 +217,7 @@ Worker memakai `backend/src/etl_trace.py` untuk mencatat waktu aksi. Format trac
 
 Satu respons bulanan merupakan bentuk masukan pada pengembangan lokal. Klien tanggal/pagination lama tetap ada untuk bentuk permintaannya sendiri dan tidak dipakai sebagai fallback.
 
-`storage.py`, `check_service.py`, `jobs/export_snapshot.py`, `jobs/daily_ingest.py`, dan snapshot lama tetap tersimpan tetapi tidak dipanggil API/dashboard. Tidak ada fallback JSON, angka contoh, cache pada dashboard, atau penghapusan run. Pemakaian ulang payload ETL lewat `result_run_id` bukan sumber pengganti untuk pembacaan API. [Catatan pengujian](runbook.md) membedakan bukti nyata, fixture buatan, dan batas yang tersisa.
+`storage.py`, `check_service.py`, `jobs/export_snapshot.py`, `jobs/daily_ingest.py`, dan snapshot lama tetap tersimpan tetapi tidak dipanggil API/dashboard. Tidak ada fallback JSON, angka contoh, cache pada dashboard, atau penghapusan run. Rujukan legacy lewat `result_run_id` hanya dibaca selama payload pemilik tersedia. [Catatan pengujian](runbook.md) membedakan bukti nyata, fixture buatan, dan batas yang tersisa.
 
 ## Kontrak antarbagian
 
@@ -249,7 +253,7 @@ Pipeline mempertahankan dua penanda per baris: Kelengkapan dan Isi. Flag format 
 
 Skema memiliki tabel `runs`, `flights`, `flags`, `nationality_entries`, dan `summaries`. `flights` memakai primary key `(run_id,row_no)`; rincian flags dan kebangsaan memiliki foreign key ke baris tersebut. Dua baris sumber yang sama tetap dua bukti. `summaries` menyimpan cakupan global, maskapai, hari, dan hari-maskapai.
 
-Untuk satu bulan, hanya satu run berstatus `published`; versi berhasil sebelumnya menjadi `superseded` dan tetap tersimpan. Worker memakai `GET_LOCK`. Penerbitan hasil memakai prinsip semua atau tidak sama sekali, walaupun perintah INSERT dikelompokkan menjadi batch. Kesalahan sebelum commit tidak meninggalkan hasil parsial publik. Jika klien kehilangan koneksi ketika commit berlangsung, periksa `run_id` sebelum mengulang karena hasil commit belum diketahui.
+Untuk satu bulan, hanya satu run berstatus `published`; metadata versi berhasil sebelumnya menjadi `superseded`; payloadnya diganti sesuai kontrak retensi. Worker memakai `GET_LOCK`. Penerbitan hasil memakai prinsip semua atau tidak sama sekali, walaupun perintah INSERT dikelompokkan menjadi batch. Kesalahan sebelum commit tidak meninggalkan hasil parsial publik. Jika klien kehilangan koneksi ketika commit berlangsung, periksa `run_id` sebelum mengulang karena hasil commit belum diketahui.
 
 ### API yang digunakan frontend
 
@@ -262,15 +266,21 @@ Untuk satu bulan, hanya satu run berstatus `published`; versi berhasil sebelumny
 | `GET /api/flights/{row_no}?month=...&run_id=...` | Satu rincian penuh untuk panel terbuka |
 | `GET /api/daily?month=...&run_id=...&airline=GA` | Hanya deret harian GA |
 | `POST /api/runs?month=2026-08&run_id=<UUID>&source=hubnet` | Pemicu UI simulasi yang diproxy ke layanan ETL. Rute hanya aktif jika `SIMULATION_MODE=true`; selain itu HTTP 403. API tidak menjalankan worker. |
-| `GET /api/runs/status?run_id=<UUID>` | Status tepat run tersebut, dibaca langsung dari MySQL, dengan `run_id`, `month`, `status`, `running`, `pct`, `fase`, `error`. |
+| `GET /api/runs/status?run_id=<UUID>` | Status tepat run tersebut, dibaca langsung dari MySQL, dengan `run_id`, `month`, `status`, `running`, `pct`, `fase`, `error`, `result_available`. |
 | `GET /api/runs/status?month=2026-08` | Jalur kompatibilitas untuk status terbaru bulan itu. |
 
 Layanan privat `api.etl_app` menyediakan `POST /runs?month=YYYY-MM&run_id=<UUID>` dan `GET /runs/{run_id}`. Kedua rute memerlukan header `Authorization: Bearer <ETL_CONTROL_TOKEN>`. POST menerima UUID yang sama secara replay-safe dan hanya menjawab 202 setelah lock diperoleh dan row run tersimpan. Browser tidak pernah mengetahui token atau memanggil rute privat.
 
-Parameter `month` memilih bulan dan `run_id` memilih versi; keduanya harus cocok. Frontend selalu meneruskan pasangan itu dari overview. Tanpa konteks tersebut, endpoint kompatibilitas `kpis`, `metrics`, `trends`, `scorecard`, dan `insights` membaca bulan kalender terbit terbaru, dan pembacaannya dibatasi scope yang diperlukan. Versi `superseded`, yaitu hasil terbit terdahulu yang sudah digantikan, tetap dapat dibaca oleh pembaca yang sudah terikat padanya. Semua respons memakai `Cache-Control: no-store`.
+Parameter `month` memilih bulan dan `run_id` memilih versi; keduanya harus cocok. Frontend selalu meneruskan pasangan itu dari overview. Tanpa konteks tersebut, endpoint kompatibilitas `kpis`, `metrics`, `trends`, `scorecard`, dan `insights` membaca bulan kalender terbit terbaru, dan pembacaannya dibatasi scope yang diperlukan. Versi yang payloadnya telah dihapus memberi HTTP 410 dengan kode `RESULT_REPLACED`. Dashboard membatalkan permintaan versi itu, membersihkan angka, dan menyediakan tombol Muat hasil terbaru. Tindakan itu memuat katalog bulan dan overview sebelum menetapkan pasangan month/run_id baru. Semua respons memakai `Cache-Control: no-store`.
 
-Parameter bulan salah menghasilkan HTTP 422. Bulan, versi, atau rekaman yang tidak tersedia menghasilkan HTTP 404. Run lain yang memegang pengunci menghasilkan HTTP 409 pada pemicu. Pemicu UI dalam mode selain simulasi menghasilkan HTTP 403. MySQL tidak tersedia menghasilkan HTTP 503. Dashboard tidak beralih ke berkas JSON atau snapshot saat pembacaan gagal.
+Parameter bulan salah menghasilkan HTTP 422. Bulan, versi, atau rekaman yang tidak dikenal menghasilkan HTTP 404; versi yang hasilnya telah dihapus menghasilkan HTTP 410. Run lain yang memegang pengunci menghasilkan HTTP 409 pada pemicu. Pemicu UI dalam mode selain simulasi menghasilkan HTTP 403. MySQL tidak tersedia menghasilkan HTTP 503. Dashboard tidak beralih ke berkas JSON atau snapshot saat pembacaan gagal.
 
 ### Batas dokumen ini
 
 Status komponen, keputusan yang masih terbuka, kebijakan penyimpanan versi, dan hal yang perlu diverifikasi pada layanan HUBNET asli semuanya dicatat di desain sistem. Dokumen ini tidak mengulanginya, sehingga bila status berubah hanya desain sistem yang diperbarui.
+
+## Kontrak kendali simulasi
+
+Task Scheduler memanggil `backend/dev/simulation.py tick`. Kendali menyimpan konfigurasi dan posisi di `backend/results/simulation/`, terpisah dari data dashboard. Mode rotate memproses daftar bulan dari paling lama dan berulang. Mode latest memakai bulan terbesar pada sumber, bukan tanggal laptop. Mode custom memakai satu bulan yang sudah dipetakan. Setiap pemicu menjalankan paling banyak satu bulan. Perubahan mode berlaku setelah percobaan tertunda selesai; memilih rotate mengembalikan posisi ke bulan tertua.
+
+UUID disimpan sebelum permintaan HTTP. Koneksi tidak pasti mempertahankan UUID; status gagal melepas UUID dan mencoba bulan yang sama pada interval berikutnya. Status published atau superseded membuktikan percobaan pernah berhasil dan memajukan posisi. Tidak ada antrean pemicu tertinggal. Pengunci worker dan larangan instance scheduler bertumpuk tetap berlaku. Penghentian menonaktifkan pemicu berikutnya dan membiarkan worker aktif selesai. Perintah operasi dimiliki runbook.

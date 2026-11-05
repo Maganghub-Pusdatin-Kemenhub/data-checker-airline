@@ -1,6 +1,6 @@
 # Arsitektur Target Data Checker Airline dengan C4
 
-Status dokumen ini adalah rancangan target. Penerapan produksi belum tersedia. Semua komponen pada diagram sudah ada dan diuji di lingkungan pengembangan, kecuali penjadwal.
+Status dokumen ini adalah rancangan target. Penerapan produksi belum tersedia. Diagram membedakan kontrak simulasi lokal dari penempatan produksi yang belum ditetapkan. Bukti runtime dicatat dalam runbook.
 
 Sistem ini memeriksa mutu data penerbangan per bulan dari HUBNET. Tiga program berjalan, yaitu API baca, layanan pemicu ETL, dan worker. API baca menyajikan hasil terbit. Layanan pemicu ETL menerima perintah privat dan memulai worker. Worker mengambil data, memeriksa baris, lalu menulis MySQL. Pembaca dashboard meninjau hasil. Operator sistem mengelola operasi. Langkah berikutnya adalah memigrasikan schema kerja, menetapkan rincian produksi, lalu menguji ETL dan dashboard secara bersamaan.
 
@@ -16,19 +16,19 @@ Keputusan untuk rancangan target ada pada tabel berikut.
 | Pemicu | Penjadwal memanggil CLI pemicu. CLI mengirim perintah bertoken ke layanan pemicu ETL. Layanan itu memulai worker. |
 | Pemrosesan | Worker berjalan sebagai proses terpisah. API baca tidak memulai worker. |
 | Halaman | Penyaji berkas statis mengirim halaman. API baca hanya menyajikan JSON. |
-| Penyimpanan | MySQL menyimpan hasil beserta versi run. Versi lama tetap disimpan. Hasil identik dapat dipakai ulang melalui rujukan pemilik payload. |
+| Penyimpanan | MySQL menyimpan metadata semua run. Publikasi baru mengganti payload lama pada bulan yang sama. Alias hasil legacy tetap dikenali sampai payloadnya diganti. |
 
 Tujuan penerapan adalah menjalankan ETL otomatis, memuat dashboard dalam kurang dari 10 detik, dan mengemas aplikasi dengan Docker/container melalui konfigurasi. Kesiapan harus dibuktikan saat ETL dan pengguna berjalan bersamaan. Sasaran 10 detik berasal dari desain sistem. Angka itu belum hasil uji produksi.
 
 | Status | Bagian | Kondisi | Perlu diperiksa |
 | --- | --- | --- | --- |
 | Sudah ada | Worker dan pipeline | Perintah worker menerima satu bulan, mengambil data melalui HTTP, memeriksa baris, menyusun laporan, menulis MySQL, dan mencatat waktu tindakan ke file JSONL (satu objek JSON per baris). | Adapter pengembangan belum membuktikan rincian layanan HUBNET asli. |
-| Sudah ada | Pemicu ETL | CLI `trigger_etl.py` membuat `run_id`, mengirim `POST /runs` bertoken ke layanan pemicu ETL, lalu memantau `GET /runs/{run_id}` tiap satu detik. Layanan menjawab 202 setelah lock dan row `running` tersimpan. | Produk dan host penjadwal belum diputuskan. |
+| Sudah ada | Pemicu ETL | CLI `trigger_etl.py` membuat `run_id`, mengirim `POST /runs` bertoken ke layanan pemicu ETL, lalu memantau `GET /runs/{run_id}` tiap satu detik. Layanan menjawab 202 setelah lock dan row `running` tersimpan. | Simulasi memakai Windows Task Scheduler lima menit; host dan operasi produksi belum diputuskan. |
 | Sudah ada | API baca | FastAPI membaca MySQL dan hanya menyajikan JSON. `POST /api/runs` hanya meneruskan pemicu saat mode simulasi aktif. | Batas akses jaringan dan TLS belum ditetapkan. |
 | Sudah ada | Penyaji halaman | Server berkas statis terpisah mengirim `frontend/`. API baca tidak menyajikan halaman. | Cara penyajian halaman di produksi belum diputuskan. |
-| Sudah ada | Penyimpanan | Skema MySQL memakai lima tabel. Tiga kolom baru pada `runs` menyimpan dua digest dan rujukan pemilik payload. Worker menerbitkan satu versi utuh per bulan dan mempertahankan versi sebelumnya. | Schema kerja belum dimigrasi. Lihat `design.md` dan `runbook.md`. |
-| Sudah ada | Penggunaan ulang hasil | Worker menghitung digest masukan dan digest logika. Hasil lengkap dengan digest sama dipakai ulang melalui `result_run_id`. | Konsolidasi payload lama belum dijalankan dan belum disetujui. |
-| Direncanakan | Otomatisasi | Penjadwal memanggil CLI pemicu. API baca tetap hanya membaca hasil terbit. | Produk penjadwal, interval, pemilihan bulan, zona waktu, dan kebijakan coba ulang belum diputuskan. |
+| Sudah ada | Penyimpanan | Skema MySQL memakai lima tabel. `runs` menyimpan metadata, kolom legacy, dan payload_deleted_at. Worker mengganti hasil bulan sasaran secara utuh. | Migrasi memerlukan backup dan restore terverifikasi. Bukti operasi ada dalam runbook. |
+| Sudah ada | Kompatibilitas hasil legacy | Reader mengenali result_run_id lama. Worker baru selalu menghitung ulang. | Payload terhapus memberi HTTP 410; metadata tetap tersedia. |
+| Sudah ada | Kendali simulasi | Task Scheduler memanggil simulation.py lalu CLI layanan ETL. Mode rotate/latest/custom, interval lima menit. | Operasi produksi tetap memerlukan penetapan lingkungan dan bukti tersendiri. |
 | Direncanakan | Penerapan dan uji | Docker/container diatur melalui konfigurasi. Uji melibatkan worker dan pengguna secara bersamaan. | Host, jaringan, penyimpanan persisten, kondisi uji, dan hasil untuk sasaran 10 detik. |
 | Belum diputuskan | Operasi produksi | Host, jaringan, hak akses, pemilik operasi, lokasi trace, cadangan data, pemulihan, dan cara halaman berganti ke run terbaru. | Pemilik sistem perlu menetapkan kebijakan operasional. |
 
@@ -62,7 +62,7 @@ UpdateRelStyle(operator, system, $offsetX="45", $offsetY="0")
 UpdateRelStyle(system, hubnet, $offsetX="-25", $offsetY="-15")
 ```
 
-HUBNET menyediakan data. Worker aplikasi mengambil, memeriksa, dan menerbitkan hasil. Rujuk desain sistem dan [alur pipeline](design.md) untuk bukti alur.
+HUBNET menyediakan data. Worker aplikasi mengambil, memeriksa, dan menerbitkan hasil. Rujuk desain sistem dan `alur pipeline` untuk bukti alur.
 
 ## 4. C2: Container
 
@@ -74,7 +74,7 @@ flowchart TB
     operator["Person: Operator sistem"]
     hubnet["External System: HUBNET asli<br/>Rincian layanan belum diverifikasi"]
     subgraph boundary["Software System: Data Checker Airline"]
-        scheduler["Container: Penjadwal ETL<br/>TARGET. Produk belum diputuskan<br/>Memanggil CLI pemicu"]
+        scheduler["Container: Penjadwal simulasi<br/>Windows Task Scheduler, lima menit<br/>simulation.py memanggil CLI pemicu"]
         dashboard["Container: Dashboard di browser<br/>HTML, CSS, JavaScript<br/>Menampilkan hasil dan mempertahankan month + run_id"]
         static["Container: Penyaji berkas frontend<br/>Server statis, pengembangan port 8080<br/>Mengirim HTML, CSS, JavaScript"]
         cli["Container: CLI pemicu<br/>trigger_etl.py<br/>Membuat run_id dan memantau status"]
@@ -87,7 +87,7 @@ flowchart TB
     dashboard -->|"HTTP: mengambil HTML/CSS/JS"| static
     dashboard -->|"HTTP: GET /api/*"| api
     operator -->|"Menjalankan perintah bulan"| cli
-    scheduler -.->|"TARGET: memanggil CLI untuk bulan tertentu"| cli
+    scheduler -->|"Satu bulan; UUID disimpan dan direkonsiliasi"| cli
     cli -->|"HTTP: POST /runs dan GET /runs/{run_id} dengan Bearer token"| etl
     etl -->|"Memulai worker.py dengan bulan dan run_id"| worker
     api -.->|"HTTP: POST /api/runs hanya saat mode simulasi"| etl
@@ -105,13 +105,13 @@ flowchart TB
 | API baca | Uvicorn menjalankan `api.app:app`. FastAPI melayani rute GET dan satu rute POST simulasi. | Membaca MySQL melalui konfigurasi. Alamat, TLS, dan host produksi belum diputuskan. |
 | Layanan pemicu ETL | Uvicorn menjalankan `api.etl_app:app`. Layanan memeriksa Bearer token, memegang lock, dan memulai worker sebagai proses terpisah. | Menulis dan membaca tabel `runs` lewat MySQL. Hanya untuk jaringan privat. |
 | CLI pemicu | Proses Python menjalankan `backend/src/trigger_etl.py --month YYYY-MM`. | Menghubungi layanan pemicu ETL. Tidak menghubungi MySQL. |
-| Penjadwal | Memanggil CLI pemicu secara otomatis, bukan melalui browser atau API baca. | Produk, host, interval, zona waktu, dan penanggung jawab belum diputuskan. |
+| Penjadwal | Memanggil CLI pemicu secara otomatis, bukan melalui browser atau API baca. | Simulasi mengikuti sesi login Windows. Host, interval, dan pemilik produksi belum diputuskan. |
 | Worker | Proses Python menjalankan `backend/src/worker.py --month YYYY-MM --hubnet --run-id UUID`. | Menghubungi HUBNET dan MySQL. Trace ditulis ke `backend/results/etl-traces/`. Tempat penyimpanan trace produksi belum diputuskan. |
 | MySQL | Proses server database menyimpan hasil pemeriksaan dan versinya. | Host, penyimpanan persisten, backup, dan pemulihan belum ditentukan. Versi tersimpan dipertahankan. |
 
-Browser meminta API baca melalui HTTP. Worker meminta data HUBNET melalui HTTP. Worker dan API baca terhubung ke MySQL memakai MySQL Connector/Python. Sambungan itu dapat melintasi mesin. Lokasi mesin belum ditentukan. Host dan port berasal dari konfigurasi ([koneksi MySQL](../backend/src/db/connection.py)).
+Browser meminta API baca melalui HTTP. Worker meminta data HUBNET melalui HTTP. Worker dan API baca terhubung ke MySQL memakai MySQL Connector/Python. Sambungan itu dapat melintasi mesin. Lokasi mesin belum ditentukan. Host dan port berasal dari konfigurasi (`koneksi MySQL`).
 
-CLI pemicu dan layanan pemicu ETL memakai `ETL_BASE_URL` dan `ETL_CONTROL_TOKEN` dari konfigurasi ([config.py](../backend/src/config.py)). Token hanya dibaca oleh proses backend. Browser tidak menerimanya. API baca memakai token yang sama hanya saat meneruskan `POST /api/runs` pada mode simulasi.
+CLI pemicu dan layanan pemicu ETL memakai `ETL_BASE_URL` dan `ETL_CONTROL_TOKEN` dari konfigurasi (`config.py`). Token hanya dibaca oleh proses backend. Browser tidak menerimanya. API baca memakai token yang sama hanya saat meneruskan `POST /api/runs` pada mode simulasi.
 
 Docker/container menjadi sasaran pengemasan dan penerapan. Jumlah container dan susunan mesin belum diputuskan. Kotak C4 tidak berarti satu container untuk setiap unit.
 
@@ -119,13 +119,13 @@ Docker/container menjadi sasaran pengemasan dan penerapan. Jumlah container dan 
 
 | Tabel | Tujuan dan hubungan |
 | --- | --- |
-| `runs` | Menyimpan identitas, status, dua digest, dan rujukan pemilik payload tiap pemeriksaan. Satu versi menjadi versi terbit aktif. Versi lama tetap tersimpan. |
+| `runs` | Menyimpan identitas, status, dua digest, dan rujukan pemilik payload tiap pemeriksaan. Satu versi menjadi aktif. Metadata lama tetap ada; payload lama bulan sasaran dihapus setelah pengganti siap. |
 | `flights` | Menyimpan rekaman penerbangan hasil pemeriksaan milik suatu run. |
 | `flags` | Menyimpan temuan pemeriksaan yang terkait dengan rekaman penerbangan. |
 | `nationality_entries` | Menyimpan rincian jumlah penumpang per kebangsaan yang terkait dengan rekaman penerbangan. |
 | `summaries` | Menyimpan ringkasan hasil milik suatu run untuk kebutuhan dashboard. |
 
-Skema dan hubungan tabel ada di [`backend/src/db/schema.sql`](../backend/src/db/schema.sql). Trace JSONL mencatat tindakan ETL untuk diagnosis, bukan sumber dashboard. Dashboard tidak memakai file JSON, snapshot, data contoh, atau cache hasil.
+Skema dan hubungan tabel ada di `backend/src/db/schema.sql`. Trace JSONL mencatat tindakan ETL untuk diagnosis, bukan sumber dashboard. Dashboard tidak memakai file JSON, snapshot, data contoh, atau cache hasil.
 
 ### Kolom identitas dan pemilik hasil
 
@@ -135,13 +135,15 @@ Skema dan hubungan tabel ada di [`backend/src/db/schema.sql`](../backend/src/db/
 | --- | --- | --- |
 | `input_digest` | `BINARY(32)` | SHA-256 dari nilai JSON sumber yang sudah diurai. Urutan key dan spasi tidak mengubah digest. Urutan array, duplikat, tipe nilai, dan semua field sumber tetap dihitung. |
 | `processing_digest` | `BINARY(32)` | SHA-256 dari manifest logika hasil. Manifest itu memuat hash file ETL, versi Python, versi paket, versi skema, nama kolom, aturan, dan pemetaan kebangsaan manual. |
-| `result_run_id` | `CHAR(36)` | Rujukan ke run pemilik payload. `NULL` berarti run ini memiliki payloadnya sendiri. |
+| `result_run_id` | `CHAR(36)` | Rujukan legacy ke pemilik payload. Run baru membiarkannya NULL. Ketersediaan ditentukan juga oleh payload_deleted_at. |
+
+`payload_deleted_at DATETIME(6) NULL` menandai hasil yang sudah diganti, tanpa menghapus metadata run. Dua digest hanya berlaku untuk hasil legacy.
 
 Index `ix_runs_result_run_id` mempercepat pencarian pemilik. Check constraint `ck_run_result_not_self` melarang run menunjuk dirinya sendiri. Foreign key `fk_run_result_owner` mengaitkan kolom itu ke `runs.run_id`.
 
-Worker hanya memakai ulang hasil yang lengkap, pada bulan dan versi skema yang sama, dengan kedua digest yang cocok, dan dengan `result_run_id IS NULL`. Worker tetap membuat row `runs` baru dengan UUID baru. Row baru menunjuk pemilik payload melalui `result_run_id`. API baca menerima UUID baru, mencari pemilik, lalu membaca empat tabel hasil. Semua row, status, waktu, dan riwayat run tetap tersimpan.
+Worker aktif selalu mengambil dan menghitung ulang input. Publikasi baru menyimpan hasil, merekonsiliasi jumlah, menghapus payload lama bulan yang sama, menandai payload_deleted_at, dan mengganti versi aktif dalam satu penerbitan semua atau tidak sama sekali. Rujukan pemilik lintas bulan menggagalkan penerbitan. Metadata semua run tetap tersedia.
 
-Run lama tidak memiliki digest. Sistem tidak menebak digest dari hasil lama dan tidak memakai run lama untuk jalur penggunaan ulang. Migrasi menambah kolom, tetapi tidak mengisi nilai lama.
+Target normalisasi adalah 3NF pada inti relasional. JSON sumber/hasil, agregasi tersimpan, dan published_month memerlukan pengecualian yang dijelaskan. summaries memiliki indikasi ketergantungan parsial melalui summary_key; constraint belum menjamin kecocokan key dengan dimensi atau keunikan dimensi tersendiri. NULL pada summary menyatakan dimensi tidak berlaku. Nilai sumber tanpa maskapai/tanggal dapat tidak membentuk kelompok, sehingga jumlah kelompok tidak wajib sama dengan global. Seluruh database belum terbukti 3NF/BCNF. Pemecahan tabel memerlukan rancangan terpisah setelah audit ketergantungan.
 
 ## 5. C3: Komponen worker ETL
 
@@ -157,23 +159,19 @@ flowchart TB
         direction TB
         control["Component: Koordinator run<br/>worker.py<br/>Mengatur bulan, lock, run, urutan, dan hasil eksekusi"]
         ingest["Component: Pengambil dan penormal sumber<br/>ingest/hubnet_client.py, ingest/file_loader.py<br/>Mengambil bulanan dan menyiapkan bentuk data"]
-        fingerprint["Component: Sidik jari hasil<br/>fingerprints.py<br/>Digest masukan dan digest logika"]
         checks["Component: Pemeriksaan rekaman<br/>pipeline/rows.py dan domain/<br/>Aturan, dua penanda, serta duplikat"]
         report["Component: Penyusun ringkasan<br/>pipeline/reports.py dan domain/scorecard.py<br/>Skor, agregasi, dan hasil untuk dashboard"]
-        publish["Component: Penerbit hasil<br/>db/write.py<br/>Menyimpan, memakai ulang, atau mengganti versi"]
+        publish["Component: Penerbit hasil<br/>db/write.py<br/>Menyimpan dan mengganti hasil bulan sasaran"]
         trace["Component: Pencatat tindakan ETL<br/>etl_trace.py<br/>Merekam waktu tindakan ke artefak JSONL worker"]
-        control ~~~ fingerprint ~~~ ingest ~~~ checks ~~~ report ~~~ publish ~~~ trace
+        control ~~~ ingest ~~~ checks ~~~ report ~~~ publish ~~~ trace
     end
     cli -->|"Memulai CLI untuk bulan yang dipilih"| control
-    control -->|"Meminta digest logika. Panggilan Python"| fingerprint
     control -->|"Meminta sumber bulan dan normalisasi. Panggilan Python"| ingest
     ingest -->|"Meminta data bulanan melalui HTTP. Rincian layanan perlu diperiksa"| hubnet
-    control -->|"Meminta pencarian hasil lengkap dengan digest sama"| publish
     control -->|"Mengirim data ternormalisasi untuk diperiksa. Panggilan Python"| checks
     control -->|"Mengirim hasil pemeriksaan untuk diringkas. Panggilan Python"| report
     control -->|"Meminta penyimpanan status dan penerbitan hasil. Panggilan Python"| publish
     publish -->|"Koneksi MySQL: tulis, rekonsiliasi, dan terbitkan satu versi"| mysql
-    publish -->|"Koneksi MySQL: catat rujukan pemilik payload"| mysql
     control -->|"Mencatat durasi dan hasil tindakan ETL"| trace
 ```
 
@@ -181,25 +179,19 @@ flowchart TB
 
 | Komponen | Kode yang tersedia | Peran dalam target |
 | --- | --- | --- |
-| Koordinator pemeriksaan | [`worker.py`](../backend/src/worker.py), fungsi `run(month, ...)` dan CLI `_main`. | Menerima satu bulan dan `run_id` opsional, mengambil lock MySQL, membuat row run, lalu memanggil tahap ETL berurutan. Layanan pemicu ETL memulai CLI ini. |
-| Pengambil dan penyiap data | [`ingest/hubnet_client.py`](../backend/src/ingest/hubnet_client.py), [`ingest/file_loader.py`](../backend/src/ingest/file_loader.py). | Mengambil respons bulanan melalui HTTP, menata nama dan tipe kolom, lalu memastikan data dapat diperiksa. `file_loader.py` menyiapkan respons. Target tidak membaca file ekspor lokal. |
-| Sidik jari hasil | [`fingerprints.py`](../backend/src/fingerprints.py). | Menghitung digest masukan setelah parsing dan digest logika hasil dari daftar file, versi runtime, dan input semantik yang eksplisit. |
-| Pemeriksa baris | [`pipeline/rows.py`](../backend/src/pipeline/rows.py), [`domain/spec_rules.py`](../backend/src/domain/spec_rules.py), [`domain/labels.py`](../backend/src/domain/labels.py). | Menghasilkan penanda Kelengkapan dan Isi. Duplikat dihitung terpisah. Baris Tidak Lengkap tidak mendapat label Isi Valid. |
-| Penyusun ringkasan | [`pipeline/reports.py`](../backend/src/pipeline/reports.py), [`domain/scorecard.py`](../backend/src/domain/scorecard.py). | Menyusun skor, metrik, temuan, dan ringkasan untuk dashboard dengan aturan yang sudah ditetapkan. |
-| Penerbit hasil | [`db/write.py`](../backend/src/db/write.py). | Mencari hasil lengkap dengan digest sama, menulis hasil ke MySQL dalam batch, memeriksa jumlah, lalu menerbitkan versi secara utuh atau mencatat rujukan pemilik. |
-| Pencatat tindakan | [`etl_trace.py`](../backend/src/etl_trace.py), [`docs/runbook.md`](runbook.md). | Mencatat durasi dan hasil tindakan ETL ke trace JSONL. Trace tidak dibaca dashboard. |
+| Koordinator pemeriksaan | `worker.py`, fungsi `run(month, ...)` dan CLI `_main`. | Menerima satu bulan dan `run_id` opsional, mengambil lock MySQL, membuat row run, lalu memanggil tahap ETL berurutan. Layanan pemicu ETL memulai CLI ini. |
+| Pengambil dan penyiap data | `ingest/hubnet_client.py`, `ingest/file_loader.py`. | Mengambil respons bulanan melalui HTTP, menata nama dan tipe kolom, lalu memastikan data dapat diperiksa. `file_loader.py` menyiapkan respons. Target tidak membaca file ekspor lokal. |
+| Sidik jari hasil | `fingerprints.py`. | Alat legacy yang tetap tersedia, tetapi tidak dipanggil worker aktif. |
+| Pemeriksa baris | `pipeline/rows.py`, `domain/spec_rules.py`, `domain/labels.py`. | Menghasilkan penanda Kelengkapan dan Isi. Duplikat dihitung terpisah. Baris Tidak Lengkap tidak mendapat label Isi Valid. |
+| Penyusun ringkasan | `pipeline/reports.py`, `domain/scorecard.py`. | Menyusun skor, metrik, temuan, dan ringkasan untuk dashboard dengan aturan yang sudah ditetapkan. |
+| Penerbit hasil | `db/write.py`. | Menulis hasil penuh, memeriksa jumlah, menghapus payload lama bulan sasaran, dan menerbitkan versi secara utuh. |
+| Pencatat tindakan | `etl_trace.py`, `docs/runbook.md`. | Mencatat durasi dan hasil tindakan ETL ke trace JSONL. Trace tidak dibaca dashboard. |
 
 Komponen worker saling memanggil di dalam proses Python. Kode memakai pandas dan pycountry. Adapter pengembangan memakai HTTPX, mengirim HTTP POST dengan Basic Auth dan bulan. Perlu memeriksa apakah HUBNET asli menerima metode, alamat, autentikasi, dan bentuk data yang sama.
 
-### Urutan keputusan penggunaan ulang
+### Urutan penggantian hasil
 
-1. Worker mencatat `processing_digest` sebelum mengambil data.
-2. Worker mengambil data, lalu mencatat `input_digest`.
-3. Worker mencari run berhasil pada bulan dan versi skema yang sama dengan kedua digest yang cocok dan `result_run_id IS NULL`.
-4. Jika hasil ditemukan dan lengkap, worker memanggil `publish_reference`. Worker tidak memeriksa ulang baris.
-5. Jika hasil tidak ditemukan, worker menormalkan data, memeriksa baris, menyusun laporan, lalu memanggil `publish`.
-
-Pencarian memakai lock worker yang sama. Penerbitan rujukan memeriksa jumlah baris `flights` dan keberadaan ringkasan `global` sebelum menulis. Jika satu pemeriksaan gagal, worker tidak menulis rujukan.
+Worker mengambil satu bulan, menormalkan data, memvalidasi bulan, memeriksa baris, dan menyusun laporan. publish menulis empat tabel hasil pada UUID baru, memeriksa hitungan, menghapus payload lama bulan sasaran, memberi penanda penghapusan, dan mengganti versi aktif. Kegagalan sebelum commit membatalkan perubahan hasil. Pengunci MySQL tetap berlaku. UUID percobaan yang belum pasti direkonsiliasi sebelum run lain dibuat.
 
 ## 6. C3: API baca, penyaji halaman, dan layanan pemicu ETL
 
@@ -225,7 +217,7 @@ flowchart TB
     read -->|"Koneksi MySQL: SELECT versi, pemilik, dan hasil"| mysql
 ```
 
-Kode saat ini ada di [`api/app.py`](../backend/src/api/app.py), [`services/report_service.py`](../backend/src/services/report_service.py), [`db/read.py`](../backend/src/db/read.py), dan [`frontend/assets/js/app.js`](../frontend/assets/js/app.js). API baca hanya menyajikan JSON. Permintaan ke akar API memberi 404.
+Kode saat ini ada di `api/app.py`, `services/report_service.py`, `db/read.py`, dan `frontend/assets/js/app.js`. API baca hanya menyajikan JSON. Permintaan ke akar API memberi 404.
 
 ```mermaid
 flowchart TB
@@ -268,147 +260,69 @@ Pengikatan ke `run_id` menjaga satu tampilan tetap membaca versi yang sama saat 
 
 ## 7. C4 Code: fungsi utama
 
-Diagram berikut mengikuti fungsi yang benar-benar ada di kode. Label menyebut tanggung jawab dalam bahasa sehari-hari, lalu nama fungsi atau berkas. Panah “memanggil” menunjukkan panggilan fungsi. Panah “mengembalikan” menunjukkan hasilnya. Hubungan penjadwal ke CLI adalah rancangan target, bukan perilaku kode yang sudah diterapkan sepenuhnya.
+Diagram berikut mengikuti fungsi yang benar-benar ada di kode. Label menyebut tanggung jawab dalam bahasa sehari-hari, lalu nama fungsi atau berkas. Panah “memanggil” menunjukkan panggilan fungsi. Panah “mengembalikan” menunjukkan hasilnya. Hubungan penjadwal melalui kendali simulasi ke CLI diuji lokal; penempatan produksi tetap terbuka.
 
 ### 7.1 Worker: menerima bulan dan mengambil data
 
-Layanan pemicu ETL menjalankan perintah worker untuk satu bulan dan satu `run_id`. `main` membuka trace, lalu `_main` menyiapkan loader HUBNET dan memberikannya ke `run`. Worker meminta data bulanan, menata kolom, lalu memastikan datanya siap diperiksa. HTTP gagal, JSON kosong atau rusak, atau tanggal tidak dapat dibaca akan menggagalkan pemeriksaan.
+Task Scheduler menjalankan backend/dev/simulation.py tick. Kendali memilih satu bulan dan menyimpan UUID sebelum memanggil trigger_etl.execute. CLI mengirim POST /runs bertoken pada layanan api.etl_app, lalu memantau UUID yang sama. Layanan memulai worker.py --month YYYY-MM --hubnet --run-id UUID sebagai proses terpisah. Browser tidak mengirim token ini.
 
 ```mermaid
 flowchart TB
-%%{init: {"flowchart": {"nodeSpacing": 100, "rankSpacing": 120, "curve": "linear"}}}%%
-    etl["Memulai pemeriksaan bulanan<br/>Layanan pemicu ETL"]
-    main["Membuka catatan ETL dan menjalankan worker<br/>backend/src/worker.py<br/>::main"]
-    entry["Membaca --month, --hubnet, --run-id<br/>backend/src/worker.py<br/>::_main"]
-    run["Mengatur satu pemeriksaan<br/>backend/src/worker.py<br/>::run"]
-    load["Mengambil dan menyiapkan data bulan<br/>backend/src/worker.py<br/>::load_records, ::normalize_records"]
-    client["Meminta array JSON bulanan<br/>backend/src/ingest/<br/>hubnet_client.py::<br/>fetch_month"]
-    hubnet["Sumber penerbangan<br/>HUBNET asli. Rincian layanan perlu diperiksa"]
-    normalize["Menata nama kolom dan tipe<br/>backend/src/ingest/<br/>file_loader.py::<br/>normalize"]
-    ready["Memastikan data dapat diperiksa<br/>backend/src/ingest/<br/>file_loader.py::<br/>periksa_siap_diperiksa"]
-    frame["DataFrame siap diperiksa"]
-    etl -->|"Memulai worker.py<br/>--month YYYY-MM --hubnet --run-id UUID"| main
-    main -->|"Memanggil"| entry
-    entry -->|"Memberikan loader dan run_id"| run
-    run -->|"Memanggil load_records()"| load
-    load -->|"Memanggil"| client
-    client -->|"HTTP POST pada adapter saat ini. Kirim bulan"| hubnet
-    client -->|"Mengembalikan<br/>records"| load
-    load -->|"Memanggil"| normalize
-    normalize -->|"Mengembalikan<br/>frame"| load
-    load -->|"Memanggil"| ready
-    ready -->|"Mengembalikan<br/>frame siap"| load
-    load -->|"Mengembalikan<br/>frame"| run
-    frame -->|"Diterima oleh run untuk pemeriksaan"| run
+    task["Windows Task Scheduler"]
+    state["simulation.py: pilih bulan dan simpan UUID"]
+    cli["trigger_etl.execute: POST dan GET privat"]
+    service["api.etl_app: autentikasi dan subprocess"]
+    worker["worker._main dan run: lock serta lifecycle"]
+    source["hubnet_client.fetch_month: satu respons HTTP"]
+    normalize["file_loader.normalize dan periksa_siap_diperiksa"]
+    task -->|"Pemicu setiap lima menit"| state
+    state -->|"Bulan dan UUID tetap"| cli
+    cli -->|"HTTP privat dengan token"| service
+    service -->|"Mulai proses worker"| worker
+    worker -->|"Minta records bulanan"| source
+    source -->|"Kembalikan daftar sumber utuh"| worker
+    worker -->|"Normalisasi records"| normalize
+    normalize -->|"Kembalikan frame siap"| worker
 ```
 
-Kode memakai HTTPX untuk mengirim permintaan bulanan. Metode dan alamat pada adapter saat ini belum membuktikan bahwa HUBNET asli menerima permintaan yang sama. Sumber `--file` masih tersedia untuk pengembangan, tetapi bukan jalur target.
+### 7.2 Worker: memeriksa baris dan menyusun laporan
 
-### 7.2 Worker: menghitung digest dan memeriksa baris
-
-Setelah loader mengembalikan tabel, `run` menghitung digest logika sebelum mengambil data, lalu menghitung digest masukan setelah parsing. Worker mencari hasil yang dapat dipakai ulang. Jika tidak ada, `rows.build` membuat flag aturan, label Kelengkapan dan Isi, serta penanda duplikat. `reports.build` lalu menghitung skor, temuan, tren, dan insight.
+rows.build membangun CheckedRows melalui aturan, dua penanda, kebangsaan, dan duplikat. reports.build menyusun metrik, KPI, temuan, tren, serta insight. Pemeriksaan SHA-256 kesamaan sumber tidak menjadi tahap aktif.
 
 ```mermaid
 flowchart TB
-%%{init: {"flowchart": {"nodeSpacing": 120, "rankSpacing": 140, "curve": "linear"}}}%%
-    run["Mengatur urutan pemeriksaan<br/>backend/src/worker.py::run"]
-    process["Menghitung digest logika hasil<br/>backend/src/fingerprints.py::<br/>processing_digest"]
-    saveProcess["Menyimpan processing_digest<br/>backend/src/db/write.py::<br/>set_run_digests"]
-    frame["Tabel bulanan yang sudah disiapkan"]
-    input["Menghitung digest masukan<br/>backend/src/fingerprints.py::<br/>input_digest"]
-    saveInput["Menyimpan input_digest<br/>backend/src/db/write.py::<br/>set_run_digests"]
-    lookup["Mencari hasil lengkap dengan digest sama<br/>backend/src/db/write.py::<br/>find_reusable_result"]
-    reuse{"Hasil lengkap ditemukan?"}
-    reference["Menerbitkan rujukan pemilik payload<br/>backend/src/db/write.py::<br/>publish_reference"]
-    validate["Memeriksa bulan data<br/>backend/src/db/write.py::validate_month"]
-    rows["Membangun CheckedRows<br/>backend/src/pipeline/rows.py::build"]
-    rules["Memeriksa aturan dan rincian kebangsaan<br/>backend/src/domain/spec_rules.py::evaluate"]
-    labels["Menetapkan dua penanda<br/>backend/src/domain/labels.py::classify"]
-    duplicates["Menandai duplikat<br/>backend/src/domain/labels.py::duplicate_mask"]
-    checked["CheckedRows: frame, flags, nationalities"]
-    reports["Menyusun laporan<br/>backend/src/pipeline/reports.py::build"]
-    score["Menghitung scorecard dan metrik<br/>backend/src/domain/scorecard.py::build,<br/>global_metrics, daily,<br/>daily_by_airline"]
-    findings["Menyusun temuan dan baris Valid<br/>backend/src/domain/findings.py::build,<br/>build_valid"]
-    insights["Menyusun insight<br/>backend/src/domain/insights.py::build"]
-    report["Laporan lengkap untuk penerbit MySQL"]
-    run -->|"Sebelum mengambil data"| process
-    process -->|"Hasil digest"| saveProcess
-    frame -->|"Setelah parsing"| input
-    input -->|"Hasil digest"| saveInput
-    saveInput -->|"Memanggil"| lookup
-    lookup -->|"Mengembalikan kandidat"| reuse
-    reuse -->|"Ya: lewati pemeriksaan"| reference
-    reuse -->|"Tidak"| validate
-    validate -->|"Bulan sesuai"| rows
-    frame -->|"Masukan"| rows
-    rows -->|"Masukan: frame"| rules
-    rules -->|"Hasil: flags + nationalities"| rows
-    rows -->|"Masukan: flags"| labels
-    labels -->|"Hasil: flags berlabel"| rows
-    rows -->|"Masukan: frame"| duplicates
-    duplicates -->|"Hasil: mask DUP"| rows
-    rows -->|"Mengembalikan"| checked
-    checked -->|"Masukan"| reports
-    run -->|"Memanggil"| reports
-    reports -->|"Memanggil"| score
-    reports -->|"Memanggil"| findings
-    reports -->|"Memanggil"| insights
-    score -->|"Hasil metrik"| reports
-    findings -->|"Hasil temuan dan baris bersih"| reports
-    insights -->|"Hasil insight"| reports
-    reports -->|"Mengembalikan"| report
+    frame["Frame satu bulan"]
+    validate["write.validate_month"]
+    checks["rows.build: spec_rules dan labels"]
+    report["reports.build: scorecard, findings, insights"]
+    frame -->|"Periksa tanggal dan bulan"| validate
+    validate -->|"Frame sah untuk diperiksa"| checks
+    checks -->|"CheckedRows"| report
 ```
 
-`reports.build` juga menyusun KPI dan stempel isi sumber. Jika aturan atau penghitungan gagal, `run` tidak memanggil penerbit hasil. Nama fungsi pada diagram merujuk ke modul kode yang ditautkan pada tabel komponen worker.
+### 7.3 Worker: mengganti hasil bulanan di MySQL
 
-### 7.3 Worker: menerbitkan versi MySQL atau rujukan hasil
-
-`run` mengunci satu worker, menandai run, dan memperbarui tahap kemajuan. `publish` menulis baris dan ringkasan dalam satu transaksi MySQL, lalu mengganti versi aktif setelah jumlahnya cocok. `publish_reference` mencatat rujukan ke pemilik payload tanpa menulis ulang baris hasil. `COMMIT` mengesahkan seluruh perubahan. Jika terjadi kesalahan sebelum `COMMIT`, `ROLLBACK` membatalkan perubahan. Versi lama tetap aktif.
+publish memastikan lock serta status running, menyusun payload, menulis batch, dan merekonsiliasi hitungan. Penghapusan mengikuti foreign key pada flags, nationality_entries, flights, lalu summaries. Seluruh data hasil lama bulan sasaran diganti; row runs dan rujukan legacy tetap ada. Reader yang sudah memegang snapshot dapat menyelesaikan satu respons lama. Permintaan baru ke versi terhapus mendapat HTTP 410.
 
 ```mermaid
-flowchart LR
-    run["Mengatur run dan menangani galat<br/>backend/src/worker.py::run"]
-    lock["Mengunci satu worker<br/>backend/src/db/write.py::worker_lock"]
-    recover["Menandai run terputus<br/>backend/src/db/write.py::recover_interrupted"]
-    start["Membuat run_id berstatus running<br/>backend/src/db/write.py::start_run"]
-    notify["Meneruskan tahap melalui fungsi lokal notify(phase, pct)<br/>backend/src/worker.py::run"]
-    progress["Menyimpan tahap dan kemajuan<br/>backend/src/db/write.py::progress"]
-    publish["Menyiapkan penerbitan hasil penuh<br/>backend/src/db/write.py::publish"]
-    reference["Menyiapkan penerbitan rujukan<br/>backend/src/db/write.py::publish_reference"]
-    assertLock["Memastikan lock masih aktif<br/>backend/src/db/write.py::assert_lock"]
-    validMonth["Memastikan data sesuai bulan run<br/>backend/src/db/write.py::validate_month"]
-    payload["Menyusun payload tabel<br/>backend/src/db/write.py::payloads"]
-    rows[("MySQL: runs, flights, flags, nationality_entries, summaries")]
-    commit["Mengesahkan semua penulisan<br/>conn.commit()"]
-    rollback["Membatalkan penulisan yang belum disahkan<br/>conn.rollback()"]
-    failed["Menandai run gagal<br/>backend/src/db/write.py::fail_run"]
-    run -->|"Memasuki konteks lock"| lock
-    lock -->|"Memegang GET_LOCK selama run"| run
-    run -->|"Di dalam lock memulihkan run terputus"| recover
-    run -->|"Di dalam lock membuat run baru"| start
-    start -->|"Menyimpan identitas run"| rows
-    run -->|"Memanggil di awal/simpan dan memberikan ke rows.build/reports.build"| notify
-    notify -->|"Memanggil"| progress
-    progress -->|"UPDATE runs"| rows
-    run -->|"Setelah laporan selesai memanggil"| publish
-    run -->|"Jika hasil identik ditemukan memanggil"| reference
-    publish -->|"Memanggil sebelum menulis"| assertLock
-    publish -->|"Memeriksa frame sebelum menulis"| validMonth
-    publish -->|"Menyusun payload"| payload
-    payload -->|"Mengembalikan kelompok baris dan ringkasan"| publish
-    publish -->|"INSERT batch, rekonsiliasi, ganti status versi"| rows
-    reference -->|"Memeriksa pemilik, jumlah baris, dan ringkasan global"| rows
-    publish -->|"Berhasil"| commit
-    reference -->|"Berhasil"| commit
-    commit -->|"Versi baru menjadi published"| rows
-    publish -->|"Gagal"| rollback
-    reference -->|"Gagal"| rollback
-    rollback -->|"Meneruskan galat ke run"| run
-    run -->|"Jika run sudah dibuat dan tahap berikutnya gagal"| failed
-    failed -->|"Memperbarui status run"| rows
+flowchart TB
+    prepare["publish: validasi lock, status, bulan"]
+    insert["INSERT hasil baru dan periksa jumlah"]
+    owner["Periksa rujukan owner lintas bulan"]
+    replace["DELETE payload lama bulan sasaran"]
+    mark["Tandai payload_deleted_at dan ganti status aktif"]
+    commit["COMMIT: seluruh perubahan terlihat bersama"]
+    rollback["ROLLBACK: hasil aktif sebelumnya tetap"]
+    prepare -->|"Syarat terpenuhi"| insert
+    insert -->|"Jumlah cocok"| owner
+    owner -->|"Rujukan sah"| replace
+    replace -->|"Penghapusan selesai"| mark
+    mark -->|"Sahkan penerbitan"| commit
+    insert -->|"Gagal"| rollback
+    owner -->|"Tidak sah"| rollback
+    replace -->|"Gagal"| rollback
+    mark -->|"Gagal"| rollback
 ```
-
-Jika koneksi putus saat `COMMIT`, pemanggil belum tahu apakah MySQL menyelesaikan penulisan. Periksa `run_id` sebelum mencoba ulang. Kode penerbitan dan skema ada di [`db/write.py`](../backend/src/db/write.py) dan [`schema.sql`](../backend/src/db/schema.sql).
 
 ### 7.4 Worker: mencatat waktu tindakan
 
@@ -554,11 +468,11 @@ MySQL memisahkan penulisan ETL dari pembacaan dashboard. Worker menyiapkan hasil
 | Token salah atau kosong | Layanan menjawab 401. Jika token belum dikonfigurasi, layanan menjawab 503. CLI tidak membuat run. |
 | Worker lain memegang lock | Layanan menjawab 409 dan `run_id` baru tidak memiliki row. Tunggu run yang berjalan. Jangan membuat UUID baru secara buta. |
 | Worker tidak mengonfirmasi dalam batas waktu | Layanan menjawab 504. Periksa `run_id` sebelum mencoba ulang. Worker tidak dibatalkan oleh batas waktu itu. |
-| Penulisan gagal sebelum `COMMIT` | MySQL membatalkan perubahan yang belum disahkan. Versi lama tetap tersedia. Dasar: [`db/write.py`](../backend/src/db/write.py). |
+| Penulisan gagal sebelum `COMMIT` | MySQL membatalkan perubahan yang belum disahkan. Versi lama tetap tersedia. Dasar: `db/write.py`. |
 | Sambungan putus saat `COMMIT` | Periksa status dengan `run_id`. Jangan menebak apakah hasil sudah terbit. |
 | Digest cocok tetapi hasil pemilik tidak lengkap | `publish_reference` menolak rujukan. Worker menandai run gagal. Tidak ada rujukan yang diterbitkan. |
 | Digest tidak cocok | Worker memeriksa ulang seluruh data dan menerbitkan hasil penuh. Tidak ada penggunaan ulang. |
-| Worker menerbitkan versi saat pengguna membaca | Pasangan `month` dan `run_id` menjaga permintaan tetap membaca versi yang sama. Versi lama tidak dihapus. |
+| Worker menerbitkan versi saat pengguna membaca | Pasangan `month` dan `run_id` menjaga permintaan tetap membaca versi yang sama. Payload lama bulan yang diganti dihapus bersama publikasi; request berikutnya ke versi itu mendapat HTTP 410 dan tombol Muat hasil terbaru. |
 | Belum ada hasil untuk bulan yang dipilih | API dan dashboard menampilkan keadaan belum tersedia. Jangan membuat data contoh atau membaca snapshot. |
 | Penjadwal memulai dua pekerjaan bersamaan | Uji lock MySQL, pemilihan bulan, dan status run pada penjadwal serta mesin target. Diagram saja tidak membuktikan perilaku ini. |
 | Container dimulai ulang | Hasil MySQL dan trace yang dibutuhkan harus tetap ada. Cara menyimpan data persisten belum diputuskan. |
@@ -570,13 +484,13 @@ Verifikasi harus mencakup jalur HUBNET melalui HTTP, worker, MySQL, API baca, da
 | Status | Hal | Yang perlu dilakukan |
 | --- | --- | --- |
 | Perlu diperiksa | Layanan HUBNET asli: alamat, metode HTTP, autentikasi, bentuk dan kelengkapan respons, serta aturan kirim ulang. | Cocokkan adapter dengan dokumentasi dan akses resmi. |
-| Belum diputuskan | Migrasi schema kerja: kapan menambah kolom digest dan owner pada database kerja. | Ikuti prosedur backup, clone, dan rollback di [runbook](runbook.md). Jangan jalankan worker baru sebelum migrasi selesai. |
+| Belum diputuskan | Migrasi schema kerja: kapan menambah kolom digest dan owner pada database kerja. | Ikuti prosedur backup, clone, dan rollback di `runbook`. Jangan jalankan worker baru sebelum migrasi selesai. |
 | Belum diputuskan | Konsolidasi payload lama: apakah payload identik boleh dihapus setelah perbandingan bertipe. | Tinjau rencana `migrate_results.py` tanpa flag apply, lalu setujui atau tolak penghapusan payload. |
 | Belum diputuskan | Penjadwal produksi: produk, interval, zona waktu, bulan yang dipilih, coba ulang, dan pekerjaan yang terlewat. | Minta keputusan pemilik operasi. |
 | Belum diputuskan | Host, jaringan, TLS, Docker/container, serta cara penjadwal memanggil CLI. | Tentukan lingkungan penerapan dan batas mesin. |
 | Belum diputuskan | Lokasi MySQL, penyimpanan persisten, backup, pemulihan, dan tempat menyimpan trace. | Tentukan pemilik, cara pemulihan, dan masa simpan trace. |
 | Belum diputuskan | Siapa yang dapat membaca hasil atau mengelola operasi. | Tentukan hak akses dan pemilik operasi. Dua aktor pada C1 tidak menetapkan model akses. |
-| Belum diputuskan | Cara halaman terbuka beralih ke versi terbaru. | Tentukan perilaku saat worker menerbitkan run baru. |
+| Sudah ada | Pemulihan versi terhapus. | HTTP 410 membersihkan tampilan dan menyediakan tindakan Muat hasil terbaru. |
 | Direncanakan | Uji sasaran muat kurang dari 10 detik saat ETL dan pengguna berjalan bersamaan. | Sepakati mesin, data uji, jumlah pengguna, dan batas pengukuran. |
 
 Rancangan ini tidak menetapkan antrean pesan, cache, penyedia cloud, atau layanan identitas baru.
@@ -589,7 +503,7 @@ Rancangan ini tidak menetapkan antrean pesan, cache, penyedia cloud, atau layana
 | Sumber HTTP | Fake HUBNET menyajikan file ekspor untuk pengujian pengembangan. | HUBNET asli menjadi sumber luar. Rincian layanan perlu diperiksa. |
 | Penyajian halaman | Server berkas statis terpisah mengirim `frontend/`. API baca tidak menyajikan halaman. | Cara penyajian produksi belum diputuskan. API baca tetap hanya JSON. |
 | Hasil dan pembacaan | Worker menulis MySQL. API membaca `db/read.py`. Browser memakai bulan dan `run_id`. | Jalur ini dipakai. Penempatan dan uji penerapan masih diperlukan. |
-| Penggunaan ulang hasil | Worker memakai digest dan `result_run_id` untuk hasil identik. Schema kerja belum dimigrasi. | Jalur ini dipakai setelah migrasi disetujui dan diuji pada clone. |
+| Penggunaan ulang hasil | Worker selalu menghitung ulang. Kolom digest/owner hanya untuk kompatibilitas legacy. | Penggantian mempertahankan metadata run; migrasi penanda membutuhkan backup dan uji restore. |
 | Container dan penjadwal | Penerapan container dan penjadwal produksi belum tersedia. | Docker/container menjadi sasaran. Produk penjadwal dan host belum diputuskan. |
 
 Dokumen ini menjelaskan rancangan target. Kode saat ini belum mencerminkan semua pilihan target.

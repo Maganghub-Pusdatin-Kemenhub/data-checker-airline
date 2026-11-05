@@ -369,7 +369,7 @@ class ReadCursor:
 
 class ReadConn:
     def __init__(self, responses):
-        self.cursor_value = ReadCursor(responses)
+        self.cursor_value = ReadCursor([(*row, None) if row else row for row in responses])
         self.closed = False
     def cursor(self): return self.cursor_value
     def close(self): self.closed = True

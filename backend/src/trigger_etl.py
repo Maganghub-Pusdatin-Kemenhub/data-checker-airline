@@ -5,10 +5,9 @@ import math
 import time
 from uuid import uuid4
 
-import httpx
-
 import config
-from worker import parse_month
+import httpx
+from worker import parse_month, parse_run_id
 
 
 def _positive_seconds(value):
@@ -54,11 +53,11 @@ def _remaining_request_timeout(deadline):
     return min(config.ETL_REQUEST_TIMEOUT_SECONDS, remaining)
 
 
-def execute(month, timeout_seconds=None, client_factory=httpx.Client):
+def execute(month, timeout_seconds=None, client_factory=httpx.Client, run_id=None):
     if not config.ETL_CONTROL_TOKEN:
         print("ETL_CONTROL_TOKEN belum dikonfigurasi.")
         return 2
-    run_id = str(uuid4())
+    run_id = parse_run_id(run_id) if run_id else str(uuid4())
     print(f"run_id={run_id}", flush=True)
     deadline = time.monotonic() + (timeout_seconds or config.ETL_RUN_TIMEOUT_SECONDS)
     headers = {"Authorization": f"Bearer {config.ETL_CONTROL_TOKEN}"}
@@ -179,8 +178,9 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Mulai dan pantau satu ETL bulanan melalui layanan ETL privat.")
     parser.add_argument("--month", required=True, type=parse_month)
     parser.add_argument("--timeout-seconds", type=_positive_seconds)
+    parser.add_argument("--run-id", type=parse_run_id)
     args = parser.parse_args(argv)
-    return execute(args.month.strftime("%Y-%m"), timeout_seconds=args.timeout_seconds)
+    return execute(args.month.strftime("%Y-%m"), timeout_seconds=args.timeout_seconds, run_id=args.run_id)
 
 
 if __name__ == "__main__":
