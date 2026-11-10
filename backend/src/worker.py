@@ -6,10 +6,10 @@ import subprocess
 import sys
 from datetime import datetime
 from pathlib import Path
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import config
-from db import connection, write
+from db import connection, split, write
 from etl_trace import TimedConnection, Trace, action, current, span
 from ingest import file_loader, hubnet_client
 from pipeline import reports, rows
@@ -24,15 +24,22 @@ def run(month, load_frame=None, source="file", connect=connection.connect, run_i
         raise TypeError("A frame loader or raw-record loader is required.")
     if load_records is not None and not callable(normalize_records):
         raise TypeError("normalize_records must be callable with load_records.")
+    split_mode = connection.split_enabled()
     with span("mysql.connect"):
-        conn = connect()
+        conn = connect("check") if split_mode else connect()
         if current():
             conn = TimedConnection(conn)
     requested_run_id = run_id
     run_id = None
     try:
         with write.worker_lock(conn):
-            if requested_run_id is not None:
+            if split_mode:
+                run_id = requested_run_id or str(uuid4())
+                if current():
+                    current().run_id = run_id
+                storage_id = UUID(run_id).bytes
+                split.begin(conn, storage_id, month, source)
+            elif requested_run_id is not None:
                 existing = write.get_run(conn, requested_run_id)
                 if existing is not None:
                     if existing["month"] != month.strftime("%Y-%m"):
@@ -45,17 +52,21 @@ def run(month, load_frame=None, source="file", connect=connection.connect, run_i
                     if current():
                         current().run_id = requested_run_id
                     raise write.RunAlreadyExists(existing)
-            write.recover_interrupted(conn)
-            if requested_run_id is None:
-                run_id = write.start_run(conn, month, source)
-            else:
-                run_id = write.start_run(conn, month, source, requested_run_id)
+            if not split_mode:
+                write.recover_interrupted(conn)
+                if requested_run_id is None:
+                    run_id = write.start_run(conn, month, source)
+                else:
+                    run_id = write.start_run(conn, month, source, requested_run_id)
             if current():
                 current().run_id = run_id
             try:
                 print(f"Started run: {run_id}", file=sys.stderr, flush=True)
                 def notify(phase, pct):
-                    write.progress(conn, run_id, phase, pct)
+                    if split_mode:
+                        split.progress(conn, storage_id, phase, pct)
+                    else:
+                        write.progress(conn, run_id, phase, pct)
                 notify("Memuat sumber", 5)
                 if load_records is not None:
                     records = load_records()
@@ -67,12 +78,20 @@ def run(month, load_frame=None, source="file", connect=connection.connect, run_i
                 checked = rows.build(frame, notify)
                 report = reports.build(checked, notify)
                 notify("Menyimpan hasil", 90)
-                write.publish(conn, run_id, checked, report)
+                if split_mode:
+                    split.prepare(conn, storage_id, checked, report)
+                    split.mirror(conn, storage_id)
+                    split.deliver(conn, storage_id)
+                else:
+                    write.publish(conn, run_id, checked, report)
                 return run_id
             except BaseException as exc:
                 try:
                     # Store only the exception class: source/driver messages may contain secrets.
-                    write.fail_run(conn, run_id, type(exc).__name__)
+                    if split_mode:
+                        split.fail(conn, storage_id, type(exc).__name__)
+                    else:
+                        write.fail_run(conn, run_id, type(exc).__name__)
                 except Exception:
                     pass  # Recovery under the next lock will identify interrupted runs.
                 raise

@@ -284,3 +284,15 @@ Status komponen, keputusan yang masih terbuka, kebijakan penyimpanan versi, dan 
 Task Scheduler memanggil `backend/dev/simulation.py tick`. Kendali menyimpan konfigurasi dan posisi di `backend/results/simulation/`, terpisah dari data dashboard. Mode rotate memproses daftar bulan dari paling lama dan berulang. Mode latest memakai bulan terbesar pada sumber, bukan tanggal laptop. Mode custom memakai satu bulan yang sudah dipetakan. Setiap pemicu menjalankan paling banyak satu bulan. Perubahan mode berlaku setelah percobaan tertunda selesai; memilih rotate mengembalikan posisi ke bulan tertua.
 
 UUID disimpan sebelum permintaan HTTP. Koneksi tidak pasti mempertahankan UUID; status gagal melepas UUID dan mencoba bulan yang sama pada interval berikutnya. Status published atau superseded membuktikan percobaan pernah berhasil dan memajukan posisi. Tidak ada antrean pemicu tertinggal. Pengunci worker dan larangan instance scheduler bertumpuk tetap berlaku. Penghentian menonaktifkan pemicu berikutnya dan membiarkan worker aktif selesai. Perintah operasi dimiliki runbook.
+
+## Mode uji dengan dua instance MySQL
+
+Database pemeriksaan menyimpan dokumen masukan yang digunakan pipeline dan hasil lengkap. Database dashboard menyimpan data yang dibutuhkan oleh seluruh rute baca. API hanya terhubung ke database dashboard. Pengguna dapat membaca hasil yang sudah terbit ketika instance pemeriksaan berhenti.
+
+`backend/src/db/check_schema.sql` menyimpan lima tabel pemeriksaan dengan UUID biner. `flights.row_result` berisi penanda format satu byte dan dokumen JSON UTF-8 yang dikompresi dengan gzip. `record_payload` tetap JSON dan berisi dokumen setelah pemuatan serta normalisasi awal. Bentuk UUID pada HTTP tetap string.
+
+`backend/src/db/read_schema.sql` menyimpan `runs`, `summaries`, `flight_list`, `flight_details`, dan `duplicate_groups`. Query daftar mencari pada kolom teks tersimpan dan memakai urutan yang dihitung dari aturan urutan lama. Detail ditambahkan melalui satu query per halaman teknis. Anggota kelompok duplikat disimpan bersama menurut versi. Ringkasan di kedua database memakai `ck_summary_key`.
+
+Worker menyimpan payload dan penanda `ready` dalam satu transaksi pemeriksaan. Dalam transaksi dashboard, worker menghapus payload lama pada bulan sasaran, memasukkan payload baru, lalu mengesahkan versi baru. Jumlah baris diverifikasi sebelum commit. Identitas dan hash proyeksi disimpan bersama hasil terbit. Setelah publikasi dikonfirmasi, worker mengesahkan status dan membersihkan payload lama di database pemeriksaan.
+
+Jika pengiriman terputus, worker yang berikutnya memeriksa UUID dan hash versi terbit dengan memegang pengunci. Status `ready` dipertahankan untuk pengiriman ulang hasil yang sama. Permintaan baru tetap menghitung ulang input. Pembacaan terikat pada pasangan bulan dan UUID. Versi yang diganti tetap menghasilkan HTTP 410. Kontrak mode ini bersifat pengembangan sampai syarat uji dan penerapan disetujui.

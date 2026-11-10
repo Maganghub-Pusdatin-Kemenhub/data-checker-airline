@@ -280,3 +280,49 @@ Prioritas semua worker adalah Normal (nilai Windows 32). Sampel CPU masing-masin
 API Agustus pada kedua run memberi skor 85,1; kelengkapan 82,5; kesesuaian 73,2; kewajaran 87,4; serta keunikan 97,3. Nilai ini berbeda dari ledger historis 13 Oktober untuk skor dan kewajaran. Payload sebelum reset dan hasil baru cocok, sehingga selisih tersebut sudah ada sebelum uji ini. Penyebab selisih ledger belum diperiksa dalam pekerjaan ini.
 
 Bukti lokal berada dalam direktori backup yang sama: `verification.json`, `before.json`, `restored.json`, `api-comparison.json`, `reset-receipt.json`, `readiness.json`, `runs/1/` sampai `runs/4/`, `final-verification.json`, `browser-*.json`, `summary.json`, serta `evidence-index.md`. Trace worker asli berada di `backend/results/etl-traces/`; salinannya ada pada setiap folder run. Keputusan pengawasan tersimpan dalam `sentinel-history.json`. Direktori results tidak dilacak Git dan tidak menjadi sumber dashboard.
+
+## 11. Uji pemisahan MySQL
+
+1. Siapkan dua proses MySQL 8.4 dengan direktori data dan port terpisah. Contoh port lokal adalah 13307 untuk pemeriksaan dan 13308 untuk dashboard. Gunakan alamat loopback untuk uji lokal.
+2. Buat dua database kosong. Terapkan `backend/src/db/check_schema.sql` pada database pemeriksaan dan `backend/src/db/read_schema.sql` pada database dashboard.
+3. Siapkan akun pemeriksaan dan akun penerbit dengan hak `SELECT, INSERT, UPDATE, DELETE` pada database masing-masing. Siapkan akun API dengan hak `SELECT` pada database dashboard.
+4. Isi `CHECK_DB_*`, `READ_DB_*`, dan `READ_DB_WRITER_*` mengikuti `backend/.env.example`. Simpan koneksi database lama sebagai `MYSQL_*` untuk migrasi dan pembandingan.
+5. Hentikan penulisan pada salinan lama. Jalankan migrasi dengan kedua tujuan kosong.
+
+```powershell
+$env:PYTHONPATH = "backend/src"
+python -m db.split_migration
+```
+
+Migrasi membaca sumber dalam snapshot baca-saja dan mempertahankan UUID serta nomor baris. Setiap database tujuan punya commit sendiri. Jika migrasi gagal setelah salah satu commit, pertahankan salinan untuk diagnosis dan pilih dua tujuan kosong sebelum mengulang.
+
+6. Jalankan `start-local.ps1` dengan pemetaan sumber bulanan yang sesuai. Launcher memeriksa ketiga akun dan identitas kedua instance.
+7. Bandingkan overview, hasil filter, urutan, pagination, mode teknis, dan detail terhadap salinan lama. Jalankan satu bulan menggunakan CLI seperti pada bagian 5.
+8. Pada instance uji, matikan proses MySQL pemeriksaan. Ulangi baca dashboard dan periksa hasil pada versi yang sama. Hidupkan kembali proses pemeriksaan.
+9. Jika pengiriman belum selesai, jalankan kembali CLI untuk bulan dan UUID yang sama. Periksa status dan trace sebelum memulai run baru.
+
+Trace `db.split.prepare` mencakup penyimpanan hasil pemeriksaan. `db.split.project` mengukur pembentukan data dashboard. `db.split.dashboard.commit` dan `db.split.check.finalize` menandai pengesahan hasil dan penyelesaian retensi.
+
+Untuk memulihkan database dashboard, siapkan database dashboard kosong pada instance tujuan. Arahkan `READ_DB_*` ke tujuan tersebut. Jalankan `python -m db.split_migration --rebuild-dashboard` dengan `PYTHONPATH` seperti di atas. Periksa API sebelum membuka akses pengguna. Jika ada hasil berstatus `ready`, lanjutkan pengiriman dengan UUID yang sama setelah pemulihan selesai.
+
+### Hasil uji lokal 10 November 2026
+
+Lima pasangan uji memakai input Juni, Juli, dan Agustus, 10 pengguna simulasi, dan satu ETL per percobaan. MySQL 8.4.13 memakai buffer pool 128 MiB pada baseline dan 64 MiB per instance pada rancangan terpisah. Penggunaan RAM proses diukur terpisah.
+
+| Metrik saat ETL | Baseline | Dua instance | Perubahan |
+| --- | ---: | ---: | ---: |
+| p95 daftar | 1.659 ms | 1.377 ms | -17,0% |
+| p95 pencarian | 1.457 ms | 1.363 ms | -6,4% |
+| p95 overview | 1.343 ms | 1.422 ms | +5,9% |
+| p95 detail | 1.099 ms | 1.087 ms | -1,1% |
+| Median ETL dari permintaan HTTP sumber sampai commit publikasi | 74,78 s | 83,76 s | +12,0% |
+
+Pada pengukuran akhir, data dan indeks baseline memakai sekitar 681 MiB. Database pemeriksaan memakai 521 MiB dan database dashboard 333 MiB. Total baru sekitar 854 MiB. Puncak ukuran berkas tabel naik dari 721 MiB menjadi 963 MiB. Angka ini mencakup database uji, dengan log dan backup dihitung terpisah.
+
+Backup logis gzip memakai 42,8 MiB pada baseline dan 103,6 MiB untuk kedua database baru. Ruang redo yang dicadangkan naik dari 100 MiB menjadi 200 MiB. Berkas undo memakai 208 MiB pada baseline dan 192 MiB untuk kedua database baru. Puncak RAM proses MySQL naik dari 695 MiB menjadi 1.228 MiB meski alokasi buffer pool sama. Pengujian memakai konfigurasi buffer pool setara tanpa batas RAM pada tingkat sistem operasi.
+
+Perbandingan respons HTTP lulus pada 165 kasus. Browser tetap membuka overview, enam tab temuan, filter maskapai, pencarian, pagination, mode teknis, dan detail ketika MySQL pemeriksaan berhenti. Injeksi gangguan sebelum commit, saat konfirmasi commit hilang, dan sesudah commit dashboard berhasil dipulihkan dengan UUID yang sama. HTTP 410 pada versi lama tetap muncul saat versi diganti.
+
+Seluruh 187.825 detail hasil untuk Juni, Juli, dan Agustus cocok setelah disusun kembali dari tabel dashboard. Hash isi penerbangan, kewarganegaraan, flag, dan ringkasan juga cocok. Pembangunan ulang database dashboard kosong dari database pemeriksaan menghasilkan overview dan daftar teknis yang sama pada salinan uji pemulihan.
+
+Syarat percepatan daftar, pencarian, dan durasi ETL belum terpenuhi. Lanjutkan uji dengan memisahkan biaya membuka koneksi SQL dari biaya query pencarian. Profilkan pembentukan dan penulisan proyeksi dashboard agar pekerjaan yang sama tidak diulang pada jalur publikasi normal. Ulangi pembandingan sebelum mengalihkan database kerja.

@@ -16,7 +16,7 @@ from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import JSONResponse
 
 import config
-from db import connection, read, write
+from db import connection, read, split, write
 from worker import parse_month
 
 
@@ -73,6 +73,9 @@ def _status(run_id):
 
 def _recover_interrupted_if_idle(run_id):
     """Only recover running rows after obtaining the database-wide worker lock."""
+    if connection.split_enabled():
+        _recover_all_if_idle()
+        return
     conn = connection.connect()
     try:
         try:
@@ -90,10 +93,14 @@ def _recover_all_if_idle():
     """On service restart, mark abandoned running rows only if no worker owns the lock."""
     conn = None
     try:
-        conn = connection.connect()
+        split_mode = connection.split_enabled()
+        conn = connection.connect("check") if split_mode else connection.connect()
         try:
             with write.worker_lock(conn):
-                write.recover_interrupted(conn)
+                if split_mode:
+                    split.reconcile_abandoned(conn)
+                else:
+                    write.recover_interrupted(conn)
         except write.WorkerBusy:
             return
     except (mysql.connector.Error, ValueError):

@@ -1,6 +1,7 @@
 """Read only the latest published MySQL run for the dashboard API."""
 
 import json
+from uuid import UUID
 
 from db import connection
 from etl_trace import TimedConnection, current, span
@@ -8,7 +9,7 @@ from etl_trace import TimedConnection, current, span
 
 def _connect():
     with span("read.mysql.connect"):
-        conn = connection.connect()
+        conn = connection.connect('read') if connection.split_enabled() else connection.connect()
         conn.start_transaction(isolation_level="REPEATABLE READ", consistent_snapshot=True, readonly=True)
         return TimedConnection(conn) if current() else conn
 
@@ -29,6 +30,14 @@ def _json(value):
     return json.loads(value) if isinstance(value, (str, bytes)) else value
 
 
+def _public_id(value):
+    return str(UUID(bytes=bytes(value))) if isinstance(value, (bytes, bytearray)) else value
+
+
+def _storage_id(value):
+    return UUID(value).bytes if connection.split_enabled() else value
+
+
 def _month(value):
     from datetime import datetime
     if value is None:
@@ -46,7 +55,6 @@ def _select_run(conn, month=None, run_id=None):
     month = _month(month)
     clauses, params = ["status='published'"], []
     if run_id:
-        from uuid import UUID
         try:
             run_id = str(UUID(run_id))
         except ValueError as exc:
@@ -54,7 +62,7 @@ def _select_run(conn, month=None, run_id=None):
         if month is None:
             raise InvalidQuery("month wajib ketika run_id diisi.")
         clauses = ["status IN ('published','superseded')", "run_id=%s"]
-        params.append(run_id)
+        params.append(_storage_id(run_id))
     if month:
         clauses.append("period_month=%s")
         params.append(month)
@@ -86,7 +94,7 @@ def _select_run(conn, month=None, run_id=None):
             raise MissingReport("Rujukan hasil run tidak sah.")
         if owner_deleted is not None:
             raise ReplacedReport("Hasil pemilik versi ini sudah diganti.")
-    return {"run_id": requested_id, "month": requested_month,
+    return {"run_id": _public_id(requested_id), "month": requested_month,
             "published_at": published_at.isoformat() if published_at else None,
             "source_stamp": source_stamp, "_data_run_id": owner_id}
 
@@ -101,7 +109,7 @@ def months():
     try:
         with conn.cursor() as cur:
             cur.execute("SELECT period_month,run_id,published_at FROM runs WHERE status='published' ORDER BY period_month DESC")
-            result = [{"month": r[0].strftime("%Y-%m"), "run_id": r[1],
+            result = [{"month": r[0].strftime("%Y-%m"), "run_id": _public_id(r[1]),
                        "published_at": r[2].isoformat()} for r in cur.fetchall()]
         return {"months": result, "default_month": result[0]["month"] if result else None}
     finally:
@@ -163,16 +171,37 @@ def overview(month, run_id=None):
     return {key: report.get(key) for key in ("meta", "kpis", "metrics", "daily", "scorecard", "insights")}
 
 
+def _details(cur, run_id, rows):
+    if not rows:
+        return
+    placeholders = ",".join(["%s"] * len(rows))
+    cur.execute(f"""SELECT f.row_no,d.technical,g.members FROM flight_list f
+        LEFT JOIN flight_details d ON d.run_id=f.run_id AND d.row_no=f.row_no
+        LEFT JOIN duplicate_groups g ON g.run_id=f.run_id AND g.group_id=f.group_id
+        WHERE f.run_id=%s AND f.row_no IN ({placeholders})""", (run_id, *rows))
+    for number, technical, members in cur.fetchall():
+        if technical is not None:
+            rows[number]["teknis"] = _json(technical)
+        if members is not None:
+            rows[number]["dup"]["anggota"] = _json(members)
+
+
 def flight(row_no, month, run_id):
     conn = _connect()
     try:
         meta = _select_run(conn, month, run_id)
+        storage_id = meta["_data_run_id"]
+        split_mode = connection.split_enabled()
+        projection = "list_payload FROM flight_list" if split_mode else "row_result FROM flights"
         with conn.cursor() as cur:
-            cur.execute("SELECT row_result FROM flights WHERE run_id=%s AND row_no=%s", (meta["_data_run_id"], row_no))
+            cur.execute(f"SELECT {projection} WHERE run_id=%s AND row_no=%s", (storage_id, row_no))
             row = cur.fetchone()
-        if not row:
-            raise MissingReport("Rekaman tidak ditemukan pada versi ini.")
-        return {**_json(row[0]), "row_no": row_no, "meta": _public_meta(meta)}
+            if not row:
+                raise MissingReport("Rekaman tidak ditemukan pada versi ini.")
+            payload = _json(row[0])
+            if split_mode:
+                _details(cur, storage_id, {row_no: payload})
+        return {**payload, "row_no": row_no, "meta": _public_meta(meta)}
     finally:
         conn.close()
 
@@ -204,11 +233,14 @@ def findings(mark=None, airline=None, q=None, from_date=None, to_date=None, offs
         if airline and airline != "Semua Maskapai":
             clauses.append("airline_code=%s")
             params.append(airline)
+        split_mode = connection.split_enabled()
+        table = 'flight_list' if split_mode else 'flights'
         if q and q.strip():
             fields = ("title", "route", "airline")
-            clauses.append("(" + " OR ".join(
-                f"LOWER(JSON_UNQUOTE(JSON_EXTRACT(row_result,'$.{field}'))) LIKE %s ESCAPE '!'"
-                for field in fields) + ")")
+            expressions = [f"search_{field} COLLATE utf8mb4_bin" if split_mode else
+                           f"LOWER(JSON_UNQUOTE(JSON_EXTRACT(row_result,'$.{field}')))"
+                           for field in fields]
+            clauses.append("(" + " OR ".join(f"{expr} LIKE %s ESCAPE '!'" for expr in expressions) + ")")
             pattern = "%" + q.strip().lower().replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%"
             params.extend([pattern] * len(fields))
         if from_date:
@@ -219,15 +251,20 @@ def findings(mark=None, airline=None, q=None, from_date=None, to_date=None, offs
             params.append(to_date)
         where = " AND ".join(clauses)
         with conn.cursor() as cur:
-            cur.execute(f"SELECT COUNT(*) FROM flights WHERE {where}", tuple(params))
+            cur.execute(f"SELECT COUNT(*) FROM {table} WHERE {where}", tuple(params))
             total = cur.fetchone()[0]
             if total and offset >= total:
                 offset = max(0, total - limit)
             projection = "row_result" if view == "technical" else "JSON_REMOVE(row_result,'$.teknis','$.dup.anggota')"
-            cur.execute(f"""SELECT row_no, {projection} FROM flights WHERE {where}
-                ORDER BY flight_date IS NULL, flight_date, source_id IS NULL, source_id, row_no LIMIT %s OFFSET %s""",
-                tuple(params) + (limit, offset))
-            result = [{**_json(row[1]), "row_no": row[0]} for row in cur.fetchall()]
+            order = "flight_date IS NULL, flight_date, source_id IS NULL, source_id, row_no"
+            if split_mode:
+                projection, order = "list_payload", "sort_order"
+            cur.execute(f"""SELECT row_no, {projection} FROM {table} WHERE {where}
+                ORDER BY {order} LIMIT %s OFFSET %s""", tuple(params) + (limit, offset))
+            page = {number: _json(payload) for number, payload in cur.fetchall()}
+            if split_mode and view == "technical":
+                _details(cur, run_id, page)
+            result = [{**payload, "row_no": number} for number, payload in page.items()]
         return {"meta": _public_meta(meta), "rows": result, "total": total, "offset": min(offset, total),
                 "limit": limit, "pages": (total + limit - 1) // limit if total else 0}
     finally:
@@ -238,19 +275,19 @@ def run_status(month=None, run_id=None):
     requested = _month(month)
     canonical_id = None
     if run_id is not None:
-        from uuid import UUID
         try:
             canonical_id = str(UUID(str(run_id)))
         except (TypeError, ValueError, AttributeError) as exc:
             raise InvalidQuery("run_id harus UUID.") from exc
     conn = _connect()
     try:
+        updated = ",status_updated_at" if connection.split_enabled() else ""
         with conn.cursor() as cur:
             if canonical_id is not None:
-                cur.execute("""SELECT run_id,period_month,status,phase,progress_pct,error_message,payload_deleted_at
-                    FROM runs WHERE run_id=%s""", (canonical_id,))
+                cur.execute(f"""SELECT run_id,period_month,status,phase,progress_pct,error_message,payload_deleted_at{updated}
+                    FROM runs WHERE run_id=%s""", (_storage_id(canonical_id),))
             else:
-                cur.execute("""SELECT run_id,period_month,status,phase,progress_pct,error_message,payload_deleted_at FROM runs
+                cur.execute(f"""SELECT run_id,period_month,status,phase,progress_pct,error_message,payload_deleted_at{updated} FROM runs
                     WHERE (%s IS NULL OR period_month=%s) ORDER BY started_at DESC,run_id DESC LIMIT 1""",
                     (requested, requested))
             row = cur.fetchone()
@@ -262,11 +299,14 @@ def run_status(month=None, run_id=None):
         return {"running": False, "pct": 0, "fase": "", "run_id": None,
                 "error": None, "status": None, "result_available": False,
                 "month": requested.strftime("%Y-%m") if requested else None}
-    result_id, period_month, status, phase, pct, error, deleted_at = row
+    result_id, period_month, status, phase, pct, error, deleted_at, *timestamps = row
     result_month = period_month.strftime("%Y-%m")
     if requested is not None and result_month != requested.strftime("%Y-%m"):
         raise InvalidQuery("run_id tidak cocok dengan bulan.")
-    return {"running": status == "running", "pct": int(pct), "fase": phase,
-            "run_id": result_id, "error": error, "status": status,
+    result = {"running": status == "running", "pct": int(pct), "fase": phase,
+            "run_id": _public_id(result_id), "error": error, "status": status,
             "month": result_month,
             "result_available": status in ("published", "superseded") and deleted_at is None}
+    if timestamps and timestamps[0] is not None:
+        result["status_updated_at"] = timestamps[0].isoformat() + "Z"
+    return result

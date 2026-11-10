@@ -153,12 +153,18 @@ if not config.ETL_CONTROL_TOKEN:
     raise SystemExit(3)
 try:
     import mysql.connector
-    from db.connection import connect, DatabaseConfigurationError
+    from db.connection import connect, split_enabled, DatabaseConfigurationError
 except ImportError:
     raise SystemExit(4)
 try:
-    connection = connect()
-    connection.close()
+    servers = []
+    roles = ("check", "read", "publisher") if split_enabled() else ("legacy",)
+    for role in roles:
+        with connect(role) as connection, connection.cursor() as cursor:
+            cursor.execute("SELECT @@server_uuid, DATABASE()")
+            servers.append(cursor.fetchone())
+    if len(servers) == 3 and (servers[0][0] == servers[1][0] or servers[1] != servers[2]):
+        raise ValueError("Split mode requires two MySQL instances.")
     print("\n".join(config.FRONTEND_ORIGINS))
 except mysql.connector.Error:
     raise SystemExit(1)
