@@ -456,6 +456,11 @@ def test_publication_rollback_before_switch_on_child_write_failure(monkeypatch, 
         calls.append(query)
         if "FOR UPDATE" in query:
             return [("running", date(2026, 8, 1))]
+        if query.startswith("SELECT run_id FROM runs"):
+            assert params == (date(2026, 8, 1), "attempt")
+            return [("previous",)]
+        if query.startswith("DELETE FROM"):
+            assert params == ("previous",)
         if "INSERT INTO flags" in query:
             raise RuntimeError("injected child write failure")
         return []
@@ -464,4 +469,9 @@ def test_publication_rollback_before_switch_on_child_write_failure(monkeypatch, 
         write.publish(conn, "attempt", checked, reports.build(checked))
     conn.rollback.assert_called_once()
     conn.commit.assert_not_called()
-    assert not any("superseded" in query for query in calls)
+    deletes = [query.split()[2] for query in calls if query.startswith("DELETE FROM")]
+    assert deletes == ["flags", "nationality_entries", "flights", "summaries"]
+    assert calls.index(next(q for q in calls if q.startswith("INSERT INTO"))) > max(
+        i for i, query in enumerate(calls) if query.startswith("DELETE FROM")
+    )
+    assert not any(query.startswith("UPDATE runs SET status=") for query in calls)

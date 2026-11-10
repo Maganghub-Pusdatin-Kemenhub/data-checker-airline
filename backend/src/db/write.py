@@ -414,12 +414,6 @@ def publish(conn, run_id, checked, report):
             "INSERT INTO flags (run_id,row_no,flag_code) VALUES (%s,%s,%s)",
             "INSERT INTO summaries (run_id,summary_key,scope,airline_code,summary_date,payload) VALUES (%s,%s,%s,%s,%s,%s)",
         )
-        for sql, records in zip(sqls, groups):
-            for offset in range(0, len(records), 250):
-                execute(conn, sql, records[offset:offset + 250], many=True)
-        for table, records in zip(("flights", "nationality_entries", "flags", "summaries"), groups):
-            if execute(conn, f"SELECT COUNT(*) FROM {table} WHERE run_id=%s", (run_id,))[0][0] != len(records):
-                raise ValueError("Rekonsiliasi jumlah hasil gagal.")
         # Both inbound and outbound owner references must stay within this month.
         invalid = execute(conn, """SELECT r.run_id FROM runs r JOIN runs owner
             ON owner.run_id=r.result_run_id
@@ -428,13 +422,23 @@ def publish(conn, run_id, checked, report):
         if invalid:
             raise ValueError("Rujukan pemilik hasil lintas bulan tidak sah.")
         with span("db.write.replace_month"):
+            old_ids = [row[0] for row in execute(conn, """SELECT run_id FROM runs
+                WHERE period_month=%s AND run_id<>%s ORDER BY run_id""", (month, run_id))]
+            # Delete children first. Keep the deletes and refill in the same commit.
             for table in ("flags", "nationality_entries", "flights", "summaries"):
-                execute(conn, f"""DELETE payload FROM {table} payload JOIN runs r
-                    ON payload.run_id=r.run_id
-                    WHERE r.period_month=%s AND r.run_id<>%s""", (month, run_id))
+                for offset in range(0, len(old_ids), 250):
+                    batch = tuple(old_ids[offset:offset + 250])
+                    placeholders = ",".join(["%s"] * len(batch))
+                    execute(conn, f"DELETE FROM {table} WHERE run_id IN ({placeholders})", batch)
             execute(conn, """UPDATE runs SET payload_deleted_at=COALESCE(payload_deleted_at,UTC_TIMESTAMP(6))
                 WHERE period_month=%s AND run_id<>%s
                 AND status IN ('published','superseded')""", (month, run_id))
+        for sql, records in zip(sqls, groups):
+            for offset in range(0, len(records), 250):
+                execute(conn, sql, records[offset:offset + 250], many=True)
+        for table, records in zip(("flights", "nationality_entries", "flags", "summaries"), groups):
+            if execute(conn, f"SELECT COUNT(*) FROM {table} WHERE run_id=%s", (run_id,))[0][0] != len(records):
+                raise ValueError("Rekonsiliasi jumlah hasil gagal.")
         execute(conn, "UPDATE runs SET status='superseded' WHERE period_month=%s AND status='published'", (month,))
         execute(conn, """UPDATE runs SET status='published', phase='Selesai', progress_pct=100,
             finished_at=UTC_TIMESTAMP(6), published_at=UTC_TIMESTAMP(6), record_count=%s,
