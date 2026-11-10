@@ -253,7 +253,7 @@ Pipeline mempertahankan dua penanda per baris: Kelengkapan dan Isi. Flag format 
 
 Skema memiliki tabel `runs`, `flights`, `flags`, `nationality_entries`, dan `summaries`. `flights` memakai primary key `(run_id,row_no)`; rincian flags dan kebangsaan memiliki foreign key ke baris tersebut. Dua baris sumber yang sama tetap dua bukti. `summaries` menyimpan cakupan global, maskapai, hari, dan hari-maskapai.
 
-Untuk satu bulan, hanya satu run berstatus `published`; metadata versi berhasil sebelumnya menjadi `superseded`; payloadnya diganti sesuai kontrak retensi. Worker memakai `GET_LOCK`. Penerbitan hasil memakai prinsip semua atau tidak sama sekali, walaupun perintah INSERT dikelompokkan menjadi batch. Kesalahan sebelum commit tidak meninggalkan hasil parsial publik. Jika klien kehilangan koneksi ketika commit berlangsung, periksa `run_id` sebelum mengulang karena hasil commit belum diketahui.
+Untuk satu bulan, hanya satu run berstatus `published`. Metadata versi lama tetap tersimpan dengan status `superseded`. Worker memakai `GET_LOCK` dan menyiapkan payload baru sebelum mengubah hasil lama. Worker memilih UUID run lama untuk bulan sasaran, menghapus payloadnya sesuai urutan foreign key, lalu memasukkan payload baru dalam batch. Penghapusan, pengisian, dan penerbitan memakai prinsip semua atau tidak sama sekali. Jika penulisan gagal sebelum commit, rollback mengembalikan hasil lama. Jika klien kehilangan koneksi saat commit, periksa `run_id` sebelum mengulang.
 
 ### API yang digunakan frontend
 
