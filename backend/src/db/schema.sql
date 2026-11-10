@@ -113,5 +113,16 @@ CREATE TABLE summaries (
         OR (scope = 'airline' AND airline_code IS NOT NULL AND summary_date IS NULL)
         OR (scope = 'day' AND airline_code IS NULL AND summary_date IS NOT NULL)
         OR (scope = 'day_airline' AND airline_code IS NOT NULL AND summary_date IS NOT NULL)
+    ),
+    CONSTRAINT ck_summary_key CHECK (
+        COALESCE(
+            CAST(summary_key AS BINARY) = CASE CAST(scope AS BINARY)
+                WHEN 'global' THEN CAST('global' AS BINARY)
+                WHEN 'airline' THEN CAST(CONCAT('airline:', airline_code) AS BINARY)
+                WHEN 'day' THEN CAST(CONCAT('day:', summary_date) AS BINARY)
+                WHEN 'day_airline' THEN CAST(CONCAT('day_airline:', summary_date, ':', airline_code) AS BINARY)
+            END,
+            0
+        ) = 1
     )
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
