@@ -1192,6 +1192,12 @@ function updateRunProgress(status) {
     bar.style.transform = `scaleX(${progress / 100})`;
   }
   text.textContent = status.fase || status.error || 'Pemeriksaan sedang berjalan.';
+  if (status.running && status.status_updated_at) {
+    const updated = new Date(status.status_updated_at);
+    if (Number.isFinite(updated.getTime())) {
+      text.textContent += ` · Status terakhir ${updated.toLocaleTimeString('id-ID')}`;
+    }
+  }
 }
 
 async function requestRunStatus(job, deadline) {
