@@ -1,5 +1,90 @@
 # Desain Sistem: Data Checker Airline
 
+## CQRS tahap 1
+
+Jalur satu DB menjadi pembanding. Mode dua DB memisahkan sumber dan hasil.
+Ingest merupakan satu-satunya penulis DB1. Registry sumber dan penanda selesai
+disimpan bersama data pada DB1. Builder memakai akun SELECT pada DB1 dan akun
+penulis pada DB2. API baca memakai akun SELECT pada DB2. Tidak ada fallback
+JSON atau pembacaan silang ke DB1 dari API dashboard.
+
+Sumber asli setiap ingest disimpan sebagai JSON tanpa kompresi pada
+`source_records.payload` di DB1. DB2 memakai lima tabel hasil. Satu perubahan
+kepemilikan kolom memisahkan sumber: `flights.record_payload` tidak disalin ke
+DB2. SQL sumber dijalankan pada DB1; SQL hasil pemeriksaan tetap pada DB2.
+Seluruh kolom hasil, indeks, jenis kunci, empat scope ringkasan, dan dokumen
+tampilan per baris tetap sama dengan jalur satu DB.
+
+| Informasi pada jalur satu DB | Pemilik pada mode dua DB | Bukti pelestarian |
+| --- | --- | --- |
+| `flights.record_payload` | DB1 `source_records.payload`, dengan key `run_id,row_no` | JSON asli disimpan; normalisasi ejaan hanya dilakukan saat membentuk hasil. |
+| Identitas, tanggal, maskapai, rute dan penanda pada `flights` | DB2 `flights`, kolom bertipe yang sama | Tidak ada penyempitan jenis atau perubahan nilai hasil. |
+| `flights.row_result` | DB2 `flights.row_result` | Semua key tampilan, teknis, dan duplikat dipertahankan. |
+| `flags`, `nationality_entries`, `summaries` | DB2, tabel dan kolom yang sama | Hasil mapper, parser, flag, dan seluruh agregat tetap dapat diperiksa lewat SQL. |
+| Metadata ingest | DB1 `source_runs` | UUID, urutan ingest, bulan permintaan, jumlah baris, waktu, dan status dipertahankan. |
+| Metadata pemeriksaan dan publikasi | DB2 `runs`, dengan checkpoint sumber | Tidak ada metadata run yang dihapus saat payload bulan diganti. |
+
+JSON pada DB1 memakai nama dan bentuk nilai pada sumber. Contohnya, ekspor lama
+dapat memakai `PASSANGER` dan `details`; sumber baru dapat memakai `PASSENGER`
+dan `PASSENGER_DETAIL`. Tabel hasil pada DB2 tetap memakai kontrak aplikasi yang
+sama. Tidak ada aturan pemeriksaan yang disalin menjadi aturan SQL baru.
+
+Perbandingan ini memakai implementasi satu DB asli, bukan prototipe dua DB
+sebelumnya. Pemisahan tanggung jawab baca dan tulis disebut CQRS. Tujuannya
+adalah membiarkan penerimaan sumber dan layanan dashboard pulih sendiri.
+Kecepatan dan ukuran tetap harus dibuktikan dengan pengukuran.
+
+| Bagian | NOW: satu DB asli | Kandidat tahap 1 |
+| --- | --- | --- |
+| Penerimaan | `worker.py` mengambil JSON, memeriksa, membuat laporan, lalu menyimpan sumber dan hasil. | `worker.py` memeriksa bentuk input dan bulan. Ia menyimpan sumber dan penanda selesai di DB1. Pemeriksaan kualitas berjalan terpisah. |
+| Sukses ingest | Tidak ada commit sumber tersendiri. `write.publish()` menyimpan sumber, hasil, dan publikasi bersama. | Commit `source_records` dan `source_runs.status='completed'` menyelesaikan ingest. DB2 tidak dihubungi. |
+| Pembentukan hasil | `pipeline.rows` dan `pipeline.reports` berjalan dalam worker penerimaan. | Proses `builder.py` membaca DB1 setiap lima detik. Fungsi pemeriksaan dan laporan tetap sama. |
+| Penyimpanan | Satu MySQL dengan lima tabel. `flights` memuat sumber dan dokumen hasil. | DB1 memiliki dua tabel sumber. DB2 memiliki lima tabel hasil dan satu checkpoint. Tabel tambahan menetapkan kepemilikan dan kemajuan antarhost. |
+| Hak SQL | Worker menulis sumber dan hasil pada koneksi yang sama. API hanya membaca. | Ingest menulis DB1. Builder memakai akun SELECT DB1 dan akun penulis DB2. API memakai akun SELECT DB2. |
+| Dashboard | Browser meminta HTTP ke API; API membaca MySQL. | Browser meminta HTTP yang sama ke API; API membaca DB2 saja. |
+| Bulan dan versi | Permintaan sesudah overview memakai `month,run_id`. Hasil lama yang dihapus memberi HTTP 410. | Pasangan dan HTTP 410 tetap sama. Checkpoint membedakan sumber menunggu, diproses, gagal, dan dilewati. |
+| Penggantian bulanan | Publikasi baru mengganti payload lama pada bulan yang diminta. Semua metadata run tetap ada. | DB2 mengganti hasil secara utuh. Ingest memelihara sumber lama setelah publikasi terkonfirmasi. Bulan lain dan backup tetap ada. |
+| DB1 gagal | Satu database gagal berarti sumber dan dashboard tidak tersedia. | Dashboard membaca hasil DB2 yang sudah terbit. Builder menunggu DB1 pulih. |
+| DB2 gagal | Tidak ada database hasil terpisah. | Ingest tetap commit pada DB1. Builder melanjutkan setelah DB2 pulih. Dashboard memberi kegagalan yang jelas sampai DB2 pulih. |
+| Operator | Launcher, `trigger_etl.py --month`, status UUID dan backup yang sudah ada. | Perintah tetap sama. Launcher menyalakan builder. CLI menunggu publikasi. Backup mencakup kedua DB. |
+
+Host DB1 dan DB2 harus berbeda dalam penerapan target. Koneksi memakai host
+dan port yang eksplisit. Tidak ada pergantian diam-diam ke database lokal.
+Pengujian dua proses pada satu laptop membuktikan gangguan proses, bukan
+hilangnya salah satu host produksi.
+
+Ingest selesai setelah DB1 commit. Selesai ingest tidak berarti hasil sudah
+terbit. Builder memproses sumber selesai dan menerbitkan hasil bulanan dengan
+aturan semua atau tidak sama sekali. Checkpoint builder berada pada DB2.
+Kegagalan DB2 tidak menghentikan ingest; kegagalan DB1 tidak menghentikan
+pembacaan hasil DB2 yang sudah terbit. Versi lama yang diganti tetap memberi
+HTTP 410. Saat tertinggal, builder memilih hasil sumber selesai terbaru per
+bulan dan mempertahankan metadata sumber lain. Urutan ingest yang diberikan
+DB1 menentukan versi; perubahan jam dan retry versi lama tidak boleh
+mengalahkan urutan tersebut. Gangguan jaringan dicoba ulang.
+
+Setelah DB2 mengonfirmasi publikasi, layanan ingest mencatat metadata hasil
+pada `source_runs.delivery_metadata`. Layanan ingest lalu mengganti payload
+sumber lama pada bulan yang sama. Aturan ini mengikuti penggantian bulanan
+yang sudah ada. Metadata sumber tidak dihapus. Sumber yang belum terbit,
+bulan lain, dan backup tetap disimpan. Builder tidak melakukan DELETE pada
+DB1. Saat DB2 mati, sumber yang menunggu dapat menambah ukuran DB1. Ukuran
+gabungan dan puncak ukuran selama antrean harus dilaporkan. Target ukuran, waktu, dan bukti penerimaan
+dimiliki [runbook](runbook.md#cqrs-tahap-1). Catatan pelaksanaan bukan bukti
+kelayakan produksi.
+
+Migrasi awal memakai `db/cqrs_migration.py`. Alat ini membaca database lama
+dengan snapshot SQL hanya-baca. Alat menyalin seluruh metadata run, sumber
+yang masih tersedia, dan hasil ke dua tujuan kosong. Informasi hasil yang
+sudah dihapus tetap menjadi metadata; alat tidak membuat sumber pengganti.
+Nilai bertipe dan hash tiap tabel diperiksa sebelum hasil siap dipakai.
+Penanda migrasi pada checkpoint DB2 memungkinkan pemulihan setelah DB1
+selesai ditulis. Builder dapat membentuk kembali DB2 kosong dari DB1 saja.
+Untuk hasil lama, pembentukan ulang harus cocok dengan hash hasil asal.
+Untuk hasil baru, waktu publikasi dipertahankan bila konfirmasinya sudah
+dicatat di DB1. Backup DB2 tetap diperlukan untuk metadata yang belum
+sempat dikonfirmasi saat DB2 hilang seluruhnya.
+
 Sistem sudah tersedia untuk pengembangan lokal. Dokumen ini menjelaskan keadaan sekarang dan membedakannya dari target produksi. Langkah menjalankan sistem dan bukti uji ada di [runbook](runbook.md), sedangkan aturan pemeriksaan ada di [persyaratan sistem](requirements.md).
 
 ## Batas penerapan
