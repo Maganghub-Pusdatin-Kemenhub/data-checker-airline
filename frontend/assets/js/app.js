@@ -5,6 +5,9 @@ const RUN_SUBMIT_TIMEOUT_MS = readPositiveMeta('run-submit-timeout-ms', 35000);
 const RUN_TIMEOUT_MS = readPositiveMeta('run-timeout-ms', 300000);
 const RUN_POLL_INTERVAL_MS = readPositiveMeta('run-poll-interval-ms', 1000);
 const DASHBOARD_BOOT_MS = performance.now();
+const PAGE_AIRLINE = document.body.hasAttribute('data-airline-view')
+  ? new URLSearchParams(window.location.search).get('airline')?.trim()
+  : null;
 let D = null;
 let activeMonth = null;
 let simulationMode = false;
@@ -423,7 +426,7 @@ function renderCharts(rows = null) {
 // Maskapai terpilih: gauge, rincian skor, KPI, dan tren ikut terpilih.
 // Tanggal tetap berlaku di atasnya, jadi bersifat gabungan (maskapai x rentang).
 function currentAirline() {
-  return document.getElementById('airlineSelect')?.value || 'Semua Maskapai';
+  return PAGE_AIRLINE || document.getElementById('airlineSelect')?.value || 'Semua Maskapai';
 }
 
 // Baris harian sesuai maskapai terpilih. Kegagalan memuatnya tidak boleh
@@ -725,7 +728,7 @@ async function loadFindings() {
   if (!wrap || !D) return;
   const token = ++findingsState.token;
   const { start, end } = windowRange();
-  const airline = document.getElementById('airlineSelect')?.value || 'Semua Maskapai';
+  const airline = currentAirline();
   const statusTab = document.getElementById('findingStatus')?.value || 'all';
 
   // Ganti filter = kembali ke halaman pertama, bukan lanjut dari halaman lama.
@@ -931,7 +934,7 @@ async function ensureScopeRows() {
   const code = currentAirline();
   if (!D || code === 'Semua Maskapai') return;
   const data = D;
-  D.daily_by_airline = {};
+  D.daily_by_airline = Object.create(null);
   try {
     const rows = await fetchJson(`/api/daily?${versionQuery()}&airline=${encodeURIComponent(code)}`);
     if (D === data && code === currentAirline()) D.daily_by_airline[code] = rows;
@@ -1061,8 +1064,10 @@ async function loadData(month = activeMonth, runId = null, refreshCatalog = fals
   for (const [key, ctrl] of activeRequests) if (key !== '/api/runs') ctrl.abort();
   D = null;
   const airlines = document.getElementById('airlineSelect');
-  airlines.value = 'Semua Maskapai';
-  while (airlines.options.length > 1) airlines.remove(1);
+  if (airlines) {
+    airlines.value = 'Semua Maskapai';
+    while (airlines.options.length > 1) airlines.remove(1);
+  }
   tampilkanDataKosong();
   try {
     if (!month || refreshCatalog) {
@@ -1087,7 +1092,7 @@ async function loadData(month = activeMonth, runId = null, refreshCatalog = fals
     if (runId) params.set('run_id', runId);
     const overview = await fetchJson('/api/overview?' + params);
     if (token !== overviewToken) return false;
-    D = { ...overview, daily_by_airline: {} };
+    D = { ...overview, daily_by_airline: Object.create(null) };
     document.getElementById('dataKosong')?.classList.add('hidden');
     return true;
   } catch (e) {
@@ -1644,11 +1649,10 @@ function gambarBatang(canvasId, boxId, labels, values, warna, satuan) {
 }
 
 function renderAirlineDetail() {
-  const select = document.getElementById('airlineSelect');
   const card = document.getElementById('airlineDetailCard');
-  if (!select || !card) return;
-  const kode = select.value || '';
-  if (!kode || !D || kode === 'Semua Maskapai') {
+  if (!card) return;
+  const kode = currentAirline();
+  if (!D || kode === 'Semua Maskapai') {
     card.classList.add('hidden');
     return;
   }
@@ -2026,7 +2030,6 @@ document.getElementById("applyDatePicker").addEventListener("click", async () =>
   const changed = month !== activeMonth;
   appliedPeriod = selectedPeriod;
   if (changed) {
-    document.getElementById('airlineSelect').value = 'Semua Maskapai';
     const pending = loadData(month);
     const requestToken = overviewToken;
     const loaded = await pending;
@@ -2074,6 +2077,7 @@ document.addEventListener("click", (event) => {
 
 document.addEventListener("DOMContentLoaded", () => {
   const table = document.getElementById("airlineScoreTable");
+  if (!table) return;
   const tbody = document.getElementById("airlineScoreBody");
   const searchInput = document.getElementById("airlineScoreSearch");
   const rowsSelect = document.getElementById("airlineRowsPerPage");
@@ -2527,14 +2531,15 @@ const sortMenu = document.getElementById("sortMenu");
 const filterMenu = document.getElementById("filterMenu");
 
 function toggleMenu(menu) {
+  if (!menu) return;
   const isHidden = menu.classList.contains("hidden");
-  sortMenu.classList.add("hidden");
-  filterMenu.classList.add("hidden");
+  sortMenu?.classList.add("hidden");
+  filterMenu?.classList.add("hidden");
   if (isHidden) menu.classList.remove("hidden");
 }
 
-sortButton.addEventListener("click", () => toggleMenu(sortMenu));
-filterButton.addEventListener("click", () => toggleMenu(filterMenu));
+sortButton?.addEventListener("click", () => toggleMenu(sortMenu));
+filterButton?.addEventListener("click", () => toggleMenu(filterMenu));
 
 // Didelegasikan ke bridge yang dipasang saat init tabel skor di atas.
 function sortAirlineTable(mode) {
@@ -2546,14 +2551,14 @@ function sortAirlineByField(field) {
 
 document.querySelectorAll("[data-sort]").forEach(button => {
   button.addEventListener("click", () => {
-    sortMenu.classList.add("hidden");
+    sortMenu?.classList.add("hidden");
     sortAirlineTable(button.dataset.sort);
   });
 });
 
 document.querySelectorAll("[data-field]").forEach(button => {
   button.addEventListener("click", () => {
-    filterMenu.classList.add("hidden");
+    filterMenu?.classList.add("hidden");
     sortAirlineByField(button.dataset.field);
   });
 });
@@ -2564,8 +2569,8 @@ document.addEventListener("click", event => {
       !event.target.closest("#filterButton") &&
       !event.target.closest("#sortMenu") &&
       !event.target.closest("#filterMenu")) {
-    sortMenu.classList.add("hidden");
-    filterMenu.classList.add("hidden");
+    sortMenu?.classList.add("hidden");
+    filterMenu?.classList.add("hidden");
   }
 });
 
