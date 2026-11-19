@@ -1343,6 +1343,18 @@ async function startRunCheck() {
         return;
       }
 
+      if (state === 'ingested') {
+        job.accepted = true;
+        updateRunProgress({
+          ...status,
+          pct: 5,
+          fase: 'Sumber tersimpan; menunggu pemeriksaan.',
+        });
+        status = null;
+        await new Promise(resolve => setTimeout(resolve, Math.min(RUN_POLL_INTERVAL_MS, Math.max(0, deadline - Date.now()))));
+        continue;
+      }
+
       job.accepted = job.accepted || status.running === true || state === 'running' || state === 'queued' || state === 'accepted';
       updateRunProgress(status);
       status = null;

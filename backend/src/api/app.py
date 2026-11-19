@@ -157,7 +157,7 @@ def create_run(month: str, run_id: str, source: str = "hubnet"):
         if (not isinstance(body, dict)
                 or body.get("run_id") != canonical_id
                 or body.get("month") != requested_month.strftime("%Y-%m")
-                or body.get("status") not in {"running", "published", "superseded", "failed"}
+                or body.get("status") not in {"running", "ingested", "published", "superseded", "failed"}
                 or not isinstance(body.get("running"), bool)):
             raise HTTPException(status_code=502, detail="Respons ETL tidak cocok dengan permintaan.")
         return JSONResponse(status_code=response.status_code, content=body)

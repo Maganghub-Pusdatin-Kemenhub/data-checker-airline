@@ -2,14 +2,13 @@ from contextlib import nullcontext
 from unittest.mock import Mock
 from uuid import UUID
 
+import config
 import httpx
 import pytest
-from fastapi.responses import JSONResponse
-from fastapi.testclient import TestClient
-
-import config
 import trigger_etl
 from api import etl_app
+from fastapi.responses import JSONResponse
+from fastapi.testclient import TestClient
 
 RUN_ID = "00000000-0000-4000-8000-000000000021"
 
@@ -73,6 +72,97 @@ def test_status_route_returns_exact_run_state(client, monkeypatch):
     response = client.get(f"/runs/{RUN_ID}", headers={"Authorization": "Bearer synthetic-control-token"})
     assert response.status_code == 200
     assert response.json() == expected
+
+
+def test_split_control_status_keeps_publication_pending_after_ingest(client, monkeypatch):
+    from db import source as source_store
+
+    registry = {
+        "run_id": RUN_ID, "month": "2026-08", "source": "hubnet",
+        "status": "completed", "record_count": 12, "error": None,
+    }
+    get_run = Mock(return_value=registry)
+    monkeypatch.setattr(etl_app.connection, "split_enabled", lambda: True)
+    monkeypatch.setattr(source_store, "get_run", get_run)
+    monkeypatch.setattr(etl_app.read, "run_status", Mock(side_effect=etl_app.read.MissingReport("pending")))
+
+    status = etl_app._status(RUN_ID)
+
+    assert status == {
+        "run_id": RUN_ID, "month": "2026-08", "status": "running",
+        "running": True, "pct": 5,
+        "fase": "Sumber tersimpan; menunggu pemeriksaan dan publikasi.", "error": None,
+        "ingest_status": "completed",
+    }
+    get_run.assert_called_once_with(RUN_ID, connect=etl_app.connection.connect)
+
+
+def test_ingest_receipt_never_queries_dashboard(client, monkeypatch):
+    from db import source as source_store
+    monkeypatch.setattr(etl_app.connection, "split_enabled", lambda: True)
+    monkeypatch.setattr(source_store, "get_run", lambda *args, **kwargs: {
+        "run_id": RUN_ID, "month": "2026-08", "status": "completed", "error": None})
+    dashboard = Mock(side_effect=AssertionError("intake contacted DB2"))
+    monkeypatch.setattr(etl_app.read, "run_status", dashboard)
+    headers = {"Authorization": "Bearer synthetic-control-token"}
+    response = client.get(f"/runs/{RUN_ID}", params={"stage": "ingest"}, headers=headers)
+    assert response.status_code == 200
+    assert response.json()["status"] == "ingested"
+    replay = client.post("/runs", params={"month": "2026-08", "run_id": RUN_ID}, headers=headers)
+    assert replay.status_code == 200
+    assert replay.json()["status"] == "ingested"
+    dashboard.assert_not_called()
+
+
+def test_publication_status_does_not_require_source_when_result_is_known(client, monkeypatch):
+    from db import source as source_store
+    expected = {"run_id": RUN_ID, "month": "2026-08", "status": "published", "running": False,
+                "pct": 100, "fase": "Selesai", "error": None, "result_available": True}
+    monkeypatch.setattr(etl_app.connection, "split_enabled", lambda: True)
+    monkeypatch.setattr(etl_app.read, "run_status", lambda **kwargs: expected)
+    source_reader = Mock(side_effect=AssertionError("published status contacted DB1"))
+    monkeypatch.setattr(source_store, "get_run", source_reader)
+    assert etl_app._status(RUN_ID) == expected
+    source_reader.assert_not_called()
+
+
+def test_processing_status_is_available_when_source_is_down(client, monkeypatch):
+    expected = {"run_id": RUN_ID, "month": "2026-08", "status": "running", "running": True,
+                "pct": 45, "fase": "Pelabelan record", "error": None, "result_available": False}
+    monkeypatch.setattr(etl_app.connection, "split_enabled", lambda: True)
+    monkeypatch.setattr(etl_app.read, "run_status", lambda **kwargs: expected)
+    forbidden = Mock(side_effect=AssertionError("publication monitor attempted source recovery"))
+    monkeypatch.setattr(etl_app, "_recover_interrupted_if_idle", forbidden)
+    response = client.get(f"/runs/{RUN_ID}", headers={"Authorization": "Bearer synthetic-control-token"})
+    assert response.status_code == 200
+    assert response.json() == expected
+    forbidden.assert_not_called()
+
+
+def test_bad_dashboard_credentials_are_not_hidden_as_pending_publication(client, monkeypatch):
+    import mysql.connector
+    monkeypatch.setattr(etl_app.connection, "split_enabled", lambda: True)
+    monkeypatch.setattr(etl_app.read, "run_status", Mock(side_effect=mysql.connector.ProgrammingError(
+        "authentication denied", errno=1045)))
+    with pytest.raises(mysql.connector.ProgrammingError):
+        etl_app._status(RUN_ID)
+
+
+def test_split_recovery_uses_source_connection_and_registry(monkeypatch):
+    from db import source as source_store
+
+    conn = Mock()
+    recover = Mock()
+    monkeypatch.setattr(etl_app.connection, "split_enabled", lambda: True)
+    monkeypatch.setattr(etl_app.connection, "connect", Mock(return_value=conn))
+    monkeypatch.setattr(etl_app.write, "worker_lock", lambda _conn: nullcontext())
+    monkeypatch.setattr(source_store, "recover_interrupted", recover)
+
+    etl_app._recover_interrupted_if_idle(RUN_ID)
+
+    etl_app.connection.connect.assert_called_once_with("source")
+    recover.assert_called_once_with(conn, run_id=RUN_ID)
+    conn.close.assert_called_once()
 
 
 def test_worker_busy_returns_conflict_when_no_requested_run_exists(monkeypatch):
@@ -231,6 +321,40 @@ def test_trigger_cli_rejects_failed_run_and_reports_id(monkeypatch, capsys):
     output = capsys.readouterr().out
     assert f"run_id={RUN_ID}" in output
     assert "gagal: ValueError" in output
+
+
+def test_trigger_cli_waits_for_publication_after_ingestion(monkeypatch, capsys):
+    monkeypatch.setattr(trigger_etl, "uuid4", lambda: UUID(RUN_ID))
+    monkeypatch.setattr(config, "ETL_CONTROL_TOKEN", "synthetic-control-token")
+    monkeypatch.setattr(config, "ETL_BASE_URL", "http://etl.test")
+
+    class Client:
+        def __init__(self, *args, **kwargs):
+            self.polls = 0
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def post(self, *args, **kwargs):
+            return httpx.Response(200, json={
+                "run_id": RUN_ID, "month": "2026-08", "status": "ingested",
+                "running": False,
+            })
+
+        def get(self, *args, **kwargs):
+            self.polls += 1
+            return httpx.Response(200, json={
+                "run_id": RUN_ID, "month": "2026-08",
+                "status": "ingested" if self.polls == 1 else "published",
+                "running": False,
+            })
+
+    assert trigger_etl.execute("2026-08", timeout_seconds=5, client_factory=Client) == 0
+    output = capsys.readouterr().out
+    assert "Run " + RUN_ID + " selesai dengan status published" in output
 
 
 def test_trigger_cli_does_not_retry_busy_request_as_a_queue(monkeypatch, capsys):

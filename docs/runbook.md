@@ -1,6 +1,202 @@
 # Menjalankan dan memeriksa jalur bulanan
 
+## CQRS tahap 1
+
+Mode ini memisahkan ingest sumber dari pembentukan hasil. Ingest hanya menulis
+DB1. Builder membaca DB1 dengan akun SELECT dan menulis DB2. API hanya membaca
+DB2. Kegagalan salah satu database tidak boleh menutup proses layanan lainnya.
+
+Siapkan dua database kosong pada host berbeda. Terapkan
+`backend/src/db/source_schema.sql` pada DB1. Terapkan
+`backend/src/db/dashboard_schema.sql` lalu `backend/src/db/builder_schema.sql` pada DB2.
+DDL ini tidak boleh diterapkan pada database kerja yang sudah berisi tabel.
+Isi `SOURCE_DB_*`, `SOURCE_DB_READER_*`, `DASHBOARD_DB_*`, dan
+`DASHBOARD_DB_WRITER_*` dari `.env.example`. Beri akun pembaca hanya SELECT.
+Akun ingest boleh menulis registry dan record DB1. Akun builder boleh menulis
+tabel hasil serta checkpoint DB2. Jangan berikan akun builder hak tulis DB1.
+
+Jalankan `start-local.ps1` seperti biasa. Launcher juga menyalakan builder
+pada mode dua DB. Untuk menjalankan komponennya sendiri, perintah builder
+adalah `python backend/src/builder.py`. Ia mencoba lagi setiap lima detik.
+Perintah operator tetap `python backend/src/trigger_etl.py --month YYYY-MM`.
+CLI menunggu publikasi hasil. Worker ingest sendiri selesai saat DB1 commit.
+Waktu tunggu CLI tidak membatalkan ingest atau builder. Periksa UUID yang sama
+sebelum mencoba ulang.
+
+DB2 mempertahankan kolom hasil, indeks, serta query jalur satu DB. Sumber JSON
+dimiliki DB1 `source_records.payload`; salinan `flights.record_payload` tidak
+disimpan pada DB2. Pemetaan informasi ada pada [desain](design.md#cqrs-tahap-1).
+Semua scope ringkasan dipertahankan. Ingest tidak menjalankan pemeriksaan
+kualitas. Registry memuat bulan permintaan, identitas UUID, status, waktu,
+jumlah record, dan kelas error. Record serta penanda selesai disahkan bersama.
+Registry lengkap tetap di DB1 dan dicerminkan ke checkpoint DB2. Run yang
+benar-benar diproses juga muncul pada `runs` DB2. Sumber selesai yang dilewati
+karena ada sumber lebih baru bukan kegagalan ingest. Status checkpoint-nya
+`superseded`; pembacaan versi yang digantikan memberi HTTP 410.
+
+Untuk membangun ulang DB2, arahkan konfigurasi dashboard ke tujuan kosong
+yang sudah menerima kedua DDL. Jalankan kembali builder. DB1 tidak diubah.
+Gunakan versi kode dan dependensi yang sama dengan pembentukan hasil asal.
+Pemulihan lintas perubahan aturan belum membuktikan kesamaan hasil lama.
+Migrasi seluruh database kerja lama ke registry sumber harus diverifikasi
+sebelum pengalihan. Jangan menganggap jalur ingest baru sebagai migrasi data.
+
+Hentikan scheduler dan layanan penulis lama sebelum migrasi awal. Pertahankan
+`MYSQL_*` untuk sumber lama. Isi koneksi dua tujuan kosong tanpa mengganti
+database kerja. Dari akar repo, jalankan:
+
+```powershell
+python backend/src/db/cqrs_migration.py --output backend/results/cqrs-initial-migration
+```
+
+Alat membaca sumber lama tanpa menulisnya. Alat menyimpan snapshot bertipe
+dan receipt verifikasi. Ulangi perintah dengan path yang sama jika proses
+terputus. Tujuan yang berisi data lain ditolak; tidak ada DROP atau penimpaan.
+Seluruh run, hubungan pemilik hasil legacy, penanda payload yang sudah dihapus,
+dan sumber yang masih tersedia diperiksa. Simpan snapshot dan backup.
+Pengalihan bukan bagian dari perintah migrasi. Jangan mengalihkan layanan
+sebelum semua syarat penerimaan lulus.
+
+### Pengukuran dan penerimaan
+
+Gunakan pengukuran baru untuk jalur satu DB dan kandidat dua DB. Jangan
+menjalankan workload pembanding bersamaan. Samakan input, konfigurasi,
+pemanasan, dan kondisi host. Ganti urutan percobaan pada pasangan berikutnya.
+Ukur ingest terpisah dari builder. Catat juga waktu builder, latensi sampai
+publikasi, CPU, RAM, dan perubahan saat volume bertambah.
+
+Alat baca tanpa perubahan data:
+
+```powershell
+python backend/dev/benchmark_stage1.py --mode baseline --month 2026-08 --output backend/results/stage1-fresh/baseline-read.json
+# Jalankan pada lingkungan kandidat setelah input yang sama selesai diterbitkan.
+python backend/dev/benchmark_stage1.py --mode split --month 2026-08 --output backend/results/stage1-fresh/split-read.json
+python backend/dev/benchmark_stage1.py --compare backend/results/stage1-fresh/baseline-read.json backend/results/stage1-fresh/split-read.json --output backend/results/stage1-fresh/comparison.json
+```
+
+Alat tersebut mengukur query dan alokasi data+indeks. Ia tidak mengukur ingest,
+CPU, RAM, skala, atau latensi publikasi. Laporannya tidak menyatakan penerimaan
+keseluruhan. Jalur lama menulis source dan hasil dalam INSERT yang sama;
+baseline ingest yang setara belum terpisah. Waktu seluruh ETL bukan pengganti
+baseline itu.
+
+Pengukuran proses lengkap memakai `backend/dev/stage1_experiment.py` dengan
+`--settings-file` yang berisi konfigurasi MySQL asli yang sudah dibaca.
+Tidak ada nilai konfigurasi pengganti. Harness mengekspor kode `main`,
+menyalin kode kandidat, lalu menjalankan pasangan secara bergantian pada
+proses MySQL terpisah. PID server diperiksa melalui SQL, PID file, executable,
+hubungan proses, dan port TCP. Tiap fase menyimpan CPU, RSS, memori private,
+I/O, clock CPU, skema daya, status AC, kebijakan daya, dan identitas kode.
+Kegagalan telemetry membatalkan hasil fase. Loopback pada satu laptop
+tetap hanya simulasi proses, bukan bukti host produksi yang berbeda.
+
+Query DB2 wajib lebih cepat. Ingest wajib berada pada 95 sampai 105 persen
+dari baseline ingest yang setara. Total data+indeks kedua database wajib
+tidak melebihi 110 persen baseline. Seluruh fitur, workflow operator, dan
+pemulihan wajib cocok. Salah satu syarat gagal berarti kandidat tidak diterima.
+Skema atau indeks tidak boleh dioptimasi diam-diam untuk melewati tahap ini.
+
+Tes MySQL terarah membuat dan mempertahankan dua schema scratch dengan awalan
+`airline_stage1_`. Ia tidak mengubah tabel database kerja:
+
+```powershell
+$env:PYTHONPATH='backend/src'
+$env:MYSQL_INTEGRATION='1'
+$env:CQRS_MYSQL_INTEGRATION='1'
+python -m pytest backend/tests/test_cqrs_mysql.py -q
+```
+
+Tes ini memeriksa perilaku pada satu server pengembangan. Ia bukan benchmark
+dua host, uji kapasitas produksi, atau bukti semua endpoint pada browser.
+
 Panduan ini menjalankan simulasi lokal dari sumber HTTP sampai dashboard. Fake HUBNET menyajikan satu berkas bulan, layanan kendali ETL memulai worker, lalu worker menerbitkan hasil ke MySQL. Browser memuat berkas frontend terpisah dan meminta data dari API baca; browser tidak menghubungi database atau layanan ETL. Langkah ini membuktikan lingkungan lokal saja, bukan kesiapan produksi atau kontrak HUBNET asli.
+
+<!-- stage1-final-evidence:start -->
+### Pengukuran akhir kandidat CQRS tahap 1
+
+VERIFIED: pembanding memakai kode asli `main` pada `5d65bb3`. Semua pasangan di bawah dijalankan baru dan berurutan. Ini simulasi proses MySQL pada satu laptop. Kandidat tidak diterima karena syarat kecepatan tidak lulus dan baseline ingest yang setara tidak tersedia.
+
+Angka query adalah median 20 pengulangan setelah satu pemanasan per jenis. p95 adalah batas yang mencakup 95 persen sampel. Persentase negatif berarti kandidat lebih cepat. Angka setiap pasangan ada pada receipt JSON.
+
+**1x original test input**. Input, kode, dan pengaturan ada pada `backend/results/stage1-experiment-005-final/manifest.json`.
+
+| Pasangan | Data+indeks asli (byte) | DB1 (byte) | DB2 (byte) | Selisih gabungan |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 157515776 | 44810240 | 117571584 | +3.09% |
+| 2 | 157515776 | 44810240 | 117571584 | +3.09% |
+| 3 | 154370048 | 44810240 | 116506624 | +4.50% |
+
+| Query | Asli median ms | DB2 median ms | Selisih median, % | Selisih p95, % |
+| --- | ---: | ---: | ---: | ---: |
+| overview | 83.75 sampai 85.47 | 82.19 sampai 86.57 | -3.84 sampai 3.37 | -4.24 sampai 4.87 |
+| list | 176.64 sampai 178.60 | 170.72 sampai 172.01 | -3.95 sampai -2.93 | -2.83 sampai -0.46 |
+| search | 217.74 sampai 219.68 | 212.04 sampai 218.50 | -2.62 sampai -0.13 | -4.90 sampai 2.23 |
+| technical | 160.43 sampai 171.67 | 159.11 sampai 165.71 | -3.47 sampai -0.82 | -2.10 sampai -0.83 |
+| detail | 79.14 sampai 82.42 | 81.53 sampai 85.82 | -0.86 sampai 8.44 | -1.56 sampai 5.93 |
+
+| Fase | Durasi detik | CPU workload detik | RAM workload RSS MiB | RAM workload private MiB |
+| --- | ---: | ---: | ---: | ---: |
+| baseline | 53.68 sampai 54.28 | 54.83 sampai 56.14 | 1224.16 sampai 1229.68 | 1709.76 sampai 1713.10 |
+| ingest | 4.87 sampai 5.23 | 4.84 sampai 5.23 | 940.12 sampai 960.92 | 1517.15 sampai 1539.26 |
+| build | 47.97 sampai 48.78 | 49.81 sampai 50.34 | 1725.06 sampai 1739.77 | 2362.30 sampai 2371.88 |
+| baseline_queries | 20.16 sampai 20.37 | 27.08 sampai 27.53 | 830.86 sampai 833.73 | 1330.18 sampai 1336.74 |
+| split_queries | 19.58 sampai 19.82 | 26.22 sampai 26.45 | 791.97 sampai 795.87 | 1333.76 sampai 1340.97 |
+
+Jejak overview dan detail mencatat koneksi dan snapshot MySQL 65.55 sampai 89.70 ms. Eksekusi SELECT pada jejak yang sama memakan 0.75 sampai 2.22 ms. Kedua jalur menjalankan perintah SELECT yang sama pada kasus profil.
+
+**2x synthetic test input**. Input, kode, dan pengaturan ada pada `backend/results/stage1-experiment-006-final-scale2/manifest.json`.
+
+| Pasangan | Data+indeks asli (byte) | DB1 (byte) | DB2 (byte) | Selisih gabungan |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 330153984 | 90046464 | 245071872 | +1.50% |
+| 2 | 330153984 | 90046464 | 246120448 | +1.82% |
+| 3 | 324894720 | 90046464 | 242958336 | +2.50% |
+
+| Query | Asli median ms | DB2 median ms | Selisih median, % | Selisih p95, % |
+| --- | ---: | ---: | ---: | ---: |
+| overview | 111.85 sampai 117.29 | 87.94 sampai 90.16 | -23.88 sampai -19.39 | -21.79 sampai -11.11 |
+| list | 1002.76 sampai 1194.47 | 252.47 sampai 259.80 | -78.25 sampai -74.76 | -77.23 sampai -76.02 |
+| search | 1134.41 sampai 1301.09 | 346.14 sampai 357.06 | -72.56 sampai -69.49 | -71.99 sampai -70.77 |
+| technical | 1015.86 sampai 1214.58 | 239.61 sampai 253.51 | -79.13 sampai -75.86 | -78.89 sampai -77.31 |
+| detail | 76.05 sampai 84.28 | 80.19 sampai 82.86 | -4.84 sampai 8.96 | -4.16 sampai 3.60 |
+
+| Fase | Durasi detik | CPU workload detik | RAM workload RSS MiB | RAM workload private MiB |
+| --- | ---: | ---: | ---: | ---: |
+| baseline | 105.39 sampai 110.69 | 108.05 sampai 113.09 | 1615.62 sampai 1618.77 | 2097.13 sampai 2099.03 |
+| ingest | 8.72 sampai 9.54 | 9.41 sampai 9.73 | 1138.22 sampai 1155.85 | 1716.27 sampai 1726.46 |
+| build | 97.52 sampai 102.49 | 100.64 sampai 105.67 | 2135.09 sampai 2143.83 | 2723.02 sampai 2728.84 |
+| baseline_queries | 80.75 sampai 91.24 | 80.77 sampai 87.19 | 812.91 sampai 834.14 | 1330.81 sampai 1334.73 |
+| split_queries | 28.67 sampai 29.59 | 42.05 sampai 44.05 | 832.99 sampai 834.39 | 1335.66 sampai 1337.20 |
+
+Jejak overview dan detail mencatat koneksi dan snapshot MySQL 65.31 sampai 87.21 ms. Eksekusi SELECT pada jejak yang sama memakan 0.77 sampai 2.35 ms. Kedua jalur menjalankan perintah SELECT yang sama pada kasus profil.
+
+CPU adalah waktu prosesor seluruh workload. RAM adalah puncak agregat pada sampel yang sama. RSS mencakup halaman bersama. Private mengukur alokasi privat proses. Waktu ETL asli dan waktu commit sumber adalah dua operasi berbeda.
+
+**Publikasi dan pemulihan.**
+
+Migrasi dan pembentukan ulang dari DB1 cocok untuk 5 run, 187825 flights, 871592 nationality_entries, 138394 flags, dan 6175 summaries. Seluruh 87 kasus HTTP memberi status dan JSON yang sama dengan kode asli. Kedua backup SQL berhasil dipulihkan dan diperiksa nilai serta struktur tabelnya. Penghentian proses DB1 membiarkan dashboard melayani hasil. Penghentian proses DB2 membiarkan ingest selesai pada DB1. Builder melanjutkan otomatis setelah DB2 hidup kembali.
+
+Pada pengukuran alur lengkap yang terpisah, sumber selesai pada 5.10 detik dan hasil terlihat melalui HTTP pada 70.60 detik. Angka ini diukur dari input hingga hasil yang dapat dibaca. Ini bukan penjumlahan durasi fase. Polling pengamatan setiap 0,25 detik ikut dalam latensi tersebut.
+
+**Ukuran setelah penggantian bulanan.** Kedua salinan dimulai dari lima run dan tiga bulan yang sama. Kode asli dan kandidat menerima dua input Agustus baru secara terpisah. Ukuran kandidat diambil setelah konfirmasi dan pemeliharaan sumber berjalan otomatis. Ini menguji riwayat dan penggantian, bukan hanya database kosong.
+
+| Kasus | Asli data+indeks byte | DB1 byte | DB2 byte | Selisih gabungan |
+| --- | ---: | ---: | ---: | ---: |
+| Tiga bulan dan dua penggantian | 692158464 | 184991744 | 511885312 | +0.68% |
+
+| Syarat | Keputusan |
+| --- | --- |
+| Data+indeks kedua DB maksimal 110% | PASS lokal |
+| Semua query dashboard lebih cepat | FAIL, lihat regresi setiap pasangan |
+| Ingest 95 sampai 105% dari ingest asli setara | TIDAK TERBUKTI. Asli menyimpan sumber dan hasil bersama. |
+| Database pada host berbeda | TIDAK DIUKUR. Pengujian ini memakai satu laptop. |
+| Migrasi, HTTP, outage proses, dan pemulihan | PASS lokal |
+| Browser melalui API dan MySQL | Alur dashboard yang diperiksa lulus. Unduhan CSV belum terverifikasi. |
+| Penerimaan tahap 1 | FAIL. Tidak ada pengalihan atau tahap 2. |
+
+Seluruh CPU, I/O, RAM per proses, skema daya, AC, clock, sistem operasi, konfigurasi MySQL, identitas PID, dan puncak ukuran folder tersimpan pada `backend/results/stage1-acceptance.json` dan telemetry tiap fase. Puncak folder mencakup redo, binlog, tabel sistem dan schema percobaan yang dipertahankan; angka itu tidak disamakan dengan alokasi data+indeks. Suhu CPU tidak diukur langsung. Data 2x adalah data uji buatan, bukan kapasitas produksi.
+
+<!-- stage1-final-evidence:end -->
 
 ## 1. Siapkan lingkungan
 
@@ -122,6 +318,14 @@ python backend/dev/backup_simulation.py
 ```
 
 Jika tugas belum dipasang, lewati perintah Stop. Backup SQL dan receipt `verification.json` berada di folder baru `backend/results/simulation-backups/<stempel-UTC>/`. Program tidak menampilkan password. Program memakai pengunci worker, membuat schema restore baru, dan membandingkan struktur serta seluruh row bertipe dalam urutan primary key. Charset eksplisit yang ekuivalen dinormalkan saat membandingkan teks DDL. SHA-256 pada receipt hanya memeriksa integritas backup.
+
+Dalam mode dua DB, perintah yang sama mencadangkan DB1 dan DB2. Dump dan
+schema restore masing-masing dipertahankan. DB1 mencakup `source_runs` dan
+`source_records`. DB2 mencakup lima tabel hasil serta `builder_checkpoints`.
+Pengunci ingest, publikasi, dan pemeliharaan sumber dipegang selama verifikasi.
+Receipt gabungan hanya ditulis setelah kedua restore cocok. Akun administrasi
+backup harus dapat membuat schema restore pada masing-masing host. Hak itu
+tidak diperlukan oleh akun pembaca dashboard atau pembaca builder.
 
 Pertahankan dump, receipt, dan schema restore. Kegagalan tidak menghapus artefak tersebut. Program berhenti jika masih ada run running; periksa status dan pemulihan worker sebelum mengulang. Jangan membersihkan database untuk memaksa backup lolos.
 

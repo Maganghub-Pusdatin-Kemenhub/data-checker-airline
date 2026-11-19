@@ -52,12 +52,13 @@ function Assert-PortAvailable {
 }
 
 function Start-LocalProcess {
-    param([string]$Name, [string[]]$Arguments, [string]$LogPrefix)
+    param([string]$Name, [string[]]$Arguments, [string]$LogPrefix, [string]$WorkingDirectory)
+    if ([string]::IsNullOrWhiteSpace($WorkingDirectory)) { $WorkingDirectory = $script:repoRoot }
     $argumentLine = (($Arguments | ForEach-Object { Quote-ProcessArgument $_ }) -join " ")
     $outPath = Join-Path $script:logDir "$script:logStamp-$LogPrefix.out.log"
     $errPath = Join-Path $script:logDir "$script:logStamp-$LogPrefix.err.log"
     $process = Start-Process -FilePath $script:pythonExe -ArgumentList $argumentLine `
-        -WorkingDirectory $script:repoRoot -WindowStyle Hidden `
+        -WorkingDirectory $WorkingDirectory -WindowStyle Hidden `
         -RedirectStandardOutput $outPath -RedirectStandardError $errPath -PassThru
     $script:processes.Add($process)
     Write-Host "Started $Name (PID $($process.Id)). Log: backend/results/local-launcher/$($script:logStamp)-$LogPrefix.*.log"
@@ -153,19 +154,23 @@ if not config.ETL_CONTROL_TOKEN:
     raise SystemExit(3)
 try:
     import mysql.connector
-    from db.connection import connect, DatabaseConfigurationError
+    from db.connection import connect, split_enabled, DatabaseConfigurationError
 except ImportError:
     raise SystemExit(4)
-try:
-    connection = connect()
-    connection.close()
-    print("\n".join(config.FRONTEND_ORIGINS))
-except mysql.connector.Error:
-    raise SystemExit(1)
-except (DatabaseConfigurationError, ValueError, TypeError):
-    raise SystemExit(6)
-except Exception:
-    raise SystemExit(7)
+if split_enabled():
+    print("split")
+else:
+    try:
+        connection = connect()
+        connection.close()
+        print("legacy")
+    except mysql.connector.Error:
+        raise SystemExit(1)
+    except (DatabaseConfigurationError, ValueError, TypeError):
+        raise SystemExit(6)
+    except Exception:
+        raise SystemExit(7)
+print("\n".join(config.FRONTEND_ORIGINS))
 '@
     $probePath = Join-Path ([System.IO.Path]::GetTempPath()) ("airline-launcher-" + [Guid]::NewGuid().ToString("N") + ".py")
     [System.IO.File]::WriteAllText($probePath, $probe, (New-Object System.Text.UTF8Encoding($false)))
@@ -186,8 +191,15 @@ except Exception:
     if ($probeResult -eq 6) { throw "MySQL settings are incomplete or invalid in backend/.env or the process environment." }
     if ($probeResult -eq 1) { throw "MySQL did not accept the connection. Start MySQL separately and check the connection settings." }
     if ($probeResult -ne 0) { throw "The local configuration preflight failed. Check Python and backend/.env." }
-    $configuredOrigins = @($probeOutput | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
-    Write-Host "MySQL connection is ready. No database rows were changed."
+    $probeLines = @($probeOutput | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    $splitMode = $probeLines.Count -gt 0 -and $probeLines[0] -eq "split"
+    $configuredOrigins = @($probeLines | Select-Object -Skip 1)
+    if ($splitMode) {
+        Write-Host "Split database mode detected. Database connections are checked by their own services."
+    }
+    else {
+        Write-Host "MySQL connection is ready. No database rows were changed."
+    }
 
     Assert-PortAvailable -Port $HubnetPort -Name "Fake HUBNET"
     Assert-PortAvailable -Port $EtlPort -Name "ETL control service"
@@ -221,10 +233,21 @@ except Exception:
         -LogPrefix "etl-control"
     Wait-ForHttp -Process $etl -Url "http://127.0.0.1:$EtlPort/docs" -Name "ETL control service"
 
+    if ($splitMode) {
+        $builder = Start-LocalProcess -Name "dashboard builder" `
+            -Arguments @("-m", "builder") -LogPrefix "dashboard-builder" `
+            -WorkingDirectory (Join-Path $repoRoot "backend/src")
+    }
+
     $api = Start-LocalProcess -Name "read API" `
         -Arguments @("-m", "uvicorn", "api.app:app", "--app-dir", "backend/src", "--host", "127.0.0.1", "--port", "8000") `
         -LogPrefix "read-api"
-    Wait-ForHttp -Process $api -Url "http://127.0.0.1:8000/api/months" -Name "Read API and MySQL"
+    if ($splitMode) {
+        Wait-ForHttp -Process $api -Url "http://127.0.0.1:8000/docs" -Name "Read API process"
+    }
+    else {
+        Wait-ForHttp -Process $api -Url "http://127.0.0.1:8000/api/months" -Name "Read API and MySQL"
+    }
 
     $frontend = Start-LocalProcess -Name "static frontend" `
         -Arguments @("-m", "http.server", "$FrontendPort", "--bind", "127.0.0.1", "--directory", "frontend") `
@@ -232,6 +255,7 @@ except Exception:
     Wait-ForHttp -Process $frontend -Url "http://127.0.0.1:$FrontendPort/" -Name "Static frontend"
 
     Write-Host "Local services are ready. Dashboard: http://127.0.0.1:$FrontendPort/"
+    if ($splitMode) { Write-Host "Dashboard builder is running separately and retries database errors. Apply backend/src/db/builder_schema.sql to the dashboard database before using split mode." }
     Write-Host "No ETL run was started. In a second terminal, run python backend/src/trigger_etl.py --month YYYY-MM when ready."
     Write-Host "Press Ctrl+C to stop only this launcher's services."
     while ($true) {

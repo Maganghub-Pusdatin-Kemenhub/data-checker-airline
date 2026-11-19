@@ -104,6 +104,21 @@ def test_running_pending_is_reconciled_before_mode_change(simulation, monkeypatc
     assert calls[-1][1] == '2026-08'
 
 
+def test_split_schedule_advances_on_ingest_without_waiting_for_publication(simulation, monkeypatch):
+    m = simulation
+    monkeypatch.setattr(m.connection, 'split_enabled', lambda: True)
+    values = iter([(None, 'missing'), ({'status': 'ingested'}, None)])
+    monkeypatch.setattr(m, 'status', lambda *args: next(values))
+    execute = Mock(return_value=0)
+    monkeypatch.setattr(m.trigger_etl, 'execute', execute)
+    assert m.tick() == 0
+    assert execute.call_args.kwargs['wait_for_publication'] is False
+    assert m.load(m.STATE)['pending'] is None
+    assert m.load(m.STATE)['index'] == 1
+    event = json.loads((m.DIRECTORY / 'ticks.jsonl').read_text().splitlines()[-1])
+    assert event['status'] == 'ingested'
+
+
 def test_replaced_result_is_410_for_all_payload_routes(monkeypatch):
     from api.app import app
     from services import report_service
