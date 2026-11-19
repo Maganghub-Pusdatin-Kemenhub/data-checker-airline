@@ -8,7 +8,7 @@ from etl_trace import TimedConnection, current, span
 
 def _connect():
     with span("read.mysql.connect"):
-        conn = connection.connect()
+        conn = connection.connect("read") if connection.split_enabled() else connection.connect()
         conn.start_transaction(isolation_level="REPEATABLE READ", consistent_snapshot=True, readonly=True)
         return TimedConnection(conn) if current() else conn
 
@@ -64,6 +64,10 @@ def _select_run(conn, month=None, run_id=None):
                     " AND ".join(clauses) + " ORDER BY period_month DESC LIMIT 1", tuple(params))
         row = cur.fetchone()
     if not row:
+        if run_id and connection.split_enabled():
+            pending = _checkpoint_status(conn, month, run_id)
+            if pending and pending["status"] == "superseded":
+                raise ReplacedReport("Versi sumber sudah digantikan sebelum publikasi.")
         raise MissingReport("Belum ada hasil terbit untuk bulan/versi ini.")
     requested_id, period_month, published_at, source_stamp, status, schema_version, result_run_id, deleted_at = row
     if deleted_at is not None:
@@ -234,6 +238,29 @@ def findings(mark=None, airline=None, q=None, from_date=None, to_date=None, offs
         conn.close()
 
 
+def _checkpoint_status(conn, month, run_id=None):
+    """Report unpublished source versions from the DB2 mirror only."""
+    with conn.cursor() as cur:
+        cur.execute("""SELECT run_id,period_month,source_status,build_status,last_error
+            FROM builder_checkpoints WHERE (%s IS NULL OR period_month=%s)
+            AND (%s IS NULL OR run_id=%s)
+            ORDER BY source_sequence DESC LIMIT 1""",
+            (month, month, run_id, run_id))
+        row = cur.fetchone()
+    if not row:
+        return None
+    identity, period, source_state, build_state, error = row
+    if build_state == "published":
+        return None
+    state = "failed" if source_state == "failed" or build_state == "failed" else (
+        "superseded" if build_state == "superseded" else "running")
+    phase = {"failed": "Gagal", "superseded": "Digantikan sebelum publikasi",
+             "running": "Menunggu pemeriksaan dan publikasi"}[state]
+    return {"run_id": identity, "month": period.strftime("%Y-%m"),
+            "status": state, "running": state == "running", "pct": 100 if state == "superseded" else 5,
+            "fase": phase, "error": error, "result_available": False}
+
+
 def run_status(month=None, run_id=None):
     requested = _month(month)
     canonical_id = None
@@ -254,6 +281,14 @@ def run_status(month=None, run_id=None):
                     WHERE (%s IS NULL OR period_month=%s) ORDER BY started_at DESC,run_id DESC LIMIT 1""",
                     (requested, requested))
             row = cur.fetchone()
+        interrupted = row is not None and row[5] == "InterruptedBuild" and row[2] == "failed"
+        if connection.split_enabled():
+            pending = _checkpoint_status(conn, requested, canonical_id)
+            # Keep the original response for stored run history. An interrupted
+            # build is superseded publicly only after a newer source is chosen.
+            if pending and (not row or pending["run_id"] != row[0]
+                            or (interrupted and pending["status"] == "superseded")):
+                return pending
     finally:
         conn.close()
     if not row:

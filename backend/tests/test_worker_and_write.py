@@ -399,6 +399,44 @@ def test_raw_input_without_reusable_result_runs_normal_pipeline(monkeypatch, mak
     publish.assert_called_once()
 
 
+def test_split_worker_rejects_frame_loader_before_opening_databases(monkeypatch):
+    monkeypatch.setattr(worker.connection, "split_enabled", lambda: True)
+    connector = Mock(side_effect=AssertionError("database was opened"))
+    with pytest.raises(TypeError, match="raw records"):
+        worker.run(date(2026, 8, 1), load_frame=lambda: None, connect=connector)
+    connector.assert_not_called()
+
+
+def test_split_worker_only_ingests_raw_source_and_never_builds_dashboard(monkeypatch):
+    from db import source as source_store
+
+    run_id = "00000000-0000-4000-8000-000000000021"
+    records = [{"id": "source-record", "unused_source_field": "preserved"}]
+    load_records = Mock(return_value=records)
+    expected = {
+        "run_id": run_id, "month": "2026-08", "source": "hubnet",
+        "status": "completed", "record_count": 1,
+    }
+    ingest = Mock(return_value=expected)
+    monkeypatch.setattr(worker.connection, "split_enabled", lambda: True)
+    monkeypatch.setattr(source_store, "ingest_from_loader", ingest)
+    monkeypatch.setattr(rows, "build", Mock(side_effect=AssertionError("worker ran checker")))
+    monkeypatch.setattr(reports, "build", Mock(side_effect=AssertionError("worker built report")))
+    connector = Mock(side_effect=AssertionError("worker opened a database directly"))
+
+    result = worker.run(
+        date(2026, 8, 1), source="hubnet", connect=connector, run_id=run_id,
+        load_records=load_records,
+    )
+
+    assert result == expected
+    ingest.assert_called_once()
+    assert ingest.call_args.args == (load_records, date(2026, 8, 1), "hubnet", run_id)
+    assert ingest.call_args.kwargs["connect"] is connector
+    ingest.call_args.kwargs["on_started"]({"run_id": run_id})
+    assert connector.call_count == 0
+
+
 def test_worker_failure_records_failure_without_exposing_source_message(monkeypatch, capsys, make_frame):
     from contextlib import nullcontext
 

@@ -6,7 +6,7 @@ import subprocess
 import sys
 from datetime import datetime
 from pathlib import Path
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import config
 from db import connection, write
@@ -22,8 +22,25 @@ def run(month, load_frame=None, source="file", connect=connection.connect, run_i
         raise TypeError("load_records must be callable.")
     if load_records is None and not callable(load_frame):
         raise TypeError("A frame loader or raw-record loader is required.")
-    if load_records is not None and not callable(normalize_records):
+    if (load_records is not None and not connection.split_enabled()
+            and not callable(normalize_records)):
         raise TypeError("normalize_records must be callable with load_records.")
+    if connection.split_enabled():
+        if load_records is None:
+            raise TypeError("Split ingestion requires raw records; the builder owns normalization and checks.")
+        from db import source as source_store
+
+        requested_run_id = str(UUID(run_id)) if run_id is not None else str(uuid4())
+        if current():
+            current().run_id = requested_run_id
+        with span("source.ingest"):
+            return source_store.ingest_from_loader(
+                load_records, month, source, requested_run_id, connect=connect,
+                on_started=lambda _registry: print(
+                    f"Started run: {requested_run_id}", file=sys.stderr, flush=True,
+                ),
+            )
+
     with span("mysql.connect"):
         conn = connect()
         if current():
@@ -130,8 +147,9 @@ def invoke(month):
     if result.returncode:
         raise RuntimeError("Worker gagal; periksa status run di MySQL.")
     for line in result.stdout.splitlines():
-        if line.startswith("Published run: "):
-            return str(UUID(line.removeprefix("Published run: ").strip()))
+        if line.startswith(("Published run: ", "Ingested run: ")):
+            run_id_text = line.removeprefix("Published run: ").removeprefix("Ingested run: ").split()[0]
+            return str(UUID(run_id_text))
     raise RuntimeError("Worker selesai tanpa identitas run terbit.")
 
 
@@ -154,9 +172,14 @@ def _main(argv=None):
         else:
             load_records = lambda: load_file_records(args.file)
             normalize_records = lambda records: _normalize_month_records(records, args.month, args.file)
-        run_id = run(args.month, None, source=source_name, run_id=args.run_id,
+        result = run(args.month, None, source=source_name, run_id=args.run_id,
                      load_records=load_records, normalize_records=normalize_records)
-        print(f"Published run: {run_id}")
+        if isinstance(result, dict):
+            run_id = str(UUID(result["run_id"]))
+            print(f"Ingested run: {run_id} status=ingested")
+        else:
+            run_id = str(UUID(result))
+            print(f"Published run: {run_id}")
         return 0
     except write.RunAlreadyExists as exc:
         run_id = exc.run["run_id"]
@@ -170,6 +193,21 @@ def _main(argv=None):
         print("Worker lain masih berjalan.", file=sys.stderr)
         return 2
     except Exception as exc:
+        if connection.split_enabled():
+            from db import source as source_store
+
+            if isinstance(exc, source_store.RunAlreadyExists):
+                existing = exc.run
+                run_id = str(UUID(existing["run_id"]))
+                status = existing["status"]
+                if status == "completed":
+                    print(f"Ingested run: {run_id} status=ingested")
+                    return 0
+                print(f"Existing run: {run_id} status={status}")
+                return 1
+            if isinstance(exc, source_store.RunIdConflict):
+                print("Worker gagal (RunIdConflict); run_id sudah dipakai untuk bulan atau sumber lain.", file=sys.stderr)
+                return 1
         print(f"Worker gagal ({type(exc).__name__}); hasil publik lama dipertahankan bila publikasi belum selesai.", file=sys.stderr)
         return 1
 

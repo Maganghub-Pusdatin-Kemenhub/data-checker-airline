@@ -2,12 +2,11 @@ import importlib
 from datetime import date
 from unittest.mock import MagicMock
 
+import config
 import httpx
 import pytest
-from fastapi.testclient import TestClient
-
-import config
 from db import read
+from fastapi.testclient import TestClient
 from services import report_service
 
 
@@ -272,6 +271,23 @@ def test_manual_proxy_rejects_mismatched_etl_receipt(client, monkeypatch):
         "month": "2026-08", "run_id": "00000000-0000-4000-8000-000000000001",
     })
     assert response.status_code == 502
+
+
+def test_manual_proxy_accepts_ingested_receipt_without_claiming_publication(client, monkeypatch):
+    api_module = importlib.import_module("api.app")
+    run_id = "00000000-0000-4000-8000-000000000021"
+    receipt = {
+        "run_id": run_id, "month": "2026-08", "status": "ingested",
+        "running": False, "pct": 100,
+        "fase": "Sumber tersimpan; publikasi dashboard berjalan terpisah.",
+        "error": None,
+    }
+    monkeypatch.setattr(api_module, "_post_etl_run", lambda *args: httpx.Response(200, json=receipt))
+
+    response = client.post("/api/runs", params={"month": "2026-08", "run_id": run_id})
+
+    assert response.status_code == 200
+    assert response.json() == receipt
 
 
 @pytest.mark.parametrize("invalid_body", [None, [], "not-an-object"])

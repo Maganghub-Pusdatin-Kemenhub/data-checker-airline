@@ -9,21 +9,64 @@ import threading
 from argparse import ArgumentTypeError
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Literal
 from uuid import UUID
 
+import config
 import mysql.connector
+from db import connection, read, write
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import JSONResponse
-
-import config
-from db import connection, read, write
 from worker import parse_month
 
 
 @asynccontextmanager
 async def _lifespan(_app):
     _recover_all_if_idle()
-    yield
+    stop = threading.Event()
+    maintenance = None
+    if connection.split_enabled():
+        maintenance = threading.Thread(target=_source_maintenance, args=(stop,),
+                                       name="source-delivery-reconciliation", daemon=True)
+        maintenance.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        if maintenance is not None:
+            maintenance.join(timeout=12)
+
+
+def _source_maintenance(stop):
+    """Ingest service owns DB1 retirement; accepting input never waits here."""
+    from db import source as source_store
+    previous_error = None
+    while not stop.is_set():
+        try:
+            _recover_source_if_idle()
+            source_store.reconcile_deliveries(stop_event=stop)
+            if previous_error is not None:
+                logger.info("Source delivery reconciliation recovered.")
+            previous_error = None
+        except (mysql.connector.Error, connection.DatabaseConfigurationError, source_store.SourceIntegrityError) as exc:
+            key = (type(exc).__name__, getattr(exc, "errno", None))
+            if key != previous_error:
+                logger.warning("Source reconciliation deferred (%s, errno=%s).", *key)
+            previous_error = key
+        stop.wait(5)
+
+
+def _recover_source_if_idle():
+    from db import source as source_store
+    source_db = connection.connect("source")
+    try:
+        try:
+            with write.worker_lock(source_db):
+                source_store.recover_interrupted(source_db)
+        except write.WorkerBusy:
+            return
+    finally:
+        source_db.close()
 
 
 app = FastAPI(title="Data Checker Airline ETL Control", version="1.0", lifespan=_lifespan)
@@ -60,8 +103,64 @@ def _authenticate(authorization):
         )
 
 
-def _status(run_id):
+def _status(run_id, *, ingest_only=False):
     try:
+        if connection.split_enabled():
+            from db import source as source_store
+
+            if not ingest_only:
+                try:
+                    return read.run_status(run_id=run_id)
+                except read.MissingReport:
+                    pass  # Source may be committed before the first builder poll.
+                except mysql.connector.Error as exc:
+                    if not connection.is_transient_error(exc):
+                        raise
+            registry_run = source_store.get_run(run_id, connect=connection.connect)
+            if registry_run is None:
+                return None
+            source_state = registry_run["status"]
+            if source_state == "metadata_only":
+                legacy = registry_run["legacy_metadata"]["run"]
+                return {"run_id": str(registry_run["run_id"]), "month": registry_run["month"],
+                        "status": legacy["status"], "running": False, "pct": int(legacy["progress_pct"]),
+                        "fase": legacy["phase"], "error": legacy["error_message"], "result_available": False,
+                        "ingest_status": "metadata_only"}
+            if source_state == "completed" and ingest_only:
+                return {"run_id": str(registry_run["run_id"]), "month": registry_run["month"],
+                        "status": "ingested", "running": False, "pct": 100,
+                        "fase": "Sumber tersimpan; publikasi berjalan terpisah.",
+                        "error": None, "ingest_status": "completed"}
+            if source_state == "completed":
+                if registry_run.get("payload_deleted_at") is not None:
+                    return {"run_id": str(registry_run["run_id"]), "month": registry_run["month"],
+                            "status": "superseded", "running": False, "pct": 100,
+                            "fase": "Hasil bulan ini sudah digantikan.", "error": None,
+                            "result_available": False, "ingest_status": "completed"}
+                status = "running"
+                phase = "Sumber tersimpan; menunggu pemeriksaan dan publikasi."
+                pct = 5
+                running = True
+            elif source_state == "failed":
+                status = "failed"
+                phase = "Ingesti gagal."
+                pct = 5
+                running = False
+            else:
+                status = "running"
+                phase = "Menyimpan sumber."
+                pct = 5
+                running = True
+            return {
+                "run_id": str(registry_run["run_id"]),
+                "month": registry_run["month"],
+                "status": status,
+                "running": running,
+                "pct": pct,
+                "fase": phase,
+                "error": registry_run.get("error"),
+                "ingest_status": source_state,
+            }
         return read.run_status(run_id=run_id)
     except read.MissingReport:
         return None
@@ -73,13 +172,19 @@ def _status(run_id):
 
 def _recover_interrupted_if_idle(run_id):
     """Only recover running rows after obtaining the database-wide worker lock."""
-    conn = connection.connect()
+    split_mode = connection.split_enabled()
+    conn = connection.connect("source") if split_mode else connection.connect()
     try:
         try:
             with write.worker_lock(conn):
-                existing = write.get_run(conn, run_id)
-                if existing is not None and existing["status"] == "running":
-                    write.recover_interrupted(conn)
+                if split_mode:
+                    from db import source as source_store
+
+                    source_store.recover_interrupted(conn, run_id=run_id)
+                else:
+                    existing = write.get_run(conn, run_id)
+                    if existing is not None and existing["status"] == "running":
+                        write.recover_interrupted(conn)
         except write.WorkerBusy:
             return
     finally:
@@ -90,10 +195,16 @@ def _recover_all_if_idle():
     """On service restart, mark abandoned running rows only if no worker owns the lock."""
     conn = None
     try:
-        conn = connection.connect()
+        split_mode = connection.split_enabled()
+        conn = connection.connect("source") if split_mode else connection.connect()
         try:
             with write.worker_lock(conn):
-                write.recover_interrupted(conn)
+                if split_mode:
+                    from db import source as source_store
+
+                    source_store.recover_interrupted(conn)
+                else:
+                    write.recover_interrupted(conn)
         except write.WorkerBusy:
             return
     except (mysql.connector.Error, ValueError):
@@ -108,6 +219,11 @@ def _response_for_status(status, expected_month):
     if status["month"] != expected_month:
         raise HTTPException(status_code=409, detail="run_id sudah dipakai untuk bulan lain.")
     return JSONResponse(status_code=202 if status["running"] else 200, content=status)
+
+
+def _intake_receipt(run_id):
+    """Accepting input never queries DB2; publication monitoring is separate."""
+    return _status(run_id, ingest_only=True) if connection.split_enabled() else _status(run_id)
 
 
 def _spawn_worker(month, run_id):
@@ -148,6 +264,9 @@ def _spawn_worker(month, run_id):
                     if line == f"Started run: {run_id}":
                         signal["kind"] = "started"
                         event.set()
+                    elif line.startswith(f"Ingested run: {run_id} status=ingested"):
+                        signal["kind"] = "ingested"
+                        event.set()
                     elif line.startswith(f"Existing run: {run_id} status="):
                         signal["kind"] = "existing"
                         event.set()
@@ -163,7 +282,7 @@ def _spawn_worker(month, run_id):
 
     threading.Thread(target=drain_output, name=f"etl-output-{run_id}", daemon=True).start()
     if not event.wait(config.ETL_START_TIMEOUT_SECONDS):
-        status = _status(run_id)
+        status = _intake_receipt(run_id)
         if status is not None:
             return _response_for_status(status, month)
         raise HTTPException(
@@ -171,7 +290,7 @@ def _spawn_worker(month, run_id):
             detail=f"Worker belum mengonfirmasi run; periksa run_id {run_id} sebelum mencoba ulang.",
         )
 
-    status = _status(run_id)
+    status = _intake_receipt(run_id)
     if status is not None:
         return _response_for_status(status, month)
     if finished.is_set() and process.returncode == 2:
@@ -193,24 +312,27 @@ def start_run(
     except ArgumentTypeError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     canonical_id = str(run_id)
-    existing = _status(canonical_id)
+    existing = _intake_receipt(canonical_id)
     if existing is not None:
         if existing["month"] != requested_month:
             raise HTTPException(status_code=409, detail="run_id sudah dipakai untuk bulan lain.")
         if existing["status"] != "running":
             return JSONResponse(status_code=200, content=existing)
+        if existing.get("ingest_status") == "completed":
+            return JSONResponse(status_code=202, content=existing)
     return _spawn_worker(requested_month, canonical_id)
 
 
 @app.get("/runs/{run_id}")
-def get_run(run_id: UUID, authorization: str | None = Header(default=None)):
+def get_run(run_id: UUID, authorization: str | None = Header(default=None),
+            stage: Literal["publication", "ingest"] = "publication"):
     _authenticate(authorization)
-    status = _status(str(run_id))
+    status = _intake_receipt(str(run_id)) if stage == "ingest" else _status(str(run_id))
     if status is None:
         raise HTTPException(status_code=404, detail="Run tidak ditemukan.")
-    if status["running"]:
+    if status["running"] and (stage == "ingest" or not connection.split_enabled()):
         _recover_interrupted_if_idle(str(run_id))
-        status = _status(str(run_id))
+        status = _intake_receipt(str(run_id)) if stage == "ingest" else _status(str(run_id))
         if status is None:
             raise HTTPException(status_code=404, detail="Run tidak ditemukan.")
     return status

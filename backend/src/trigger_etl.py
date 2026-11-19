@@ -20,9 +20,12 @@ def _positive_seconds(value):
     return seconds
 
 
-def _request_status(client, run_id, month, headers, timeout_seconds):
+def _request_status(client, run_id, month, headers, timeout_seconds, *, stage="publication"):
     try:
-        response = client.get(f"/runs/{run_id}", headers=headers, timeout=timeout_seconds)
+        options = {"headers": headers, "timeout": timeout_seconds}
+        if stage == "ingest":
+            options["params"] = {"stage": "ingest"}
+        response = client.get(f"/runs/{run_id}", **options)
     except httpx.RequestError:
         return None, "unreachable"
     if response.status_code == 404:
@@ -39,7 +42,7 @@ def _request_status(client, run_id, month, headers, timeout_seconds):
         return None, "run-id-mismatch"
     if status.get("month") != month:
         return None, "month-mismatch"
-    if status.get("status") not in {"running", "published", "superseded", "failed"}:
+    if status.get("status") not in {"running", "ingested", "published", "superseded", "failed"}:
         return None, "unknown-status"
     if not isinstance(status.get("running"), bool):
         return None, "invalid-running-flag"
@@ -53,7 +56,7 @@ def _remaining_request_timeout(deadline):
     return min(config.ETL_REQUEST_TIMEOUT_SECONDS, remaining)
 
 
-def execute(month, timeout_seconds=None, client_factory=httpx.Client, run_id=None):
+def execute(month, timeout_seconds=None, client_factory=httpx.Client, run_id=None, *, wait_for_publication=True):
     if not config.ETL_CONTROL_TOKEN:
         print("ETL_CONTROL_TOKEN belum dikonfigurasi.")
         return 2
@@ -62,6 +65,7 @@ def execute(month, timeout_seconds=None, client_factory=httpx.Client, run_id=Non
     deadline = time.monotonic() + (timeout_seconds or config.ETL_RUN_TIMEOUT_SECONDS)
     headers = {"Authorization": f"Bearer {config.ETL_CONTROL_TOKEN}"}
     params = {"month": month, "run_id": run_id}
+    status_options = {} if wait_for_publication else {"stage": "ingest"}
 
     client_context = client_factory(
         base_url=config.ETL_BASE_URL,
@@ -83,7 +87,7 @@ def execute(month, timeout_seconds=None, client_factory=httpx.Client, run_id=Non
                     if status_timeout is None:
                         break
                     status, problem = _request_status(
-                        client, run_id, month, headers, status_timeout,
+                        client, run_id, month, headers, status_timeout, **status_options,
                     )
                     if status is not None:
                         needs_start = False
@@ -105,7 +109,7 @@ def execute(month, timeout_seconds=None, client_factory=httpx.Client, run_id=Non
                         if accepted.get("run_id") != run_id or accepted.get("month") != month:
                             print("Layanan ETL mengembalikan run_id atau bulan yang berbeda.")
                             return 1
-                        if accepted.get("status") not in {"running", "published", "superseded", "failed"}:
+                        if accepted.get("status") not in {"running", "ingested", "published", "superseded", "failed"}:
                             print("Layanan ETL mengembalikan status yang tidak sah.")
                             return 1
                         needs_start = False
@@ -114,7 +118,7 @@ def execute(month, timeout_seconds=None, client_factory=httpx.Client, run_id=Non
                         if status_timeout is None:
                             break
                         status, problem = _request_status(
-                            client, run_id, month, headers, status_timeout,
+                            client, run_id, month, headers, status_timeout, **status_options,
                         )
                         if status is not None:
                             needs_start = False
@@ -129,7 +133,7 @@ def execute(month, timeout_seconds=None, client_factory=httpx.Client, run_id=Non
                         if status_timeout is None:
                             break
                         status, problem = _request_status(
-                            client, run_id, month, headers, status_timeout,
+                            client, run_id, month, headers, status_timeout, **status_options,
                         )
                         if status is not None:
                             needs_start = False
@@ -148,17 +152,23 @@ def execute(month, timeout_seconds=None, client_factory=httpx.Client, run_id=Non
             if status_timeout is None:
                 break
             status, problem = _request_status(
-                client, run_id, month, headers, status_timeout,
+                client, run_id, month, headers, status_timeout, **status_options,
             )
             if status is not None:
                 state = status.get("status")
+                if state == "ingested":
+                    # A source receipt is not successful dashboard publication.
+                    needs_start = False
+                    if not wait_for_publication:
+                        print(f"Ingesti run {run_id} selesai; publikasi berjalan terpisah.")
+                        return 0
                 if state in ("published", "superseded"):
                     print(f"Run {run_id} selesai dengan status {state}.")
                     return 0
                 if state == "failed":
                     print(f"Run {run_id} gagal: {status.get('error') or 'alasan tidak tersedia'}.")
                     return 1
-                if state != "running":
+                if state not in ("running", "ingested"):
                     print(f"Status run {run_id} tidak dikenali: {state!r}.")
                     return 1
             elif problem == "missing":

@@ -326,7 +326,7 @@ def validate_month(frame, month):
 
 
 @action("db.write.payloads")
-def payloads(checked, report, run_id):
+def payloads(checked, report, run_id, *, include_source=True):
     """Associate display rows by stable input index, never by source ID."""
     with span("db.write.payloads.frame_flags_nat"):
         frame, flags, nat = checked.frame, checked.flags, checked.nationalities
@@ -366,12 +366,14 @@ def payloads(checked, report, run_id):
                     duplicate_groups[key_json] = group
             else:
                 group = None
-            flights.append((run_id, position + 1, text(row.get("id")), text(row.get("ref_id")),
+            values = (run_id, position + 1, text(row.get("id")), text(row.get("ref_id")),
                 text(row.get("airlines_id")), text(row.get("FLT_NUMBER")),
                 None if pd.isna(row["FLT_DATE"]) else row["FLT_DATE"].date(),
                 text(row.get("ORI")), text(row.get("DEST")), bool(f["LENGKAP"]),
-                f["ISI"], duplicate, bool(finding_values[position]), group,
-                as_json({k: v for k, v in row.items() if not k.endswith("_N")}), as_json(display[position])))
+                f["ISI"], duplicate, bool(finding_values[position]), group)
+            if include_source:
+                values += (as_json({k: v for k, v in row.items() if not k.endswith("_N")}),)
+            flights.append((*values, as_json(display[position])))
             flag_rows.extend((run_id, position + 1, code) for code, value in f.items()
                              if code.startswith(("MISS_", "FORMAT_", "WARN_")) and bool(value))
     with span("db.write.payloads.entries"):
@@ -397,7 +399,7 @@ def payloads(checked, report, run_id):
 
 
 @action("db.write.publish")
-def publish(conn, run_id, checked, report):
+def publish(conn, run_id, checked, report, *, include_source=True, restore_published_at=None):
     """All children and public-version switch commit together; failures roll back."""
     with span("db.write.publish.assert_lock"):
         assert_lock(conn)
@@ -407,9 +409,12 @@ def publish(conn, run_id, checked, report):
             raise ValueError("Run tidak ada atau sudah selesai; tidak boleh ditulis ulang.")
         month = current[0][1]
         validate_month(checked.frame, month)
-        groups = payloads(checked, report, run_id)
+        groups = payloads(checked, report, run_id, include_source=include_source)
+        flight_columns = ("run_id,row_no,source_id,source_ref_id,airline_code,flight_number,flight_date,"
+                          "origin_code,destination_code,is_complete,content_label,is_duplicate,is_finding,"
+                          "duplicate_group" + (",record_payload" if include_source else "") + ",row_result")
         sqls = (
-            "INSERT INTO flights (run_id,row_no,source_id,source_ref_id,airline_code,flight_number,flight_date,origin_code,destination_code,is_complete,content_label,is_duplicate,is_finding,duplicate_group,record_payload,row_result) VALUES (" + ",".join(["%s"] * 16) + ")",
+            "INSERT INTO flights (" + flight_columns + ") VALUES (" + ",".join(["%s"] * len(flight_columns.split(","))) + ")",
             "INSERT INTO nationality_entries (run_id,row_no,entry_no,raw_code,raw_pax,mapped_code,pax_value,spec_ok,pax_present,pax_notnum,pax_negative) VALUES (" + ",".join(["%s"] * 11) + ")",
             "INSERT INTO flags (run_id,row_no,flag_code) VALUES (%s,%s,%s)",
             "INSERT INTO summaries (run_id,summary_key,scope,airline_code,summary_date,payload) VALUES (%s,%s,%s,%s,%s,%s)",
@@ -440,10 +445,14 @@ def publish(conn, run_id, checked, report):
             if execute(conn, f"SELECT COUNT(*) FROM {table} WHERE run_id=%s", (run_id,))[0][0] != len(records):
                 raise ValueError("Rekonsiliasi jumlah hasil gagal.")
         execute(conn, "UPDATE runs SET status='superseded' WHERE period_month=%s AND status='published'", (month,))
-        execute(conn, """UPDATE runs SET status='published', phase='Selesai', progress_pct=100,
-            finished_at=UTC_TIMESTAMP(6), published_at=UTC_TIMESTAMP(6), record_count=%s,
+        if restore_published_at is not None and not isinstance(restore_published_at, datetime):
+            raise TypeError("Waktu publikasi yang dipulihkan harus berasal dari metadata DATETIME.")
+        clock = "UTC_TIMESTAMP(6)" if restore_published_at is None else "%s"
+        times = () if restore_published_at is None else (restore_published_at, restore_published_at)
+        execute(conn, f"""UPDATE runs SET status='published', phase='Selesai', progress_pct=100,
+            finished_at={clock}, published_at={clock}, record_count=%s,
             source_stamp=%s WHERE run_id=%s AND status='running'""",
-            (len(checked.frame), report["sumber_stempel"], run_id))
+            (*times, len(checked.frame), report["sumber_stempel"], run_id))
         conn.commit()
     except BaseException:
         conn.rollback()

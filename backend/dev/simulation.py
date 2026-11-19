@@ -13,6 +13,7 @@ import httpx
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 import config
 import trigger_etl
+from db import connection
 from worker import parse_month
 
 DIRECTORY = config.RESULTS_DIR / 'simulation'
@@ -84,7 +85,9 @@ def pick(settings, state):
 def status(run_id, month):
     headers = {'Authorization': 'Bearer ' + config.ETL_CONTROL_TOKEN}
     with httpx.Client(base_url=config.ETL_BASE_URL, timeout=config.ETL_REQUEST_TIMEOUT_SECONDS) as client:
-        value, problem = trigger_etl._request_status(client, run_id, month, headers, config.ETL_REQUEST_TIMEOUT_SECONDS)
+        options = {"stage": "ingest"} if connection.split_enabled() else {}
+        value, problem = trigger_etl._request_status(client, run_id, month, headers,
+                                                   config.ETL_REQUEST_TIMEOUT_SECONDS, **options)
     return value, problem
 
 
@@ -121,15 +124,16 @@ def tick():
         if existing is None or existing['status'] == 'running':
             # Replay only this UUID. An unavailable or uncertain service cannot
             # cause a new attempt to be minted on the next tick.
-            event['exit_code'] = trigger_etl.execute(pending['month'], run_id=pending['run_id'])
+            options = {"wait_for_publication": False} if connection.split_enabled() else {}
+            event['exit_code'] = trigger_etl.execute(pending['month'], run_id=pending['run_id'], **options)
             existing, problem = status(pending['run_id'], pending['month'])
         if existing is None:
             event.update(status='unconfirmed', problem=problem)
             return 1
         event['status'] = existing['status']
-        if existing['status'] in ('published', 'superseded'):
-            # Superseded is also proof that this UUID was published, even if a
-            # later manual run replaced it before reconciliation.
+        if existing['status'] in ('published', 'superseded', 'ingested'):
+            # In split mode the schedule advances on durable intake, independent
+            # of publication. The logged status never calls ingestion published.
             state.update(index=pending['index'] + 1 if pending['mode'] == 'rotate' else 0,
                          revision=pending['revision'], pending=None)
             save(STATE, state)
