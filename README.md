@@ -260,7 +260,7 @@ Buka satu tab **Windows PowerShell** pada folder tempat Anda menyimpan repo.
 9. Inisialisasi data awal server MySQL DB1.
 
    ```powershell
-   & "$MySqlDir\bin\mysqld.exe" --defaults-file=demo-windows\DB1\my.ini --datadir=backend\results\mysql-demo\DB1\data --log-error=backend\results\mysql-demo\DB1\mysql.log --initialize-insecure
+   & "$MySqlDir\bin\mysqld.exe" "--defaults-file=$PWD\demo-windows\DB1\my.ini" "--datadir=$PWD\backend\results\mysql-demo\DB1\data" "--log-error=$PWD\backend\results\mysql-demo\DB1\mysql.log" --initialize-insecure
    ```
 
    Hasil: Perintah selesai dan kembali ke prompt tanpa error.
@@ -270,7 +270,7 @@ Buka satu tab **Windows PowerShell** pada folder tempat Anda menyimpan repo.
 10. Inisialisasi data awal server MySQL DB2.
 
     ```powershell
-    & "$MySqlDir\bin\mysqld.exe" --defaults-file=demo-windows\DB2\my.ini --datadir=backend\results\mysql-demo\DB2\data --log-error=backend\results\mysql-demo\DB2\mysql.log --initialize-insecure
+    & "$MySqlDir\bin\mysqld.exe" "--defaults-file=$PWD\demo-windows\DB2\my.ini" "--datadir=$PWD\backend\results\mysql-demo\DB2\data" "--log-error=$PWD\backend\results\mysql-demo\DB2\mysql.log" --initialize-insecure
     ```
 
     Hasil: Perintah selesai dan kembali ke prompt tanpa error.
@@ -278,7 +278,7 @@ Buka satu tab **Windows PowerShell** pada folder tempat Anda menyimpan repo.
 11. Jalankan server MySQL DB1 pada port `3307`.
 
     ```powershell
-    Start-Process "$MySqlDir\bin\mysqld.exe" '--defaults-file=demo-windows\DB1\my.ini --datadir=backend\results\mysql-demo\DB1\data --log-error=backend\results\mysql-demo\DB1\mysql.log'
+    Start-Process "$MySqlDir\bin\mysqld.exe" ('--defaults-file="{0}\demo-windows\DB1\my.ini" --datadir="{0}\backend\results\mysql-demo\DB1\data" --log-error="{0}\backend\results\mysql-demo\DB1\mysql.log"' -f $PWD)
     ```
 
     Hasil: Satu window `mysqld.exe` terbuka dan tetap berjalan untuk DB1.
@@ -286,7 +286,7 @@ Buka satu tab **Windows PowerShell** pada folder tempat Anda menyimpan repo.
 12. Jalankan server MySQL DB2 pada port `3308`.
 
     ```powershell
-    Start-Process "$MySqlDir\bin\mysqld.exe" '--defaults-file=demo-windows\DB2\my.ini --datadir=backend\results\mysql-demo\DB2\data --log-error=backend\results\mysql-demo\DB2\mysql.log'
+    Start-Process "$MySqlDir\bin\mysqld.exe" ('--defaults-file="{0}\demo-windows\DB2\my.ini" --datadir="{0}\backend\results\mysql-demo\DB2\data" --log-error="{0}\backend\results\mysql-demo\DB2\mysql.log"' -f $PWD)
     ```
 
     Hasil: Window `mysqld.exe` kedua terbuka dan tetap berjalan untuk DB2.
@@ -444,7 +444,7 @@ Jika setup sudah selesai, buka PowerShell di folder proyek lalu jalankan langkah
 2. Nyalakan DB1 pada port `3307`.
 
    ```powershell
-   Start-Process "$MySqlDir\bin\mysqld.exe" '--defaults-file=demo-windows\DB1\my.ini --datadir=backend\results\mysql-demo\DB1\data --log-error=backend\results\mysql-demo\DB1\mysql.log'
+   Start-Process "$MySqlDir\bin\mysqld.exe" ('--defaults-file="{0}\demo-windows\DB1\my.ini" --datadir="{0}\backend\results\mysql-demo\DB1\data" --log-error="{0}\backend\results\mysql-demo\DB1\mysql.log"' -f $PWD)
    ```
 
    Hasil: Window `mysqld.exe` DB1 terbuka dan berjalan.
@@ -452,7 +452,7 @@ Jika setup sudah selesai, buka PowerShell di folder proyek lalu jalankan langkah
 3. Nyalakan DB2 pada port `3308`.
 
    ```powershell
-   Start-Process "$MySqlDir\bin\mysqld.exe" '--defaults-file=demo-windows\DB2\my.ini --datadir=backend\results\mysql-demo\DB2\data --log-error=backend\results\mysql-demo\DB2\mysql.log'
+   Start-Process "$MySqlDir\bin\mysqld.exe" ('--defaults-file="{0}\demo-windows\DB2\my.ini" --datadir="{0}\backend\results\mysql-demo\DB2\data" --log-error="{0}\backend\results\mysql-demo\DB2\mysql.log"' -f $PWD)
    ```
 
    Hasil: Window `mysqld.exe` DB2 terbuka dan berjalan.

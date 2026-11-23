@@ -89,14 +89,51 @@ function Resolve-MySqlDir {
     }
 }
 
+function Test-VenvPythonHealth {
+    param([string]$PythonPath)
+    if (-not (Test-Path -LiteralPath $PythonPath -PathType Leaf)) { return $false }
+    $priorEA = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    & $PythonPath -c "import ctypes, ssl, pip" 2>$null
+    $code = $LASTEXITCODE
+    $ErrorActionPreference = $priorEA
+    return ($code -eq 0)
+}
+
 function Ensure-PythonVenv {
     param([string]$BasePython)
-    $venvPy = Join-Path $script:repoRoot ".venv\Scripts\python.exe"
-    if (-not (Test-Path -LiteralPath $venvPy -PathType Leaf)) {
+    $localVenvDir = Join-Path $script:repoRoot ".venv"
+    $localPy = Join-Path $localVenvDir "Scripts\python.exe"
+    $fallbackVenvDir = Join-Path $env:LOCALAPPDATA "data-checker-airline\venv"
+    $fallbackPy = Join-Path $fallbackVenvDir "Scripts\python.exe"
+    $venvPy = $null
+
+    if (Test-VenvPythonHealth -PythonPath $localPy) {
+        $venvPy = $localPy
+    }
+    elseif (Test-VenvPythonHealth -PythonPath $fallbackPy) {
+        Write-Warning "Using fallback virtual environment at $fallbackVenvDir."
+        $venvPy = $fallbackPy
+    }
+    else {
         Write-Host "Creating Python virtual environment at .venv..."
-        & $BasePython -m venv (Join-Path $script:repoRoot ".venv")
-        if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $venvPy -PathType Leaf)) {
-            throw "Failed to create virtual environment at .venv."
+        $priorEA = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
+        & $BasePython -m venv $localVenvDir 2>&1 | Out-Host
+        $venvExit = $LASTEXITCODE
+        $ErrorActionPreference = $priorEA
+        if ($venvExit -eq 0 -and (Test-VenvPythonHealth -PythonPath $localPy)) {
+            $venvPy = $localPy
+        }
+        else {
+            Remove-Item -LiteralPath $localVenvDir -Recurse -Force -ErrorAction SilentlyContinue
+            Write-Warning "Local .venv could not run cleanly (for example under a Low-MIC folder); creating venv at $fallbackVenvDir..."
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $fallbackVenvDir) | Out-Null
+            & $BasePython -m venv $fallbackVenvDir
+            if ($LASTEXITCODE -ne 0 -or -not (Test-VenvPythonHealth -PythonPath $fallbackPy)) {
+                throw "Failed to create working virtual environment at .venv or $fallbackVenvDir."
+            }
+            $venvPy = $fallbackPy
         }
     }
 
@@ -149,15 +186,22 @@ function Test-MySqlPing {
 
 function Invoke-MySqlQuery {
     param([string]$MySqlExe, [string]$DefaultsFile, [string]$Sql)
-    $priorEA = $ErrorActionPreference
-    $ErrorActionPreference = "Continue"
-    $output = $Sql | & $MySqlExe "--defaults-file=$DefaultsFile" --no-login-paths --skip-password --batch --skip-column-names 2>&1
-    $code = $LASTEXITCODE
-    $ErrorActionPreference = $priorEA
-    if ($code -ne 0) {
-        throw "MySQL command failed ($DefaultsFile): $($output -join ' ')"
+    $errFile = [System.IO.Path]::GetTempFileName()
+    try {
+        $priorEA = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
+        $output = $Sql | & $MySqlExe "--defaults-file=$DefaultsFile" --no-login-paths --skip-password --batch --skip-column-names 2>$errFile
+        $code = $LASTEXITCODE
+        $ErrorActionPreference = $priorEA
+        if ($code -ne 0) {
+            $errText = (Get-Content -LiteralPath $errFile -Raw -ErrorAction SilentlyContinue)
+            throw "MySQL command failed ($DefaultsFile): $($output -join ' ') $errText"
+        }
+        return ($output -join "`n").Trim()
     }
-    return ($output -join "`n").Trim()
+    finally {
+        Remove-Item -LiteralPath $errFile -ErrorAction SilentlyContinue
+    }
 }
 
 function Ensure-MySqlInstance {
@@ -171,13 +215,15 @@ function Ensure-MySqlInstance {
     )
     $mysqldExe = Join-Path $MySqlBase "bin\mysqld.exe"
     $mysqlAdminExe = Join-Path $MySqlBase "bin\mysqladmin.exe"
+    $defaultsFull = Join-Path $script:repoRoot $DefaultsRel
     $dataDir = Join-Path $script:repoRoot $DataRel
+    $logFull = Join-Path $script:repoRoot $LogRel
     $mysqlSystemDir = Join-Path $dataDir "mysql"
     New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
 
     if (-not (Test-Path -LiteralPath $mysqlSystemDir)) {
         Write-Host "Initializing $Name data directory ($DataRel)..."
-        & $mysqldExe "--defaults-file=$DefaultsRel" "--datadir=$DataRel" "--log-error=$LogRel" --initialize-insecure
+        & $mysqldExe "--defaults-file=$defaultsFull" "--datadir=$dataDir" "--log-error=$logFull" --initialize-insecure
         if ($LASTEXITCODE -ne 0) {
             throw "mysqld --initialize-insecure failed for $Name. Check $LogRel."
         }
@@ -189,7 +235,7 @@ function Ensure-MySqlInstance {
     }
 
     Write-Host "Starting $Name on 127.0.0.1:$Port..."
-    $argLine = "--defaults-file=$DefaultsRel --datadir=$DataRel --log-error=$LogRel"
+    $argLine = ('--defaults-file="{0}" --datadir="{1}" --log-error="{2}"' -f $defaultsFull, $dataDir, $logFull)
     $proc = Start-Process -FilePath $mysqldExe -ArgumentList $argLine -WorkingDirectory $script:repoRoot -WindowStyle Hidden -PassThru
     $script:startedInstances.Add($DefaultsRel)
 
@@ -300,8 +346,8 @@ while time.time() < deadline:
         with urllib.request.urlopen('http://127.0.0.1:8000/api/months', timeout=2) as r:
             data = json.loads(r.read().decode('utf-8'))
         urllib.request.urlopen('http://127.0.0.1:8001/docs', timeout=2).close()
-        months = data.get('months') or []
-        if '$Month' in months:
+        published_months = {item.get('month') for item in (data.get('months') or []) if isinstance(item, dict)}
+        if '$Month' in published_months:
             sys.exit(0)
         subprocess.run([sys.executable, 'backend/src/trigger_etl.py', '--month', '$Month'], check=False)
         sys.exit(0)
