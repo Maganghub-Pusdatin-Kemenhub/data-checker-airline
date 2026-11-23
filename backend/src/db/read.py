@@ -6,6 +6,10 @@ from db import connection
 from etl_trace import TimedConnection, current, span
 
 
+# Use the indexed comparison and require an exact match, including whitespace.
+_AIRLINE_MATCH = "airline_code=%s AND CAST(airline_code AS BINARY)=CAST(%s AS BINARY)"
+
+
 def _connect():
     with span("read.mysql.connect"):
         conn = connection.connect("read") if connection.split_enabled() else connection.connect()
@@ -27,6 +31,13 @@ class ReplacedReport(LookupError):
 
 def _json(value):
     return json.loads(value) if isinstance(value, (str, bytes)) else value
+
+
+def _required_airline(airline):
+    code = (airline or "").strip()
+    if not code or code.casefold() == "semua maskapai":
+        raise InvalidQuery("Kode satu maskapai wajib diisi.")
+    return airline
 
 
 def _month(value):
@@ -130,8 +141,9 @@ def summary_report(scopes=("global", "day", "airline"), month=None, run_id=None,
         where = "run_id=%s AND scope IN (" + ",".join(["%s"]*len(scopes)) + ")"
         params = (meta["_data_run_id"], *scopes)
         if airline:
-            where += " AND airline_code=%s"
-            params += (airline,)
+            match = f"(scope='global' OR ({_AIRLINE_MATCH}))" if "global" in scopes else _AIRLINE_MATCH
+            where += " AND " + match
+            params += (airline, airline)
         with conn.cursor() as cur:
             cur.execute("SELECT scope,payload FROM summaries WHERE " + where +
                         " ORDER BY summary_date,airline_code", params)
@@ -142,7 +154,10 @@ def summary_report(scopes=("global", "day", "airline"), month=None, run_id=None,
     for scope, raw in rows:
         payload = _json(raw)
         if scope == "global":
-            report.update(payload)
+            if airline:
+                report["metrics"] = payload.get("metrics")
+            else:
+                report.update(payload)
         else:
             report[{"day": "daily", "day_airline": "daily_by_airline", "airline": "scorecard"}[scope]].append(payload)
     # Keep caller identity and metadata bound to the requested run, even if a
@@ -162,27 +177,64 @@ def latest_report():
         return None
 
 
-def overview(month, run_id=None):
-    report = summary_report(month=month, run_id=run_id)
-    return {key: report.get(key) for key in ("meta", "kpis", "metrics", "daily", "scorecard", "insights")}
+def overview(month, run_id=None, airline=None):
+    if airline is None:
+        report = summary_report(month=month, run_id=run_id)
+        return {key: report.get(key) for key in ("meta", "kpis", "metrics", "daily", "scorecard", "insights")}
+
+    airline = _required_airline(airline)
+    report = summary_report(("global", "airline"), month, run_id, airline)
+    fleet = report.get("metrics") or {}
+    return {
+        "meta": report["meta"],
+        "scorecard": [row for row in report["scorecard"] if row.get("airline") == airline],
+        "metrics": {key: fleet.get(key) for key in ("kelengkapan", "kesesuaian", "kewajaran", "keunikan")},
+    }
 
 
-def flight(row_no, month, run_id):
+def flight(row_no, month, run_id, airline=None):
+    if airline is not None:
+        airline = _required_airline(airline)
     conn = _connect()
     try:
         meta = _select_run(conn, month, run_id)
+        owner = meta["_data_run_id"]
+        columns = "row_result" if airline is None else "row_result,duplicate_group"
+        where = "run_id=%s AND row_no=%s"
+        params = (owner, row_no)
+        if airline is not None:
+            where += " AND " + _AIRLINE_MATCH
+            params += (airline, airline)
         with conn.cursor() as cur:
-            cur.execute("SELECT row_result FROM flights WHERE run_id=%s AND row_no=%s", (meta["_data_run_id"], row_no))
+            cur.execute(f"SELECT {columns} FROM flights WHERE {where}", params)
             row = cur.fetchone()
-        if not row:
-            raise MissingReport("Rekaman tidak ditemukan pada versi ini.")
-        return {**_json(row[0]), "row_no": row_no, "meta": _public_meta(meta)}
+            if not row:
+                raise MissingReport("Rekaman tidak ditemukan pada versi ini.")
+            result = _json(row[0])
+            duplicate = result.get("dup") or {}
+            if airline is not None and "anggota" in duplicate:
+                members = duplicate["anggota"]
+                verified = False
+                if row[1] and isinstance(members, list) and members:
+                    cur.execute(
+                        f"SELECT COUNT(*), COUNT(CASE WHEN {_AIRLINE_MATCH} THEN 1 END) "
+                        "FROM flights WHERE run_id=%s AND duplicate_group=%s",
+                        (airline, airline, owner, row[1]),
+                    )
+                    total, same_airline = cur.fetchone()
+                    verified = total == same_airline == len(members) == duplicate.get("jumlah")
+                if not verified:
+                    del duplicate["anggota"]
+        return {**result, "row_no": row_no, "meta": _public_meta(meta)}
     finally:
         conn.close()
 
 
-def findings(mark=None, airline=None, q=None, from_date=None, to_date=None, offset=0, limit=25, month=None, run_id=None, view="summary"):
+def findings(mark=None, airline=None, q=None, from_date=None, to_date=None, offset=0, limit=25,
+             month=None, run_id=None, view="summary", airline_view=False):
     """Filter in MySQL before pagination; return the true matching total."""
+    if airline_view:
+        airline = _required_airline(airline)
     limit = max(1, min(int(limit or 25), 200))
     offset = max(0, int(offset or 0))
     conn = _connect()
@@ -205,7 +257,10 @@ def findings(mark=None, airline=None, q=None, from_date=None, to_date=None, offs
                 clauses.append("content_label='Tidak Sesuai'")
             elif mark == "warning":
                 clauses.append("content_label='Warning'")
-        if airline and airline != "Semua Maskapai":
+        if airline_view:
+            clauses.append(_AIRLINE_MATCH)
+            params.extend((airline, airline))
+        elif airline and airline != "Semua Maskapai":
             clauses.append("airline_code=%s")
             params.append(airline)
         if q and q.strip():
@@ -227,7 +282,9 @@ def findings(mark=None, airline=None, q=None, from_date=None, to_date=None, offs
             total = cur.fetchone()[0]
             if total and offset >= total:
                 offset = max(0, total - limit)
-            projection = "row_result" if view == "technical" else "JSON_REMOVE(row_result,'$.teknis','$.dup.anggota')"
+            projection = "JSON_REMOVE(row_result,'$.teknis','$.dup.anggota')"
+            if view == "technical":
+                projection = "JSON_REMOVE(row_result,'$.dup.anggota')" if airline_view else "row_result"
             cur.execute(f"""SELECT row_no, {projection} FROM flights WHERE {where}
                 ORDER BY flight_date IS NULL, flight_date, source_id IS NULL, source_id, row_no LIMIT %s OFFSET %s""",
                 tuple(params) + (limit, offset))

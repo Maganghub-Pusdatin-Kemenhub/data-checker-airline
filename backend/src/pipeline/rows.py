@@ -2,8 +2,8 @@
 
 from etl_trace import action, span
 
-from dataclasses import dataclass
-from typing import Callable
+from dataclasses import dataclass, field
+from typing import Callable, Hashable
 
 import pandas as pd
 
@@ -17,6 +17,7 @@ class CheckedRows:
     frame: pd.DataFrame
     flags: pd.DataFrame
     nationalities: pd.DataFrame
+    submitted_airline_codes: dict[Hashable, str] = field(default_factory=dict)
 
 
 @action("pipeline.rows.build")
@@ -27,6 +28,14 @@ def build(frame: pd.DataFrame, progress: Progress | None = None) -> CheckedRows:
     # evaluate() adds numeric helper columns. Keep the caller's table intact.
     with span("pipeline.rows.build.frame"):
         frame = frame.copy(deep=True)
+        submitted_airline_codes = {
+            index: code for index, code in frame.get("airlines_id", {}).items()
+            if isinstance(code, str) and code.endswith(" ")
+        }
+        if submitted_airline_codes:
+            frame["airlines_id"] = frame["airlines_id"].map(
+                lambda code: code.rstrip(" ") if isinstance(code, str) else code
+            )
     with span("pipeline.rows.build.check_progress"):
         if progress:
             progress("Memeriksa aturan spesifikasi", 15)
@@ -39,4 +48,4 @@ def build(frame: pd.DataFrame, progress: Progress | None = None) -> CheckedRows:
         flags = labels.classify(flags)
     with span("pipeline.rows.build.flags_dup"):
         flags["DUP"] = labels.duplicate_mask(frame)
-    return CheckedRows(frame, flags, nationalities)
+    return CheckedRows(frame, flags, nationalities, submitted_airline_codes)

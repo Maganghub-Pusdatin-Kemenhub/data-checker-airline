@@ -1,4 +1,5 @@
 import importlib
+import json
 from datetime import date
 from unittest.mock import MagicMock
 
@@ -376,3 +377,127 @@ def test_unavailable_metrics_are_serializable_api_values(client, api_report):
     assert response.status_code == 200, "Unavailable metrics must not make JSON serialization fail"
     assert response.json()["kesesuaian"] is None
     assert response.json()["kewajaran"] is None
+
+
+@pytest.fixture
+def airline_api(monkeypatch):
+    """Use the HTTP routes and SQL read adapter with scripted cursor results."""
+    cursor = MagicMock()
+    conn = MagicMock()
+    conn.cursor.return_value.__enter__.return_value = cursor
+    published = (
+        "00000000-0000-4000-8000-000000000001", date(2026, 8, 1),
+        None, "synthetic", "published", 1, None, None,
+    )
+    monkeypatch.setattr(read, "_connect", lambda: conn)
+    with TestClient(importlib.import_module("api.app").app) as test_client:
+        yield test_client, cursor, published
+
+
+@pytest.mark.parametrize("code", ["ZX", "ZZ"])
+def test_airline_overview_limits_the_response_to_scope_and_comparison(airline_api, code):
+    client, cursor, published = airline_api
+    fleet = {"kelengkapan": 90, "kesesuaian": 80, "kewajaran": 70, "keunikan": 60}
+    scorecard = [{"airline": "ZX", "flights": 2}] if code == "ZX" else []
+    cursor.fetchone.return_value = published
+    cursor.fetchall.return_value = [
+        ("global", {"metrics": {**fleet, "skor": 75, "metric_counts": {}},
+                    "kpis": {"total": 12}, "insights": ["Ringkasan gabungan"],
+                    "scorecard": [{"airline": "OTHER", "flights": 10}]}),
+        *(("airline", row) for row in scorecard),
+    ]
+
+    response = client.get("/api/overview", params={"month": "2026-08", "airline": code})
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "meta": {"run_id": published[0], "month": "2026-08",
+                 "published_at": None, "source_stamp": "synthetic"},
+        "scorecard": scorecard,
+        "metrics": fleet,
+    }
+    sql, params = cursor.execute.call_args.args
+    assert "scope='global' OR" in sql and "CAST(airline_code AS BINARY)" in sql
+    assert params == (published[0], "global", "airline", code, code)
+
+
+@pytest.mark.parametrize("code", ["", " ", "Semua Maskapai"])
+def test_blank_or_global_airline_is_rejected_in_demo_requests(airline_api, code):
+    client, cursor, published = airline_api
+    params = {"month": "2026-08", "run_id": published[0], "airline": code}
+
+    assert client.get("/api/overview", params=params).status_code == 422
+    assert client.get("/api/flights/1", params=params).status_code == 422
+    assert client.get("/api/findings", params={**params, "airline_view": "true"}).status_code == 422
+    assert client.get("/api/findings", params={"airline_view": "true"}).status_code == 422
+    cursor.execute.assert_not_called()
+
+
+def test_airline_technical_list_omits_duplicate_members(airline_api):
+    client, cursor, published = airline_api
+    cursor.fetchone.side_effect = [published, (1,)]
+    row = {"airline": "ZX", "teknis": {"id": "synthetic-a"}, "dup": {"jumlah": 2}}
+    cursor.fetchall.return_value = [(3, json.dumps(row))]
+
+    response = client.get("/api/findings", params={
+        "month": "2026-08", "run_id": published[0], "airline": "ZX",
+        "airline_view": "true", "view": "technical",
+    })
+
+    assert response.status_code == 200
+    assert response.json()["rows"] == [{**row, "row_no": 3}]
+    sql, params = cursor.execute.call_args.args
+    assert "JSON_REMOVE(row_result,'$.dup.anggota')" in sql
+    assert "CAST(airline_code AS BINARY)" in sql
+    assert params[:3] == (published[0], "ZX", "ZX")
+
+
+def test_airline_detail_outside_scope_returns_not_found(airline_api):
+    client, cursor, published = airline_api
+    cursor.fetchone.side_effect = [published, None]
+
+    response = client.get("/api/flights/7", params={
+        "month": "2026-08", "run_id": published[0], "airline": "ZX",
+    })
+
+    assert response.status_code == 404
+    sql, params = cursor.execute.call_args.args
+    assert "CAST(airline_code AS BINARY)" in sql
+    assert params == (published[0], 7, "ZX", "ZX")
+
+
+@pytest.mark.parametrize("same_airline", [1, 2])
+def test_airline_detail_shows_members_only_for_a_verified_duplicate_group(airline_api, same_airline):
+    client, cursor, published = airline_api
+    members = [{"id": "synthetic-zx-1"},
+               {"id": "synthetic-zx-2" if same_airline == 2 else "synthetic-zy-1"}]
+    row = {"airline": "ZX", "teknis": {"id": members[0]["id"]},
+           "dup": {"jumlah": len(members), "anggota": members}}
+    cursor.fetchone.side_effect = [published, (json.dumps(row), "group"), (2, same_airline)]
+
+    response = client.get("/api/flights/1", params={
+        "month": "2026-08", "run_id": published[0], "airline": "ZX",
+    })
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["airline"] == "ZX" and payload["teknis"] == row["teknis"]
+    assert payload["dup"] == (row["dup"] if same_airline == 2 else {"jumlah": 2})
+    sql, params = cursor.execute.call_args.args
+    assert "duplicate_group=%s" in sql
+    assert params == ("ZX", "ZX", published[0], "group")
+
+
+@pytest.mark.parametrize("path", ["/api/overview", "/api/findings", "/api/flights/1"])
+def test_airline_reads_preserve_the_replaced_version_response(airline_api, path):
+    client, cursor, published = airline_api
+    cursor.fetchone.return_value = (*published[:-1], date(2026, 8, 2))
+    params = {"month": "2026-08", "run_id": published[0], "airline": "ZX"}
+    if path == "/api/findings":
+        params["airline_view"] = "true"
+
+    response = client.get(path, params=params)
+
+    assert response.status_code == 410
+    assert response.json()["code"] == "RESULT_REPLACED"
+    cursor.execute.assert_called_once()
