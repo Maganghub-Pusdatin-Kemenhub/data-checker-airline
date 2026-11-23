@@ -48,9 +48,20 @@ def scratch_mysql(tmp_path, monkeypatch):
         return server
 
     yield start
+    teardown_error = None
     for server in reversed(servers):
-        server.stop()
-        server.discard_data()
+        try:
+            server.stop()
+        except Exception as exc:
+            if teardown_error is None:
+                teardown_error = exc
+        try:
+            server.discard_data()
+        except Exception as exc:
+            if teardown_error is None:
+                teardown_error = exc
+    if teardown_error is not None:
+        raise teardown_error
 
 
 @pytest.fixture(autouse=True)

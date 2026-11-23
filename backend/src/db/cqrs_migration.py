@@ -332,7 +332,7 @@ def restore_history(dashboard, *, connect=connection.connect):
             del raw
             file_loader.periksa_siap_diperiksa(frame)
             write.validate_month(frame, values[1])
-            checked = rows.build(frame)
+            checked = rows.build(frame, preserve_airline_codes=(meta["legacy_metadata"] is not None))
             report = reports.build(checked)
             flights_data, _, _, summaries_data = write.payloads(
                 checked, report, identity, include_source=False, include_detail_tables=False

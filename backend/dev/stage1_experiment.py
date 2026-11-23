@@ -177,7 +177,11 @@ class Server:
         """Remove only this stopped server's data, including its binary logs."""
         if self.process and self.process.poll() is None:
             raise RuntimeError(f"Cannot remove data for running MySQL {self.role}")
-        if self.data.resolve() != self.data or self.data.stat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        is_reparse = bool(
+            hasattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT")
+            and (getattr(self.data.lstat(), "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+        )
+        if self.data.is_symlink() or self.data.resolve() != self.data or is_reparse:
             raise RuntimeError(f"Unexpected scratch data path: {self.data}")
         if any(item.status == psutil.CONN_LISTEN and item.laddr.port == self.port
                for item in psutil.net_connections(kind="tcp")):

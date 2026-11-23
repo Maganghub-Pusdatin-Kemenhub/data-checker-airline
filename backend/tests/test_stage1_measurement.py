@@ -68,3 +68,24 @@ def test_cannot_start_benchmark_with_fallback_or_incomplete_settings(tmp_path, s
     with pytest.raises(ValueError, match="Captured baseline MySQL settings are required"):
         experiment.Server("test", 14320, tmp_path / "should-not-exist", tmp_path, settings)
     assert not (tmp_path / "should-not-exist").exists()
+
+
+def test_discard_data_works_without_windows_file_attribute_constant(tmp_path, monkeypatch):
+    data = (tmp_path / "data").resolve()
+    data.mkdir()
+    (data / "ibdata1").write_text("x", encoding="utf-8")
+    server = object.__new__(experiment.Server)
+    server.role = "test"
+    server.port = 14321
+    server.data = data
+    server.process = None
+    orig_lstat = type(data).lstat
+    monkeypatch.setattr(
+        type(data),
+        "lstat",
+        lambda path: SimpleNamespace(st_mode=orig_lstat(path).st_mode) if path == data else orig_lstat(path),
+    )
+    monkeypatch.setattr(experiment.psutil, "net_connections", lambda **kwargs: [])
+
+    server.discard_data()
+    assert not data.exists()

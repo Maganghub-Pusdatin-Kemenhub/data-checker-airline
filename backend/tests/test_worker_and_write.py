@@ -134,18 +134,31 @@ def test_trailing_airline_spaces_group_results_and_preserve_submitted_codes(make
     assert dashboard_summaries == summaries
 
 
-def test_non_colliding_trailing_airline_spaces_are_preserved_for_recovery(make_frame, make_record):
+def test_non_colliding_trailing_airline_spaces_are_normalized_on_publish_and_preserved_for_recovery(
+    make_frame, make_record
+):
     records = [make_record(airlines_id="ZX "), make_record(airlines_id="ZY")]
     frame = make_frame(records)
-    checked = rows.build(frame)
-    report = reports.build(checked)
-    flights, _, _, summaries = write.payloads(checked, report, "run", include_source=False, include_detail_tables=False)
 
-    assert checked.submitted_airline_codes == {}
-    assert checked.frame["airlines_id"].tolist() == ["ZX ", "ZY"]
-    assert [(row["airline"], row["flights"]) for row in report["scorecard"]] == [("ZX ", 1), ("ZY", 1)]
-    assert [row[4] for row in flights] == ["ZX ", "ZY"]
-    assert any(row[1] == "day_airline:2026-08-01:ZX " for row in summaries)
+    published = rows.build(frame)
+    published_report = reports.build(published)
+    pub_flights, _, _, pub_summaries = write.payloads(published, published_report, "new-run")
+    assert published.submitted_airline_codes == {0: "ZX "}
+    assert [(row["airline"], row["flights"]) for row in published_report["scorecard"]] == [("ZX", 1), ("ZY", 1)]
+    assert [row[4] for row in pub_flights] == ["ZX", "ZY"]
+    assert [json.loads(row[-2])["airlines_id"] for row in pub_flights] == ["ZX ", "ZY"]
+    assert any(row[1] == "day_airline:2026-08-01:ZX" for row in pub_summaries)
+
+    recovered = rows.build(frame, preserve_airline_codes=True)
+    recovered_report = reports.build(recovered)
+    rec_flights, _, _, rec_summaries = write.payloads(
+        recovered, recovered_report, "hist-run", include_source=False, include_detail_tables=False
+    )
+    assert recovered.submitted_airline_codes == {}
+    assert recovered.frame["airlines_id"].tolist() == ["ZX ", "ZY"]
+    assert [(row["airline"], row["flights"]) for row in recovered_report["scorecard"]] == [("ZX ", 1), ("ZY", 1)]
+    assert [row[4] for row in rec_flights] == ["ZX ", "ZY"]
+    assert any(row[1] == "day_airline:2026-08-01:ZX " for row in rec_summaries)
 
 
 def test_month_validation_preserves_unreadable_rows(make_frame, make_record):

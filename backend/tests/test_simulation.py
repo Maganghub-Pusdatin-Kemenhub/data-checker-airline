@@ -134,3 +134,20 @@ def test_replaced_result_is_410_for_all_payload_routes(monkeypatch):
             response = client.get(path)
             assert response.status_code == 410
             assert response.json()['code'] == 'RESULT_REPLACED'
+
+
+def test_backup_tables_for_role_includes_legacy_db2_detail_tables_when_present(monkeypatch):
+    backup = module('backup_simulation')
+    existing_sets = [
+        [('runs',), ('flights',), ('flags',), ('nationality_entries',), ('summaries',), ('builder_checkpoints',)],
+        [('runs',), ('flights',), ('summaries',), ('builder_checkpoints',)],
+    ]
+    monkeypatch.setattr(backup.write, 'execute', lambda conn, sql: existing_sets.pop(0))
+
+    assert backup.tables_for_role(object(), 'dashboard_writer', split=True) == (
+        'runs', 'flights', 'nationality_entries', 'flags', 'summaries', 'builder_checkpoints',
+    )
+    assert backup.tables_for_role(object(), 'dashboard_writer', split=True) == (
+        'runs', 'flights', 'summaries', 'builder_checkpoints',
+    )
+    assert backup.tables_for_role(object(), 'source', split=True) == ('source_runs', 'source_records')
