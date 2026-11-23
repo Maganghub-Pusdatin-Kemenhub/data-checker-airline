@@ -11,6 +11,8 @@ import hashlib
 import json
 import os
 import shutil
+import socket
+import stat
 import statistics
 import subprocess
 import sys
@@ -68,6 +70,11 @@ class Server:
         self.data = self.folder / "data"
         self.bin = mysql_bin
         self.settings = dict(settings)
+        if "binlog_transaction_compression" in self.settings:
+            mode = str(self.settings["binlog_transaction_compression"]).upper()
+            self.settings["binlog_transaction_compression"] = {
+                "0": "OFF", "1": "ON", "FALSE": "OFF", "TRUE": "ON",
+            }.get(mode, mode)
         self.process = None
         with (self.folder / "initialize.log").open("wb") as log:
             result = subprocess.run([str(self.bin / "mysqld.exe"), "--no-defaults", "--initialize-insecure",
@@ -79,6 +86,9 @@ class Server:
     def start(self):
         if self.process and self.process.poll() is None:
             return
+        with socket.socket() as probe:
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            probe.bind(("127.0.0.1", self.port))
         self.log = (self.folder / "server-console.log").open("ab")
         command = [
             str(self.bin / "mysqld.exe"), "--no-defaults", "--basedir=" + str(self.bin.parent),
@@ -93,6 +103,9 @@ class Server:
             f"--sync-binlog={self.settings['sync_binlog']}",
             f"--innodb-doublewrite={self.settings['doublewrite']}", "--console"]
         command += ["--log-bin=" + str(self.data / "benchmark-bin")] if self.settings["log_bin"] else ["--skip-log-bin"]
+        for key in ("binlog_transaction_compression", "binlog_row_image"):
+            if key in self.settings:
+                command.append(f"--{key.replace('_', '-')}={self.settings[key]}")
         self.process = subprocess.Popen(command,
             stdout=self.log, stderr=subprocess.STDOUT, creationflags=NO_WINDOW)
         deadline = time.monotonic() + 90
@@ -135,7 +148,10 @@ class Server:
                 "server_created_at": server.create_time(), "verified": True}
 
     def stop(self):
-        if not self.process or self.process.poll() is not None:
+        if not self.process:
+            return
+        if self.process.poll() is not None:
+            self.log.close()
             return
         session = connect(self.port)
         try:
@@ -150,8 +166,29 @@ class Server:
         self.process.wait(timeout=90)
         self.log.close()
 
+    def discard_data(self):
+        """Remove only this stopped server's data, including its binary logs."""
+        if self.process and self.process.poll() is None:
+            raise RuntimeError(f"Cannot remove data for running MySQL {self.role}")
+        if self.data.resolve() != self.data or self.data.stat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            raise RuntimeError(f"Unexpected scratch data path: {self.data}")
+        if any(item.status == psutil.CONN_LISTEN and item.laddr.port == self.port
+               for item in psutil.net_connections(kind="tcp")):
+            raise RuntimeError(f"Scratch port {self.port} still has a listener")
+        shutil.rmtree(self.data)
+
+    def session(self, database=None):
+        session = connect(self.port, database)
+        try:
+            if Path(sql(session, "SELECT @@datadir")[0][0]).resolve() != self.data:
+                raise RuntimeError("Refusing to use a different MySQL instance")
+        except BaseException:
+            session.close()
+            raise
+        return session
+
     def create(self, name, filenames):
-        session = connect(self.port)
+        session = self.session()
         try:
             if not name.startswith("airline_stage1_"):
                 raise ValueError("Scratch name prefix required")
@@ -175,11 +212,13 @@ class Server:
             settings = sql(session, """SELECT @@version,@@innodb_buffer_pool_size,
                 @@innodb_redo_log_capacity,@@innodb_flush_log_at_trx_commit,@@log_bin,
                 @@max_connections,@@innodb_page_size,@@performance_schema,@@server_uuid,
-                @@sync_binlog,@@innodb_doublewrite,@@max_allowed_packet""")[0]
+                @@sync_binlog,@@innodb_doublewrite,@@max_allowed_packet,
+                IF(@@binlog_transaction_compression,'ON','OFF'),@@binlog_row_image""")[0]
             observed = dict(zip(("version", "buffer_pool_bytes", "redo_capacity_bytes",
                                  "flush_at_commit", "log_bin", "max_connections", "page_size",
                                  "performance_schema", "server_uuid", "sync_binlog",
-                                 "doublewrite", "max_allowed_packet"), settings))
+                                 "doublewrite", "max_allowed_packet", "binlog_transaction_compression",
+                                 "binlog_row_image"), settings))
             for key, expected in self.settings.items():
                 if key in observed and observed[key] != expected:
                     raise RuntimeError(f"Scratch MySQL {self.role} differs from captured baseline: {key}")
@@ -517,7 +556,9 @@ def experiment(args):
             fake.terminate()
             fake.wait(timeout=20)
         fake_log.close()
-    summarize(folder, manifest)
+    if summarize(folder, manifest):
+        for server in servers.values():
+            server.discard_data()
 
 
 def summarize(folder, manifest):
@@ -551,6 +592,7 @@ def summarize(folder, manifest):
         result["storage_gate"] = result["query_gate"] = "INVALID_TELEMETRY"
     save(folder / "comparison.json", result)
     print(json.dumps(result, indent=2), flush=True)
+    return all_valid
 
 
 def main():

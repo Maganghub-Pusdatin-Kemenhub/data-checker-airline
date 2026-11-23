@@ -3,6 +3,7 @@
 from copy import deepcopy
 import json
 import os
+import socket
 from pathlib import Path
 
 import httpx
@@ -12,6 +13,38 @@ import pytest
 import config
 from db import connection
 from domain import labels, spec_rules
+
+
+@pytest.fixture
+def scratch_mysql(tmp_path, monkeypatch):
+    """Start test-owned instances without reading the working database settings."""
+    if os.environ.get("MYSQL_INTEGRATION") != "1":
+        pytest.skip("Opt-in: MYSQL_INTEGRATION=1")
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "dev"))
+    from stage1_experiment import Server
+
+    mysql_bin = Path(os.environ.get("TEST_MYSQL_BIN", r"C:\Program Files\MySQL\MySQL Server 8.4\bin"))
+    settings = {
+        "buffer_pool_bytes": 64 * 1024**2, "redo_capacity_bytes": 32 * 1024**2,
+        "flush_at_commit": 1, "log_bin": False, "sync_binlog": 1,
+        "max_connections": 20, "max_allowed_packet": 64 * 1024**2,
+        "doublewrite": "ON", "performance_schema": 1,
+    }
+    servers = []
+
+    def start(role):
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        server = Server(role, port, tmp_path / f"mysql-{role}", mysql_bin.resolve(), settings)
+        servers.append(server)
+        server.start()
+        return server
+
+    yield start
+    for server in reversed(servers):
+        server.stop()
+        server.discard_data()
 
 
 @pytest.fixture(autouse=True)
