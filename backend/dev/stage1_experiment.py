@@ -59,6 +59,9 @@ def wait_file(path, process, limit=1800):
 
 
 class Server:
+    def _mysqld_path(self):
+        return self.bin / ("mysqld.exe" if os.name == "nt" else "mysqld")
+
     def __init__(self, role, port, folder, mysql_bin, settings):
         required = {"buffer_pool_bytes", "redo_capacity_bytes", "flush_at_commit", "log_bin",
                     "sync_binlog", "max_connections", "max_allowed_packet", "doublewrite", "performance_schema"}
@@ -76,10 +79,11 @@ class Server:
                 "0": "OFF", "1": "ON", "FALSE": "OFF", "TRUE": "ON",
             }.get(mode, mode)
         self.process = None
+        init_kwargs = {"creationflags": NO_WINDOW} if os.name == "nt" else {}
         with (self.folder / "initialize.log").open("wb") as log:
-            result = subprocess.run([str(self.bin / "mysqld.exe"), "--no-defaults", "--initialize-insecure",
+            result = subprocess.run([str(self._mysqld_path()), "--no-defaults", "--initialize-insecure",
                                      "--basedir=" + str(self.bin.parent), "--datadir=" + str(self.data)],
-                                    stdout=log, stderr=subprocess.STDOUT, creationflags=NO_WINDOW, timeout=180, check=False)
+                                    stdout=log, stderr=subprocess.STDOUT, timeout=180, check=False, **init_kwargs)
         if result.returncode:
             raise RuntimeError(f"MySQL {role} initialization failed; inspect its retained log")
 
@@ -87,11 +91,12 @@ class Server:
         if self.process and self.process.poll() is None:
             return
         with socket.socket() as probe:
-            probe.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+                probe.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
             probe.bind(("127.0.0.1", self.port))
         self.log = (self.folder / "server-console.log").open("ab")
         command = [
-            str(self.bin / "mysqld.exe"), "--no-defaults", "--basedir=" + str(self.bin.parent),
+            str(self._mysqld_path()), "--no-defaults", "--basedir=" + str(self.bin.parent),
             "--datadir=" + str(self.data), f"--port={self.port}", "--bind-address=127.0.0.1",
             "--mysqlx=0", f"--server-id={self.port}",
             f"--innodb-buffer-pool-size={self.settings['buffer_pool_bytes']}",
@@ -102,12 +107,14 @@ class Server:
             f"--max-allowed-packet={self.settings['max_allowed_packet']}",
             f"--sync-binlog={self.settings['sync_binlog']}",
             f"--innodb-doublewrite={self.settings['doublewrite']}", "--console"]
+        if os.name != "nt":
+            command.append("--socket=" + str(self.folder / "mysql.sock"))
         command += ["--log-bin=" + str(self.data / "benchmark-bin")] if self.settings["log_bin"] else ["--skip-log-bin"]
         for key in ("binlog_transaction_compression", "binlog_row_image"):
             if key in self.settings:
                 command.append(f"--{key.replace('_', '-')}={self.settings[key]}")
-        self.process = subprocess.Popen(command,
-            stdout=self.log, stderr=subprocess.STDOUT, creationflags=NO_WINDOW)
+        popen_kwargs = {"creationflags": NO_WINDOW} if os.name == "nt" else {}
+        self.process = subprocess.Popen(command, stdout=self.log, stderr=subprocess.STDOUT, **popen_kwargs)
         deadline = time.monotonic() + 90
         while time.monotonic() < deadline:
             if self.process.poll() is not None:
@@ -133,7 +140,7 @@ class Server:
             raise RuntimeError("MySQL PID file is outside its benchmark data directory")
         pid = int(pid_path.read_text(encoding="ascii").strip())
         server = psutil.Process(pid)
-        if Path(server.exe()).resolve() != (self.bin / "mysqld.exe").resolve():
+        if Path(server.exe()).resolve() != self._mysqld_path().resolve():
             raise RuntimeError("PID file does not identify the expected MySQL executable")
         lineage = {server.pid, *(parent.pid for parent in server.parents())}
         if self.process.pid not in lineage:

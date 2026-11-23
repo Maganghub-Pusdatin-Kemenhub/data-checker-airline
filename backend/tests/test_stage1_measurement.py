@@ -1,5 +1,6 @@
 """Reject measuring a MySQL launcher or an unrelated listener as the server."""
 
+import os
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -23,7 +24,8 @@ def instance(tmp_path, monkeypatch):
     server.bin = tmp_path / "bin"
     server.process = SimpleNamespace(pid=100)
     monkeypatch.setattr(experiment, "sql", lambda *args: [(str(data), str(pid_file), 14320, "server-uuid")])
-    child = SimpleNamespace(pid=300, exe=lambda: str(server.bin / "mysqld.exe"),
+    mysqld_name = "mysqld.exe" if os.name == "nt" else "mysqld"
+    child = SimpleNamespace(pid=300, exe=lambda: str(server.bin / mysqld_name),
                             parents=lambda: [server.process], create_time=lambda: 1234.0)
     monkeypatch.setattr(experiment.psutil, "Process", lambda pid: child if pid == 300 else None)
     listener = SimpleNamespace(status=experiment.psutil.CONN_LISTEN,

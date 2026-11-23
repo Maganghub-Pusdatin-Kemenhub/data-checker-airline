@@ -28,13 +28,21 @@ def build(frame: pd.DataFrame, progress: Progress | None = None) -> CheckedRows:
     # evaluate() adds numeric helper columns. Keep the caller's table intact.
     with span("pipeline.rows.build.frame"):
         frame = frame.copy(deep=True)
+        airlines_series = frame.get("airlines_id")
+        colliding_keys = set()
+        if airlines_series is not None:
+            variants_by_key: dict[str, set[str]] = {}
+            for code in airlines_series:
+                if isinstance(code, str):
+                    variants_by_key.setdefault(code.rstrip(" "), set()).add(code)
+            colliding_keys = {key for key, raw_values in variants_by_key.items() if len(raw_values) > 1}
         submitted_airline_codes = {
-            index: code for index, code in frame.get("airlines_id", {}).items()
-            if isinstance(code, str) and code.endswith(" ")
+            index: code for index, code in (airlines_series.items() if airlines_series is not None else ())
+            if isinstance(code, str) and code.endswith(" ") and code.rstrip(" ") in colliding_keys
         }
         if submitted_airline_codes:
-            frame["airlines_id"] = frame["airlines_id"].map(
-                lambda code: code.rstrip(" ") if isinstance(code, str) else code
+            frame["airlines_id"] = airlines_series.map(
+                lambda code: code.rstrip(" ") if isinstance(code, str) and code.rstrip(" ") in colliding_keys else code
             )
     with span("pipeline.rows.build.check_progress"):
         if progress:

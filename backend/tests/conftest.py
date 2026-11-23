@@ -3,6 +3,7 @@
 from copy import deepcopy
 import json
 import os
+import shutil
 import socket
 from pathlib import Path
 
@@ -23,7 +24,12 @@ def scratch_mysql(tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "dev"))
     from stage1_experiment import Server
 
-    mysql_bin = Path(os.environ.get("TEST_MYSQL_BIN", r"C:\Program Files\MySQL\MySQL Server 8.4\bin"))
+    default_bin = (
+        r"C:\Program Files\MySQL\MySQL Server 8.4\bin"
+        if os.name == "nt"
+        else str(Path(shutil.which("mysqld") or "/usr/sbin/mysqld").parent)
+    )
+    mysql_bin = Path(os.environ.get("TEST_MYSQL_BIN", default_bin))
     settings = {
         "buffer_pool_bytes": 64 * 1024**2, "redo_capacity_bytes": 32 * 1024**2,
         "flush_at_commit": 1, "log_bin": False, "sync_binlog": 1,

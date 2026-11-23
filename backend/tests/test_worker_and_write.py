@@ -134,6 +134,20 @@ def test_trailing_airline_spaces_group_results_and_preserve_submitted_codes(make
     assert dashboard_summaries == summaries
 
 
+def test_non_colliding_trailing_airline_spaces_are_preserved_for_recovery(make_frame, make_record):
+    records = [make_record(airlines_id="ZX "), make_record(airlines_id="ZY")]
+    frame = make_frame(records)
+    checked = rows.build(frame)
+    report = reports.build(checked)
+    flights, _, _, summaries = write.payloads(checked, report, "run", include_source=False, include_detail_tables=False)
+
+    assert checked.submitted_airline_codes == {}
+    assert checked.frame["airlines_id"].tolist() == ["ZX ", "ZY"]
+    assert [(row["airline"], row["flights"]) for row in report["scorecard"]] == [("ZX ", 1), ("ZY", 1)]
+    assert [row[4] for row in flights] == ["ZX ", "ZY"]
+    assert any(row[1] == "day_airline:2026-08-01:ZX " for row in summaries)
+
+
 def test_month_validation_preserves_unreadable_rows(make_frame, make_record):
     frame = make_frame([make_record(), make_record(FLT_DATE="bad")])
     write.validate_month(frame, date(2026, 8, 1))

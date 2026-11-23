@@ -161,3 +161,42 @@ def test_real_source_builder_recovery_and_coalescing(monkeypatch, flight_records
         assert write.execute(session, "SELECT COUNT(*) FROM source_records WHERE run_id=%s", (partial_id,))[0][0] == 0
     finally:
         session.close()
+
+
+def test_publish_without_detail_tables_replaces_month_on_legacy_db2_schema(
+    flight_records, make_frame, request, tmp_path
+):
+    if os.environ.get("CQRS_MYSQL_INTEGRATION") != "1":
+        pytest.skip("Opt-in CQRS_MYSQL_INTEGRATION=1 and MYSQL_INTEGRATION=1")
+    scratch_mysql = request.getfixturevalue("scratch_mysql")
+    server = scratch_mysql("legacy-db2")
+    schema_dir = Path(__file__).resolve().parents[1] / "src" / "db"
+    stage1_sql = (schema_dir / "schema.sql").read_text(encoding="utf-8").replace(
+        "\n    record_payload JSON NOT NULL,", ""
+    )
+    assert "record_payload" not in stage1_sql
+    stage1_schema = tmp_path / "stage1_dashboard_schema.sql"
+    stage1_schema.write_text(stage1_sql, encoding="utf-8")
+    db_name = "airline_stage1_legacy_db2"
+    server.create(db_name, [stage1_schema, schema_dir / "builder_schema.sql"])
+
+    checked = rows.build(make_frame(flight_records))
+    report = reports.build(checked)
+    month = date(2026, 8, 1)
+    first_id, second_id = str(uuid4()), str(uuid4())
+    conn = server.session(db_name)
+    try:
+        with write.worker_lock(conn):
+            write.start_run(conn, month, "hubnet", first_id)
+            write.publish(conn, first_id, checked, report, include_source=False, include_detail_tables=True)
+            assert write.execute(conn, "SELECT COUNT(*) FROM flags WHERE run_id=%s", (first_id,))[0][0] > 0
+            assert write.execute(conn, "SELECT COUNT(*) FROM nationality_entries WHERE run_id=%s", (first_id,))[0][0] > 0
+            write.start_run(conn, month, "hubnet", second_id)
+            write.publish(conn, second_id, checked, report, include_source=False, include_detail_tables=False)
+        assert write.execute(conn, "SELECT COUNT(*) FROM runs WHERE run_id=%s AND status='published'", (second_id,))[0][0] == 1
+        assert write.execute(conn, "SELECT COUNT(*) FROM flags WHERE run_id=%s", (first_id,))[0][0] == 0
+        assert write.execute(conn, "SELECT COUNT(*) FROM nationality_entries WHERE run_id=%s", (first_id,))[0][0] == 0
+        assert write.execute(conn, "SELECT COUNT(*) FROM flights WHERE run_id=%s", (first_id,))[0][0] == 0
+        assert write.execute(conn, "SELECT COUNT(*) FROM flights WHERE run_id=%s", (second_id,))[0][0] == len(flight_records)
+    finally:
+        conn.close()

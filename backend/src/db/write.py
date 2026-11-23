@@ -450,8 +450,20 @@ def publish(conn, run_id, checked, report, *, include_source=True, include_detai
         with span("db.write.replace_month"):
             old_ids = [row[0] for row in execute(conn, """SELECT run_id FROM runs
                 WHERE period_month=%s AND run_id<>%s ORDER BY run_id""", (month, run_id))]
+            tables_to_delete = delete_tables
+            if old_ids and not include_detail_tables:
+                existing_tables = {
+                    (row[0].decode("ascii") if isinstance(row[0], (bytes, bytearray)) else str(row[0])).lower()
+                    for row in execute(
+                        conn,
+                        "SELECT table_name FROM information_schema.tables WHERE table_schema=DATABASE()",
+                    )
+                }
+                legacy_prefix = tuple(name for name in ("flags", "nationality_entries") if name in existing_tables)
+                if legacy_prefix:
+                    tables_to_delete = legacy_prefix + delete_tables
             # Delete children first. Keep the deletes and refill in the same commit.
-            for table in delete_tables:
+            for table in tables_to_delete:
                 for offset in range(0, len(old_ids), 250):
                     batch = tuple(old_ids[offset:offset + 250])
                     placeholders = ",".join(["%s"] * len(batch))
