@@ -12,9 +12,8 @@ $ErrorActionPreference = "Stop"
 $repoRoot = $PSScriptRoot
 $demoRoot = Join-Path $repoRoot "backend\results\mysql-demo"
 $cacheFile = Join-Path $demoRoot "mysql-dir.txt"
-$startedInstances = New-Object System.Collections.Generic.List[string]
+$startedInstances = New-Object System.Collections.Generic.List[hashtable]
 $seederProcess = $null
-$MonthFile = @($MonthFile | ForEach-Object { $_ -split "," } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
 
 function Test-MySqlDir {
     param([string]$Candidate)
@@ -209,6 +208,14 @@ function Invoke-MySqlQuery {
     }
 }
 
+function Test-MySqlDatadirMatch {
+    param([string]$MySqlExe, [string]$DefaultsFile, [string]$ExpectedDataDir)
+    $rawDataDir = (Invoke-MySqlQuery -MySqlExe $MySqlExe -DefaultsFile $DefaultsFile -Sql "SELECT @@datadir;").Replace("\\", "\")
+    $actualNormalized = ([System.IO.Path]::GetFullPath($rawDataDir)).TrimEnd('\', '/')
+    $expectedNormalized = ([System.IO.Path]::GetFullPath($ExpectedDataDir)).TrimEnd('\', '/')
+    return ($actualNormalized -ieq $expectedNormalized)
+}
+
 function Ensure-MySqlInstance {
     param(
         [string]$Name,
@@ -219,6 +226,7 @@ function Ensure-MySqlInstance {
         [string]$LogRel
     )
     $mysqldExe = Join-Path $MySqlBase "bin\mysqld.exe"
+    $mysqlExe = Join-Path $MySqlBase "bin\mysql.exe"
     $mysqlAdminExe = Join-Path $MySqlBase "bin\mysqladmin.exe"
     $defaultsFull = Join-Path $script:repoRoot $DefaultsRel
     $dataDir = Join-Path $script:repoRoot $DataRel
@@ -235,12 +243,8 @@ function Ensure-MySqlInstance {
     }
 
     if (Test-MySqlPing -MySqlAdminExe $mysqlAdminExe -DefaultsFile $DefaultsRel) {
-        $mysqlExe = Join-Path $MySqlBase "bin\mysql.exe"
-        $rawDataDir = (Invoke-MySqlQuery -MySqlExe $mysqlExe -DefaultsFile $DefaultsRel -Sql "SELECT @@datadir;").Replace("\\", "\")
-        $actualNormalized = ([System.IO.Path]::GetFullPath($rawDataDir)).TrimEnd('\', '/')
-        $expectedNormalized = ([System.IO.Path]::GetFullPath($dataDir)).TrimEnd('\', '/')
-        if ($actualNormalized -ine $expectedNormalized) {
-            throw "Port $Port is already used by a different MySQL instance (datadir: $rawDataDir; expected: $dataDir). Stop the conflicting MySQL service before running start-windows.ps1."
+        if (-not (Test-MySqlDatadirMatch -MySqlExe $mysqlExe -DefaultsFile $DefaultsRel -ExpectedDataDir $dataDir)) {
+            throw "Port $Port is already used by a different MySQL instance (expected datadir: $dataDir). Stop the conflicting MySQL service before running start-windows.ps1."
         }
         Write-Host "$Name is already running on 127.0.0.1:$Port."
         return
@@ -249,7 +253,7 @@ function Ensure-MySqlInstance {
     Write-Host "Starting $Name on 127.0.0.1:$Port..."
     $argLine = ('--defaults-file="{0}" --datadir="{1}" --log-error="{2}"' -f $defaultsFull, $dataDir, $logFull)
     $proc = Start-Process -FilePath $mysqldExe -ArgumentList $argLine -WorkingDirectory $script:repoRoot -WindowStyle Hidden -PassThru
-    $script:startedInstances.Add($DefaultsRel)
+    $script:startedInstances.Add(@{ IniRel = $DefaultsRel; DataDir = $dataDir; Process = $proc })
 
     $deadline = [DateTime]::UtcNow.AddSeconds(30)
     while ([DateTime]::UtcNow -lt $deadline) {
@@ -257,8 +261,17 @@ function Ensure-MySqlInstance {
             throw "$Name exited during startup. Check $LogRel."
         }
         if (Test-MySqlPing -MySqlAdminExe $mysqlAdminExe -DefaultsFile $DefaultsRel) {
-            Write-Host "$Name is ready on 127.0.0.1:$Port (PID $($proc.Id))."
-            return
+            $matched = $false
+            try {
+                $matched = Test-MySqlDatadirMatch -MySqlExe $mysqlExe -DefaultsFile $DefaultsRel -ExpectedDataDir $dataDir
+            }
+            catch {
+                $matched = $false
+            }
+            if ($matched) {
+                Write-Host "$Name is ready on 127.0.0.1:$Port (PID $($proc.Id))."
+                return
+            }
         }
         Start-Sleep -Milliseconds 500
     }
@@ -313,16 +326,18 @@ FLUSH PRIVILEGES;
 
 function Assert-DemoBackendEnv {
     $envPath = Join-Path $script:repoRoot "backend\.env"
-    if (-not (Test-Path -LiteralPath $envPath -PathType Leaf)) { return }
-    $settings = @{}
-    foreach ($line in (Get-Content -LiteralPath $envPath -Encoding UTF8)) {
-        $trimmed = $line.Trim()
-        if (-not $trimmed -or $trimmed.StartsWith("#") -or -not $trimmed.Contains("=")) { continue }
-        $idx = $trimmed.IndexOf("=")
-        $key = $trimmed.Substring(0, $idx).Trim()
-        $val = $trimmed.Substring($idx + 1).Trim()
-        if (-not $settings.ContainsKey($key)) {
-            $settings[$key] = $val
+    $envExists = Test-Path -LiteralPath $envPath -PathType Leaf
+    $fileSettings = @{}
+    if ($envExists) {
+        foreach ($line in (Get-Content -LiteralPath $envPath -Encoding UTF8)) {
+            $trimmed = $line.Trim()
+            if (-not $trimmed -or $trimmed.StartsWith("#") -or -not $trimmed.Contains("=")) { continue }
+            $idx = $trimmed.IndexOf("=")
+            $key = $trimmed.Substring(0, $idx).Trim()
+            $val = $trimmed.Substring($idx + 1).Trim()
+            if (-not $fileSettings.ContainsKey($key)) {
+                $fileSettings[$key] = $val
+            }
         }
     }
     $expected = [ordered]@{
@@ -334,9 +349,17 @@ function Assert-DemoBackendEnv {
         "DASHBOARD_DB_DATABASE" = "airline_dashboard"
     }
     foreach ($key in $expected.Keys) {
-        $actual = if ($settings.ContainsKey($key)) { $settings[$key] } else { "" }
-        if ($actual -ne $expected[$key]) {
-            throw "Existing backend\.env does not target the Windows demo databases ($key='$actual', expected '$($expected[$key])'). Back up or update backend\.env before running start-windows.ps1."
+        $procVal = [Environment]::GetEnvironmentVariable($key, "Process")
+        if ($null -ne $procVal) {
+            if ($procVal -ne $expected[$key]) {
+                throw "Process environment variable $key='$procVal' overrides the Windows demo setting (expected '$($expected[$key])'). Unset non-demo database environment variables before running start-windows.ps1."
+            }
+        }
+        elseif ($envExists) {
+            $actual = if ($fileSettings.ContainsKey($key)) { $fileSettings[$key] } else { "" }
+            if ($actual -ne $expected[$key]) {
+                throw "Existing backend\.env does not target the Windows demo databases ($key='$actual', expected '$($expected[$key])'). Back up or update backend\.env before running start-windows.ps1."
+            }
         }
     }
 }
@@ -382,7 +405,7 @@ function Ensure-BackendEnv {
 function Start-SampleMonthSeeder {
     param([string]$VenvPython, [string]$Month)
     $seederCode = @"
-import json, subprocess, sys, time, urllib.request
+import json, os, subprocess, sys, time, urllib.request
 deadline = time.time() + 45
 while time.time() < deadline:
     try:
@@ -392,7 +415,13 @@ while time.time() < deadline:
         published_months = {item.get('month') for item in (data.get('months') or []) if isinstance(item, dict)}
         if '$Month' in published_months:
             sys.exit(0)
-        result = subprocess.run([sys.executable, 'backend/src/trigger_etl.py', '--month', '$Month'], check=False)
+        trigger_env = dict(os.environ)
+        trigger_env['ETL_BASE_URL'] = 'http://127.0.0.1:8001'
+        result = subprocess.run(
+            [sys.executable, 'backend/src/trigger_etl.py', '--month', '$Month'],
+            check=False,
+            env=trigger_env,
+        )
         if result.returncode != 0:
             print(f'Sample month seeding failed for $Month (trigger_etl.py exited with {result.returncode}).', file=sys.stderr, flush=True)
             sys.exit(result.returncode)
@@ -450,13 +479,26 @@ finally {
         try { Stop-Process -Id $seederProcess.Id -Force -ErrorAction SilentlyContinue } catch { }
     }
     if (-not $SetupOnly -and $startedInstances.Count -gt 0 -and -not [string]::IsNullOrWhiteSpace($resolvedMySql)) {
+        $mysqlExe = Join-Path $resolvedMySql "bin\mysql.exe"
         $mysqlAdminExe = Join-Path $resolvedMySql "bin\mysqladmin.exe"
         for ($i = $startedInstances.Count - 1; $i -ge 0; $i--) {
-            $iniRel = $startedInstances[$i]
-            Write-Host "Shutting down MySQL instance ($iniRel)..."
+            $item = $startedInstances[$i]
+            if ($null -eq $item.Process -or $item.Process.HasExited) { continue }
+            $owned = $false
+            try {
+                $owned = Test-MySqlDatadirMatch -MySqlExe $mysqlExe -DefaultsFile $item.IniRel -ExpectedDataDir $item.DataDir
+            }
+            catch {
+                $owned = $false
+            }
+            if (-not $owned) {
+                Write-Warning "Skipping shutdown for $($item.IniRel): active MySQL datadir does not match $($item.DataDir)."
+                continue
+            }
+            Write-Host "Shutting down MySQL instance ($($item.IniRel))..."
             $priorEA = $ErrorActionPreference
             $ErrorActionPreference = "Continue"
-            $null = & $mysqlAdminExe "--defaults-file=$iniRel" --no-login-paths --skip-password shutdown 2>$null
+            $null = & $mysqlAdminExe "--defaults-file=$($item.IniRel)" --no-login-paths --skip-password shutdown 2>$null
             $ErrorActionPreference = $priorEA
         }
     }

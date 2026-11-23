@@ -583,7 +583,7 @@ Buka bagian di bawah sesuai kebutuhan operasi atau pengujian lanjutan.
 
      Hentikan jadwal dengan `.\simulation.ps1 -Action Stop -Python .\.venv\Scripts\python.exe` dan cek log di `backend\results\simulation\`.
 
-- **Backup kedua database:** Hentikan penjadwal dan layanan aplikasi (`Ctrl+C`), lalu pastikan DB1 (`3307`) dan DB2 (`3308`) tetap berjalan (jika memakai `start-windows.ps1`, hentikan launcher dengan `Ctrl+C` lalu jalankan `powershell -ExecutionPolicy Bypass -File .\start-windows.ps1 -SetupOnly` agar hanya kedua MySQL yang menyala). Pakai akun admin sementara di `backend\.env`, lalu jalankan:
+- **Backup kedua database:** Hentikan penjadwal dan layanan aplikasi (`Ctrl+C`), lalu pastikan DB1 (`3307`) dan DB2 (`3308`) tetap berjalan (jika memakai `start-windows.ps1`, hentikan launcher dengan `Ctrl+C` lalu jalankan `powershell -ExecutionPolicy Bypass -File .\start-windows.ps1 -SetupOnly` agar hanya kedua MySQL yang menyala). Pakai akun admin sementara di `backend\.env`, lalu jalankan (tambahkan `--mysql-bin "C:\mysql-8.4.13-winx64\bin"` sesuai folder bin MySQL Anda jika tidak terpasang di `C:\Program Files\MySQL\MySQL Server 8.4`):
 
   ```powershell
   & .\.venv\Scripts\python.exe backend\dev\backup_simulation.py
