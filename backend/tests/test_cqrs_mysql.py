@@ -1,4 +1,4 @@
-"""Opt-in correctness check on retained scratch schemas, not a performance gate."""
+"""Opt-in correctness check on two disposable MySQL processes."""
 
 import json
 import os
@@ -14,39 +14,21 @@ from ingest.file_loader import SumberError
 from pipeline import reports, rows
 
 
-def test_real_source_builder_recovery_and_coalescing(monkeypatch, flight_records, make_frame):
+def test_real_source_builder_recovery_and_coalescing(monkeypatch, flight_records, make_frame, request):
     if os.environ.get("CQRS_MYSQL_INTEGRATION") != "1":
-        pytest.skip("Opt-in CQRS_MYSQL_INTEGRATION=1 and MYSQL_INTEGRATION=1; retains scratch databases")
-    connector = connection.connect
-    base = "airline_stage1_" + uuid4().hex[:12]
-    source_db, result_db = base + "_source", base + "_result"
-    admin = connector()
-    try:
-        for name in (source_db, result_db):
-            write.execute(admin, f"CREATE DATABASE `{name}` CHARACTER SET utf8mb4 COLLATE utf8mb4_bin")
-    finally:
-        admin.close()
+        pytest.skip("Opt-in CQRS_MYSQL_INTEGRATION=1 and MYSQL_INTEGRATION=1")
+    scratch_mysql = request.getfixturevalue("scratch_mysql")
+    source_server = scratch_mysql("source")
+    dashboard_server = scratch_mysql("dashboard")
+    source_db, result_db = "airline_stage1_source", "airline_stage1_result"
+    schema_dir = Path(__file__).resolve().parents[1] / "src" / "db"
+    source_server.create(source_db, [schema_dir / "source_schema.sql"])
+    dashboard_server.create(result_db, [schema_dir / "dashboard_schema.sql", schema_dir / "builder_schema.sql"])
 
     def connect(role="legacy"):
-        target = source_db if role in ("source", "source_read") else result_db
-        with monkeypatch.context() as context:
-            context.setenv("MYSQL_DATABASE", target)
-            return connector()
-
-    schema_dir = Path(__file__).resolve().parents[1] / "src" / "db"
-    for role, filenames in (("source", ("source_schema.sql",)),
-                            ("dashboard_writer", ("dashboard_schema.sql", "builder_schema.sql"))):
-        session = connect(role)
-        try:
-            for filename in filenames:
-                text = "\n".join(line for line in (schema_dir / filename).read_text().splitlines()
-                                 if not line.lstrip().startswith("--"))
-                for statement in text.split(";"):
-                    if statement.strip():
-                        write.execute(session, statement)
-            session.commit()
-        finally:
-            session.close()
+        if role in ("source", "source_read"):
+            return source_server.session(source_db)
+        return dashboard_server.session(result_db)
 
     identities = [str(uuid4()) for _ in range(4)]
     month = date(2026, 8, 1)
@@ -85,6 +67,9 @@ def test_real_source_builder_recovery_and_coalescing(monkeypatch, flight_records
     assert source.reconcile_deliveries(connect=connect) == {"acknowledged": 0, "retired": 0}
     session = connect("dashboard_writer")
     try:
+        assert {row[0] for row in write.execute(session, "SHOW TABLES")} == {
+            "runs", "flights", "summaries", "builder_checkpoints"
+        }
         assert "record_payload" not in {row[0] for row in write.execute(session, "SHOW COLUMNS FROM flights")}
         assert write.execute(session, "SELECT COUNT(*) FROM runs WHERE status='published'")[0][0] == 1
         assert write.execute(session, "SELECT COUNT(*) FROM flights")[0][0] == len(flight_records)

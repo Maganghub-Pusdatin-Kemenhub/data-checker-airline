@@ -1,4 +1,4 @@
-"""Automatically verify migration and DB1-only recovery on retained local targets."""
+"""Verify migration and DB1-only recovery on disposable local targets."""
 
 import argparse
 import json
@@ -64,7 +64,7 @@ def main():
             try:
                 migration.verify_dashboard(rebuilt, folder / "snapshot", manifest)
                 counts = {table: write.execute(rebuilt, f"SELECT COUNT(*) FROM {table}")[0][0]
-                          for table in migration.TABLES}
+                          for table in migration.DASHBOARD_TABLES}
             finally:
                 rebuilt.close()
         result = {"all_original_typed_values_equal": True, "source_only_rebuild_equal": True,
@@ -75,6 +75,9 @@ def main():
     finally:
         for server in servers.values():
             server.stop()
+    if receipt["telemetry_valid"] and result["rebuild_telemetry_valid"]:
+        for server in servers.values():
+            server.discard_data()
 
 
 if __name__ == "__main__":

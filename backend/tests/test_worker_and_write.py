@@ -113,6 +113,27 @@ def test_duplicate_group_sha_is_computed_once_per_group(monkeypatch, flight_reco
     assert len(inputs) == len(group_ids)
 
 
+def test_trailing_airline_spaces_group_results_and_preserve_submitted_codes(make_frame, make_record):
+    records = [make_record(airlines_id="ZX"), make_record(airlines_id="ZX  ")]
+    frame = make_frame(records)
+    frame.index = [17, 4]
+    checked = rows.build(frame)
+    report = reports.build(checked)
+    flights, _, _, summaries = write.payloads(checked, report, "run")
+    dashboard_flights, _, _, dashboard_summaries = write.payloads(
+        checked, report, "run", include_source=False,
+    )
+
+    assert frame["airlines_id"].tolist() == ["ZX", "ZX  "]
+    assert [(row["airline"], row["flights"]) for row in report["scorecard"]] == [("ZX", 2)]
+    assert [row[1] for row in summaries if row[2] == "day_airline"] == ["day_airline:2026-08-01:ZX"]
+    assert [row[4] for row in flights] == ["ZX", "ZX"]
+    assert [json.loads(row[-1])["airline"] for row in flights] == ["ZX", "ZX"]
+    assert [json.loads(row[-2])["airlines_id"] for row in flights] == ["ZX", "ZX  "]
+    assert dashboard_flights == [row[:-2] + row[-1:] for row in flights]
+    assert dashboard_summaries == summaries
+
+
 def test_month_validation_preserves_unreadable_rows(make_frame, make_record):
     frame = make_frame([make_record(), make_record(FLT_DATE="bad")])
     write.validate_month(frame, date(2026, 8, 1))
@@ -513,3 +534,35 @@ def test_publication_rollback_before_switch_on_child_write_failure(monkeypatch, 
         i for i, query in enumerate(calls) if query.startswith("DELETE FROM")
     )
     assert not any(query.startswith("UPDATE runs SET status=") for query in calls)
+
+
+def test_publish_without_detail_tables_skips_flags_and_nationality_entries(monkeypatch, flight_records, make_frame):
+    conn = Mock()
+    checked = rows.build(make_frame(flight_records))
+    report = reports.build(checked)
+    expected_flights, _, _, expected_summaries = write.payloads(
+        checked, report, "attempt", include_source=False, include_detail_tables=False
+    )
+    calls = []
+    monkeypatch.setattr(write, "assert_lock", lambda c: None)
+
+    def sql(c, query, params=(), many=False):
+        calls.append(query)
+        if "FOR UPDATE" in query:
+            return [("running", date(2026, 8, 1))]
+        if query.startswith("SELECT run_id FROM runs"):
+            return [("previous",)]
+        if query.startswith("SELECT COUNT(*) FROM flights"):
+            return [(len(expected_flights),)]
+        if query.startswith("SELECT COUNT(*) FROM summaries"):
+            return [(len(expected_summaries),)]
+        return []
+
+    monkeypatch.setattr(write, "execute", sql)
+    write.publish(conn, "attempt", checked, report, include_source=False, include_detail_tables=False)
+    conn.commit.assert_called_once()
+    assert not any("flags" in query or "nationality_entries" in query for query in calls)
+    deletes = [query.split()[2] for query in calls if query.startswith("DELETE FROM")]
+    assert deletes == ["flights", "summaries"]
+    inserts = [query.split()[2] for query in calls if query.startswith("INSERT INTO")]
+    assert inserts == ["flights", "summaries"]

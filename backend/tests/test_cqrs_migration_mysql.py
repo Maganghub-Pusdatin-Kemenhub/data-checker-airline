@@ -11,24 +11,27 @@ from db import cqrs_migration as migration
 from pipeline import reports, rows
 
 
-def test_migration_resume_aliases_history_and_source_only_rebuild(monkeypatch, tmp_path, flight_records, make_frame):
+def test_migration_resume_aliases_history_and_source_only_rebuild(monkeypatch, tmp_path, flight_records, make_frame,
+                                                               request):
     if os.environ.get("CQRS_MYSQL_INTEGRATION") != "1":
-        pytest.skip("Opt-in CQRS_MYSQL_INTEGRATION=1 and MYSQL_INTEGRATION=1; retains scratch databases")
-    connector = connection.connect
-    prefix = "airline_stage1_migration_" + uuid4().hex[:10]
-    names = {role: prefix + "_" + role for role in ("original", "source", "result", "rebuild")}
-    admin = connector()
-    try:
-        for name in names.values():
-            write.execute(admin, f"CREATE DATABASE `{name}` CHARACTER SET utf8mb4 COLLATE utf8mb4_bin")
-    finally:
-        admin.close()
+        pytest.skip("Opt-in CQRS_MYSQL_INTEGRATION=1 and MYSQL_INTEGRATION=1")
+    scratch_mysql = request.getfixturevalue("scratch_mysql")
+    original_server = scratch_mysql("original")
+    source_server = scratch_mysql("source")
+    dashboard_server = scratch_mysql("dashboard")
+    names = {role: "airline_stage1_" + role for role in ("original", "source", "result", "rebuild")}
+    original_server.create(names["original"], [])
+    source_server.create(names["source"], [])
+    dashboard_server.create(names["result"], [])
+    dashboard_server.create(names["rebuild"], [])
     result_name = names["result"]
+
     def connect(role="legacy"):
-        name = names["original"] if role == "legacy" else names["source"] if role in ("source", "source_read") else result_name
-        with monkeypatch.context() as context:
-            context.setenv("MYSQL_DATABASE", name)
-            return connector()
+        if role == "legacy":
+            return original_server.session(names["original"])
+        if role in ("source", "source_read"):
+            return source_server.session(names["source"])
+        return dashboard_server.session(result_name)
     original = connect()
     try:
         migration.initialize_empty(original, ("schema.sql",))
@@ -80,6 +83,9 @@ def test_migration_resume_aliases_history_and_source_only_rebuild(monkeypatch, t
     expected_meta = read.overview("2026-08", latest)["meta"]
     result = connect("dashboard_writer")
     try:
+        assert {row[0] for row in write.execute(result, "SHOW TABLES")} == {
+            "runs", "flights", "summaries", "builder_checkpoints"
+        }
         expected_runs = write.execute(result, "SELECT * FROM runs ORDER BY started_at,run_id")
     finally:
         result.close()
@@ -95,6 +101,9 @@ def test_migration_resume_aliases_history_and_source_only_rebuild(monkeypatch, t
     assert read.overview("2026-08", latest)["kpis"] == report["kpis"]
     rebuilt = connect("dashboard_writer")
     try:
+        assert {row[0] for row in write.execute(rebuilt, "SHOW TABLES")} == {
+            "runs", "flights", "summaries", "builder_checkpoints"
+        }
         assert write.execute(rebuilt, "SELECT * FROM runs ORDER BY started_at,run_id") == expected_runs
     finally:
         rebuilt.close()

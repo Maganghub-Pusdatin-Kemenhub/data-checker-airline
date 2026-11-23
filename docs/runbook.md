@@ -1,5 +1,241 @@
 # Menjalankan dan memeriksa jalur bulanan
 
+## Instalasi demo bersih
+
+Demo memakai rekaman sintetis dari `backend/tests/fixtures/sample_records.json`.
+Mulai dari salinan repo yang baru. Jalankan langkah Git di
+[Ambil kode](../README.md#1-ambil-kode) dengan akun GitHub yang memiliki akses.
+Gunakan internet untuk mengunduh paket. Browser juga memuat pustaka tampilan
+yang dirujuk halaman frontend.
+
+Browser memuat halaman dari port `8080` dan meminta JSON dari FastAPI pada
+port `8000`. CLI mengirim perintah ke layanan kendali ETL pada port `8001`.
+Worker menarik data fake HUBNET melalui HTTP pada port `8100` dan menulis
+rekaman kiriman ke `source_records.payload` pada DB1. Builder membaca DB1 dan
+menerbitkan hasil ke DB2. FastAPI membaca `runs`, `summaries`, dan `flights`
+dari DB2.
+
+### Windows 11 dengan Docker Desktop
+
+1. Pasang [Git untuk Windows](https://git-scm.com/install/windows) dan
+   [Docker Desktop](https://docs.docker.com/desktop/setup/install/windows-install/).
+   Ikuti langkah resmi untuk mengaktifkan WSL 2. Mulai ulang Windows jika
+   pemasang memintanya.
+2. Buka Docker Desktop dan gunakan kontainer Linux. Jalankan
+   `docker context show`, `docker version`, dan `docker compose version`.
+   Pastikan bagian server tersedia dan menunjukkan Linux. Compose 2.23.1
+   atau lebih baru diperlukan untuk konfigurasi inisialisasi MySQL.
+3. Jalankan [quick start di README](../README.md#pilihan-a-instalasi-dengan-docker).
+   Gunakan `docker compose ps` untuk memeriksa layanan. Buka
+   `docker compose logs etl-control builder read-api db1 db2` jika publikasi
+   gagal. Pemeriksaan `healthy` menandakan layanan siap menerima permintaan.
+   CLI menampilkan hasil penerbitan tiap run.
+
+### Ubuntu 24.04 WSL2 dengan Docker Engine
+
+1. Unduh image WSL amd64 dari [rilis Ubuntu 24.04](https://releases.ubuntu.com/noble/).
+   Cocokkan SHA-256 dengan `SHA256SUMS`. Gunakan nama dan direktori baru.
+   Contoh perintah PowerShell berikut memakai WSL yang sudah terpasang.
+
+   ```powershell
+   $image = Read-Host 'Path lengkap berkas Ubuntu 24.04 amd64 dengan ekstensi .wsl'
+   $namaUji = "Airline-Ubuntu-$([guid]::NewGuid().ToString('N').Substring(0,8))"
+   $lokasi = Join-Path $env:LOCALAPPDATA $namaUji
+   wsl --install --from-file $image --name $namaUji --location $lokasi --version 2 --no-launch
+   wsl -l -v
+   ```
+
+2. Masuk ke distribusi baru dengan `wsl -d $namaUji`. Pada `/etc/wsl.conf`,
+   aktifkan `systemd=true` di bagian `[boot]`. Isi bagian `[interop]`
+   dengan `appendWindowsPath=false` supaya shell tidak mengambil CLI Docker
+   dari Windows. Hentikan distribusi uji dengan `wsl --terminate $namaUji`,
+   lalu buka lagi.
+3. Biarkan Docker Desktop berhenti. Pasang paket dari
+   [repositori resmi Docker Engine untuk Ubuntu](https://docs.docker.com/engine/install/ubuntu/#install-using-the-apt-repository)
+   di dalam distribusi uji.
+
+   ```bash
+   sudo apt-get update
+   sudo apt-get install -y ca-certificates curl git
+   sudo install -m 0755 -d /etc/apt/keyrings
+   sudo curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+   sudo chmod a+r /etc/apt/keyrings/docker.asc
+   arch=$(dpkg --print-architecture)
+   sudo tee /etc/apt/sources.list.d/docker.sources >/dev/null <<EOF
+   Types: deb
+   URIs: https://download.docker.com/linux/ubuntu
+   Suites: noble
+   Components: stable
+   Architectures: $arch
+   Signed-By: /etc/apt/keyrings/docker.asc
+   EOF
+   sudo apt-get update
+   sudo apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+   sudo systemctl start docker
+   sudo docker --host unix:///var/run/docker.sock version
+   sudo docker --host unix:///var/run/docker.sock compose version
+   systemctl show -p ActiveState -p MainPID docker.service
+   sudo ss -xlpn | grep docker.sock
+   sudo docker --host unix:///var/run/docker.sock info --format '{{.OperatingSystem}} {{.DockerRootDir}}'
+   ```
+
+4. Buka terminal Ubuntu dan biarkan terbuka selama demo. WSL dapat berhenti
+   setelah terminal terakhir keluar, meskipun Docker berjalan sebagai layanan
+   systemd. Tempatkan salinan proyek di direktori Linux. Jalankan perintah
+   [quick start](../README.md#pilihan-a-instalasi-dengan-docker) dari terminal tersebut.
+   Jika akun memerlukan sudo, ganti `docker compose` dengan
+   `sudo docker --host unix:///var/run/docker.sock compose`.
+   Buka dashboard dari browser Windows melalui localhost.
+   [Masa hidup layanan systemd di WSL](https://learn.microsoft.com/en-us/windows/wsl/systemd)
+
+### Windows 11 tanpa Docker
+
+1. Pasang Git, [Python 3.12 x64](https://docs.python.org/3.12/using/windows.html),
+   dan Visual C++ Redistributable yang diperlukan oleh
+   [MySQL 8.4 untuk Windows](https://dev.mysql.com/doc/refman/8.4/en/windows-installation.html).
+   Unduh dan ekstrak [ZIP MySQL 8.4.13 x64](https://dev.mysql.com/downloads/mysql/8.4.html).
+   Satu salinan program MySQL dapat menjalankan dua proses dengan konfigurasi
+   dan direktori data berbeda.
+2. Dari salinan repo baru, buka PowerShell dan siapkan Python.
+   Untuk mengulangi uji dengan Python privat, unduh paket
+   [CPython 3.12.10 x64](https://www.nuget.org/packages/python/3.12.10)
+   dan ekstrak isinya sebagai ZIP ke direktori baru. Gunakan
+   `tools/python.exe` dari direktori tersebut sebagai `$basePython`.
+
+   ```powershell
+   $basePython = Read-Host 'Path lengkap python.exe versi 3.12'
+   & $basePython -m venv .venv
+   $python = (Resolve-Path '.venv\Scripts\python.exe').Path
+   & $python -m pip --isolated install --no-cache-dir --only-binary=:all: -r backend/requirements-runtime.txt
+   & $python -m pip check
+   ```
+
+3. Siapkan dua berkas opsi MySQL pada direktori demo. Gunakan contoh berikut
+   untuk DB1. Untuk DB2, gunakan direktori data kosong lain dan port `3308`.
+   Buat direktori data sebelum inisialisasi. Gunakan path absolut dengan
+   garis miring ke depan pada berkas opsi.
+
+   ```ini
+   [mysqld]
+   basedir="C:/path/mysql-8.4.13-winx64"
+   datadir="C:/path/airline-demo/db1"
+   bind-address=127.0.0.1
+   port=3307
+   character-set-server=utf8mb4
+   collation-server=utf8mb4_bin
+   mysqlx=OFF
+   skip-log-bin
+   ```
+
+   Gunakan pengaturan ini pada direktori demo baru dengan koneksi loopback.
+   Untuk setiap database, buka terminal PowerShell terpisah dan jalankan
+   perintah berikut. Inisialisasi tiap direktori data satu kali.
+
+   ```powershell
+   $mysqlBin = Read-Host 'Path absolut folder bin dari ZIP MySQL'
+   $mysqld = Join-Path $mysqlBin 'mysqld.exe'
+   $ini = Read-Host 'Path absolut berkas opsi untuk instance demo ini'
+   & $mysqld "--defaults-file=$ini" --initialize-insecure --console
+   & $mysqld "--defaults-file=$ini" --console
+   ```
+
+4. Pada terminal ketiga, isi `$mysqlBin` dengan path folder `bin` dari ZIP.
+   Buka klien DB1 dengan perintah berikut.
+
+   ```powershell
+   $mysqlBin = Read-Host 'Path absolut folder bin dari ZIP MySQL'
+   & (Join-Path $mysqlBin 'mysql.exe') --no-defaults --protocol=TCP '--host=127.0.0.1' '--port=3307' --user=root --skip-password
+   ```
+
+   Jalankan
+   [blok DB1](../README.md#db1-menyimpan-sumber) dan
+   [blok DB2](../README.md#db2-menyimpan-hasil) pada port masing-masing.
+   Keluar dari DB1 dengan `exit`. Buka DB2 memakai perintah yang sama
+   dengan `'--port=3308'`.
+   Gunakan `localhost` sebagai bagian host pada nama akun MySQL demo. Terapkan
+   isi berkas skema pada tempat yang ditandai di setiap blok, lalu catat
+   password akun demo.
+5. Salin konfigurasi contoh dari akar repo. Lengkapi akun dari langkah
+   sebelumnya dan gunakan pilihan berikut.
+
+   ```powershell
+   Copy-Item -LiteralPath 'backend/.env.example' -Destination 'backend/.env'
+   ```
+
+   | Pengaturan | Nilai demo |
+   | --- | --- |
+   | `SOURCE_DB_HOST` dan `DASHBOARD_DB_HOST` | `127.0.0.1` |
+   | `SOURCE_DB_PORT` dan `DASHBOARD_DB_PORT` | `3307` dan `3308` |
+   | `SOURCE_DB_DATABASE` dan `DASHBOARD_DB_DATABASE` | `airline_source` dan `airline_dashboard` |
+   | Akun dan password | Akun dari kedua blok SQL, sesuai `SOURCE_DB_USER`, `SOURCE_DB_READER_USER`, `DASHBOARD_DB_USER`, dan `DASHBOARD_DB_WRITER_USER` |
+   | `HUBNET_BASE_URL` | `http://127.0.0.1:8100` |
+   | `HUBNET_USER` dan `HUBNET_PASS` | `simulasi` |
+   | `ETL_BASE_URL` | `http://127.0.0.1:8001` |
+   | `ETL_CONTROL_TOKEN` | Hasil dari `& $python -c "import secrets; print(secrets.token_hex(32))"` |
+   | `SIMULATION_MODE` | `true` |
+
+6. Mulai layanan aplikasi dari akar repo. Biarkan terminal launcher terbuka.
+   Dari terminal kedua di akar repo, jalankan pemicu ETL.
+
+   ```powershell
+   powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\start-local.ps1 -Python $python -MonthFile '2026-08=backend/tests/fixtures/sample_records.json'
+   ```
+
+   ```powershell
+   .\.venv\Scripts\python.exe backend/src/trigger_etl.py --month 2026-08
+   ```
+
+7. Buka [halaman pilihan dashboard](http://localhost:8080/mode.html) sesudah
+   CLI menampilkan `published`. Saat selesai, hentikan launcher dengan
+   Ctrl+C. Periksa port dan direktori data kedua instance demo melalui
+   `SELECT @@port, @@datadir;` sebelum menghentikan MySQL.
+
+   ```powershell
+   & (Join-Path $mysqlBin 'mysqladmin.exe') --no-defaults '--host=127.0.0.1' '--port=3307' --user=root --skip-password shutdown
+   & (Join-Path $mysqlBin 'mysqladmin.exe') --no-defaults '--host=127.0.0.1' '--port=3308' --user=root --skip-password shutdown
+   ```
+
+### Uji pemasang pada Windows bersih
+
+Mulai dari Windows 11 yang baru dipasang untuk masing-masing jalur. Jika satu
+perangkat uji dipakai bergantian, pulihkan snapshot awal sebelum pindah jalur.
+Jalankan pemeriksaan ini sebelum memasang prasyarat atau menyalin repo.
+
+```powershell
+Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' |
+    Select-Object EditionID, DisplayVersion, CurrentBuild
+Get-Command git.exe, py.exe, python.exe, docker.exe, mysqld.exe, wsl.exe -All -ErrorAction SilentlyContinue |
+    Select-Object Name, Source
+Get-Service -Name 'com.docker.service','MySQL*' -ErrorAction SilentlyContinue |
+    Select-Object Name, Status
+Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64' -ErrorAction SilentlyContinue |
+    Select-Object Installed, Version
+netstat -ano -p TCP | Select-String ':(3306|3307|3308|8000|8001|8080|8100)\s+.*LISTEN'
+```
+
+Simpan identitas keadaan awal dan hasil pemeriksaan. Entri Python di
+`WindowsApps` bisa berupa alias. Catat apakah interpreter benar-benar terpasang.
+Catat tiap prasyarat sebagai sudah tersedia, dipasang saat uji, atau gagal
+dipasang. Pada jalur Docker, simpan versi Engine dan Compose beserta daftar
+image dan volume sebelum build dengan `docker image ls` dan
+`docker volume ls`. Lanjutkan ke pemeriksaan browser di bawah.
+
+### Pemeriksaan setelah instalasi
+
+- Periksa bahwa katalog awal kosong. Setelah publikasi, Admin menampilkan
+  enam penerbangan. Dashboard ZX menampilkan empat. Buka temuan dan rincian
+  teknis. Muat ulang dan periksa bahwa maskapai tetap ZX.
+- Hentikan DB1 setelah hasil terbit dan periksa bahwa browser tetap membaca
+  versi yang sama. Jalankan DB1 kembali dan terbitkan bulan yang sama.
+  Permintaan ke UUID hasil sebelumnya mendapat HTTP 410. Pilih
+  **Muat hasil terbaru** dan periksa kode maskapai dan UUID baru.
+- Untuk meninjau image, ukur image runtime dengan `docker image inspect`
+  dan lihat penambahan ukuran tiap lapisan melalui `docker image history`.
+  Gunakan `docker system df -v` untuk melihat ruang volume secara terpisah.
+  Konteks build dibatasi oleh `.dockerignore` dan dependensi dibangun pada
+  tahap terpisah. Bandingkan ukuran dari konfigurasi Docker Engine yang sama.
+  [Panduan ukuran image Symflower](https://symflower.com/en/company/blog/2022/complete-guide-on-shrinking-container-images/)
+
 ## CQRS tahap 1
 
 Mode ini memisahkan ingest sumber dari pembentukan hasil. Ingest hanya menulis
@@ -96,18 +332,27 @@ tidak melebihi 110 persen baseline. Seluruh fitur, workflow operator, dan
 pemulihan wajib cocok. Salah satu syarat gagal berarti kandidat tidak diterima.
 Skema atau indeks tidak boleh dioptimasi diam-diam untuk melewati tahap ini.
 
-Tes MySQL terarah membuat dan mempertahankan dua schema scratch dengan awalan
-`airline_stage1_`. Ia tidak mengubah tabel database kerja:
+Eksperimen yang selesai dengan pengukuran lengkap menyimpan hasil, pemantauan,
+kode, dan identitas input. Harness menghentikan proses MySQL miliknya lalu
+menghapus direktori data percobaan beserta binlog. Percobaan gagal menyimpan
+direktori data untuk diagnosis. Gunakan pengaturan binlog, sinkronisasi, dan
+kompresi yang sama pada pembanding, DB1, dan DB2.
+
+Tes MySQL terarah memakai proses MySQL lokal terpisah. Setiap proses memakai
+port sementara dan direktori data milik tes. Binlog dimatikan pada proses ini.
+Fixture menghentikan proses dan membersihkan direktori data setelah tes.
+Siapkan MySQL 8.4 dan paket Python `psutil` untuk menjalankan tes ini.
+Setel `TEST_MYSQL_BIN` jika executable memakai lokasi selain instalasi Windows standar.
 
 ```powershell
+python -m pip install psutil
 $env:PYTHONPATH='backend/src'
 $env:MYSQL_INTEGRATION='1'
 $env:CQRS_MYSQL_INTEGRATION='1'
 python -m pytest backend/tests/test_cqrs_mysql.py -q
 ```
 
-Tes ini memeriksa perilaku pada satu server pengembangan. Ia bukan benchmark
-dua host, uji kapasitas produksi, atau bukti semua endpoint pada browser.
+Tes ini memeriksa perilaku beberapa proses MySQL pada satu laptop.
 
 Panduan ini menjalankan simulasi lokal dari sumber HTTP sampai dashboard. Fake HUBNET menyajikan satu berkas bulan, layanan kendali ETL memulai worker, lalu worker menerbitkan hasil ke MySQL. Browser memuat berkas frontend terpisah dan meminta data dari API baca; browser tidak menghubungi database atau layanan ETL. Langkah ini membuktikan lingkungan lokal saja, bukan kesiapan produksi atau kontrak HUBNET asli.
 
@@ -197,6 +442,10 @@ Pada pengukuran alur lengkap yang terpisah, sumber selesai pada 5.10 detik dan h
 Seluruh CPU, I/O, RAM per proses, skema daya, AC, clock, sistem operasi, konfigurasi MySQL, identitas PID, dan puncak ukuran folder tersimpan pada `backend/results/stage1-acceptance.json` dan telemetry tiap fase. Puncak folder mencakup redo, binlog, tabel sistem dan schema percobaan yang dipertahankan; angka itu tidak disamakan dengan alokasi data+indeks. Suhu CPU tidak diukur langsung. Data 2x adalah data uji buatan, bukan kapasitas produksi.
 
 <!-- stage1-final-evidence:end -->
+
+### CQRS tahap 2 — perubahan 1
+
+Mulai Tahap 2 Perubahan 1, `backend/src/db/dashboard_schema.sql` hanya membuat tiga tabel hasil pada DB2 (`runs`, `flights`, `summaries`) bersama `builder_checkpoints` (`builder_schema.sql`); `flags` dan `nationality_entries` tidak dibuat ataupun ditulis di DB2 (tanpa view kompatibilitas). Jalur satu DB (`schema.sql`) tetap mempertahankan lima tabel, dan seluruh bukti Tahap 1 di atas dibekukan sebagai baseline.
 
 ## 1. Siapkan lingkungan
 

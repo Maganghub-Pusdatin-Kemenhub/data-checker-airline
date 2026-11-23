@@ -18,7 +18,9 @@ import config
 from db import connection, source, write
 from db.result_migration import _json_value, _restore_typed, _typed
 
-TABLES = ("runs", "flights", "nationality_entries", "flags", "summaries")
+LEGACY_TABLES = ("runs", "flights", "nationality_entries", "flags", "summaries")
+DASHBOARD_TABLES = ("runs", "flights", "summaries")
+TABLES = DASHBOARD_TABLES
 JSON_COLUMNS = {"runs": set(), "flights": {"record_payload", "row_result"},
                 "nationality_entries": set(), "flags": set(), "summaries": {"payload"}}
 ORDER_COLUMNS = {"runs": "started_at,run_id", "flights": "run_id,row_no",
@@ -78,7 +80,7 @@ def capture(original, directory):
                     "captured_at": datetime.now(timezone.utc).isoformat(),
                     "origin": list(_identity(original)), "tables": {}, "payloads": {}}
         run_ids = set()
-        for table in TABLES:
+        for table in LEGACY_TABLES:
             definition = _columns(original, table)
             columns = [row[0] for row in definition]
             insert_columns = [row[0] for row in definition if "GENERATED" not in row[5]]
@@ -111,7 +113,7 @@ def capture(original, directory):
                 state["sha256"] = state.pop("digest").hexdigest()
         for identity in run_ids:
             states = manifest["payloads"].setdefault(identity, {})
-            for table in TABLES[1:]:
+            for table in LEGACY_TABLES[1:]:
                 if table not in states:
                     states[table] = {"rows": 0, "sha256": hashlib.sha256().hexdigest()}
         _save(directory / "manifest.json", manifest)
@@ -242,7 +244,7 @@ def copy_dashboard(dashboard, directory, manifest):
     _insert(dashboard, "runs", insert_columns, records)
     for owner, identity in references:
         write.execute(dashboard, "UPDATE runs SET result_run_id=%s WHERE run_id=%s", (owner, identity))
-    for table in TABLES[1:]:
+    for table in DASHBOARD_TABLES[1:]:
         columns = manifest["tables"][table]["insert_columns"]
         keep = [index for index, name in enumerate(columns) if name != "record_payload"]
         target_columns = [columns[index] for index in keep]
@@ -252,7 +254,7 @@ def copy_dashboard(dashboard, directory, manifest):
 
 
 def verify_dashboard(dashboard, directory, manifest):
-    for table in TABLES:
+    for table in DASHBOARD_TABLES:
         columns = [name for name in manifest["tables"][table]["columns"] if name != "record_payload"]
         expected_digest = hashlib.sha256()
         count = 0
@@ -287,7 +289,7 @@ def restore_history(dashboard, *, connect=connection.connect):
     All metadata and payloads commit together. Legacy payload hashes are checked
     against the original stored results before any restored version is exposed.
     """
-    if any(write.execute(dashboard, f"SELECT 1 FROM {table} LIMIT 1") for table in TABLES):
+    if any(write.execute(dashboard, f"SELECT 1 FROM {table} LIMIT 1") for table in DASHBOARD_TABLES):
         raise MigrationError("An unverified nonempty dashboard cannot be overwritten during recovery")
     source_db = connect("source_read")
     try:
@@ -332,8 +334,10 @@ def restore_history(dashboard, *, connect=connection.connect):
             write.validate_month(frame, values[1])
             checked = rows.build(frame)
             report = reports.build(checked)
-            payloads = write.payloads(checked, report, identity, include_source=False)
-            for table, data in zip(TABLES[1:], payloads):
+            flights_data, _, _, summaries_data = write.payloads(
+                checked, report, identity, include_source=False, include_detail_tables=False
+            )
+            for table, data in (("flights", flights_data), ("summaries", summaries_data)):
                 columns = [row[0] for row in _columns(dashboard, table) if "GENERATED" not in row[5]]
                 _insert(dashboard, table, columns, data)
                 if write.execute(dashboard, f"SELECT COUNT(*) FROM `{table}` WHERE run_id=%s", (identity,))[0][0] != len(data):
@@ -341,7 +345,7 @@ def restore_history(dashboard, *, connect=connection.connect):
             legacy = meta["legacy_metadata"]
             if legacy is not None:
                 expected = legacy["expected_payloads"]
-                for table in TABLES[1:]:
+                for table in DASHBOARD_TABLES[1:]:
                     columns = [row[0] for row in _columns(dashboard, table)]
                     actual = _digest_table(dashboard, table, columns, JSON_COLUMNS[table],
                                            "WHERE run_id=%s", (identity,))

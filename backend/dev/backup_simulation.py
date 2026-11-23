@@ -16,6 +16,7 @@ import config
 from db import connection, write
 
 TABLES = ('runs', 'flights', 'flags', 'nationality_entries', 'summaries')
+DASHBOARD_TABLES = ('runs', 'flights', 'summaries')
 SOURCE_TABLES = ('source_runs', 'source_records')
 
 
@@ -137,7 +138,7 @@ def main():
         for role, conn in databases.items():
             target = directory / role if split else directory
             target.mkdir(exist_ok=True)
-            tables = SOURCE_TABLES if role == 'source' else TABLES + ('builder_checkpoints',) if split else TABLES
+            tables = SOURCE_TABLES if role == 'source' else DASHBOARD_TABLES + ('builder_checkpoints',) if split else TABLES
             # Keep InnoDB's full filepath within Windows path limits.
             prefix = {'legacy': 'airline_sim_restore_', 'source': 'restore_s_', 'dashboard_writer': 'restore_d_'}[role]
             clone = prefix + stamp.lower()
