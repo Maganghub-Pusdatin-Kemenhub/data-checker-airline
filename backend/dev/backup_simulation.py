@@ -16,7 +16,25 @@ import config
 from db import connection, write
 
 TABLES = ('runs', 'flights', 'flags', 'nationality_entries', 'summaries')
+DASHBOARD_TABLES = ('runs', 'flights', 'summaries')
 SOURCE_TABLES = ('source_runs', 'source_records')
+
+
+def tables_for_role(conn, role, split):
+    if role == 'source':
+        return SOURCE_TABLES
+    if not split:
+        return TABLES
+    rows = write.execute(
+        conn,
+        'SELECT table_name FROM information_schema.tables WHERE table_schema=DATABASE()',
+    )
+    existing = {
+        (row[0].decode('ascii') if isinstance(row[0], (bytes, bytearray)) else str(row[0])).lower()
+        for row in rows
+    }
+    legacy_detail = tuple(name for name in ('nationality_entries', 'flags') if name in existing)
+    return ('runs', 'flights') + legacy_detail + ('summaries', 'builder_checkpoints')
 
 
 def verify(source, restored, tables=TABLES):
@@ -137,7 +155,7 @@ def main():
         for role, conn in databases.items():
             target = directory / role if split else directory
             target.mkdir(exist_ok=True)
-            tables = SOURCE_TABLES if role == 'source' else TABLES + ('builder_checkpoints',) if split else TABLES
+            tables = tables_for_role(conn, role, split)
             # Keep InnoDB's full filepath within Windows path limits.
             prefix = {'legacy': 'airline_sim_restore_', 'source': 'restore_s_', 'dashboard_writer': 'restore_d_'}[role]
             clone = prefix + stamp.lower()

@@ -326,10 +326,11 @@ def validate_month(frame, month):
 
 
 @action("db.write.payloads")
-def payloads(checked, report, run_id, *, include_source=True):
+def payloads(checked, report, run_id, *, include_source=True, include_detail_tables=True):
     """Associate display rows by stable input index, never by source ID."""
     with span("db.write.payloads.frame_flags_nat"):
         frame, flags, nat = checked.frame, checked.flags, checked.nationalities
+        submitted_airline_codes = checked.submitted_airline_codes
     with span("db.write.payloads.check_not_frame_index_equals_flags_index_or_not_frame_index_"):
         if not frame.index.equals(flags.index) or not frame.index.is_unique:
             raise ValueError("Indeks rekaman dan flag tidak sejajar.")
@@ -372,19 +373,24 @@ def payloads(checked, report, run_id, *, include_source=True):
                 text(row.get("ORI")), text(row.get("DEST")), bool(f["LENGKAP"]),
                 f["ISI"], duplicate, bool(finding_values[position]), group)
             if include_source:
-                values += (as_json({k: v for k, v in row.items() if not k.endswith("_N")}),)
+                source_record = {k: v for k, v in row.items() if not k.endswith("_N")}
+                if idx in submitted_airline_codes:
+                    source_record["airlines_id"] = submitted_airline_codes[idx]
+                values += (as_json(source_record),)
             flights.append((*values, as_json(display[position])))
-            flag_rows.extend((run_id, position + 1, code) for code, value in f.items()
-                             if code.startswith(("MISS_", "FORMAT_", "WARN_")) and bool(value))
-    with span("db.write.payloads.entries"):
-        entries = {}
-    with span("db.write.payloads.loop_row"):
-        for row in nat.itertuples(index=False):
-            pos = positions[row.idx]
-            entries[pos] = entries.get(pos, 0) + 1
-            nationality.append((run_id, pos, entries[pos], text(row.raw), text(row.pax_raw),
-                clean(row.mapped), clean(row.pax), bool(row.spec_ok), bool(row.pax_present),
-                bool(row.pax_notnum), bool(row.pax_negatif)))
+            if include_detail_tables:
+                flag_rows.extend((run_id, position + 1, code) for code, value in f.items()
+                                 if code.startswith(("MISS_", "FORMAT_", "WARN_")) and bool(value))
+    if include_detail_tables:
+        with span("db.write.payloads.entries"):
+            entries = {}
+        with span("db.write.payloads.loop_row"):
+            for row in nat.itertuples(index=False):
+                pos = positions[row.idx]
+                entries[pos] = entries.get(pos, 0) + 1
+                nationality.append((run_id, pos, entries[pos], text(row.raw), text(row.pax_raw),
+                    clean(row.mapped), clean(row.pax), bool(row.spec_ok), bool(row.pax_present),
+                    bool(row.pax_notnum), bool(row.pax_negatif)))
     with span("db.write.payloads.summaries"):
         summaries = [(run_id, "global", "global", None, None, as_json({
             k: report[k] for k in ("kpis", "metrics", "insights", "findings_total_by_airline")}))]
@@ -399,7 +405,8 @@ def payloads(checked, report, run_id, *, include_source=True):
 
 
 @action("db.write.publish")
-def publish(conn, run_id, checked, report, *, include_source=True, restore_published_at=None):
+def publish(conn, run_id, checked, report, *, include_source=True, include_detail_tables=True,
+            restore_published_at=None):
     """All children and public-version switch commit together; failures roll back."""
     with span("db.write.publish.assert_lock"):
         assert_lock(conn)
@@ -409,16 +416,30 @@ def publish(conn, run_id, checked, report, *, include_source=True, restore_publi
             raise ValueError("Run tidak ada atau sudah selesai; tidak boleh ditulis ulang.")
         month = current[0][1]
         validate_month(checked.frame, month)
-        groups = payloads(checked, report, run_id, include_source=include_source)
+        groups = payloads(checked, report, run_id, include_source=include_source,
+                          include_detail_tables=include_detail_tables)
         flight_columns = ("run_id,row_no,source_id,source_ref_id,airline_code,flight_number,flight_date,"
                           "origin_code,destination_code,is_complete,content_label,is_duplicate,is_finding,"
                           "duplicate_group" + (",record_payload" if include_source else "") + ",row_result")
-        sqls = (
-            "INSERT INTO flights (" + flight_columns + ") VALUES (" + ",".join(["%s"] * len(flight_columns.split(","))) + ")",
-            "INSERT INTO nationality_entries (run_id,row_no,entry_no,raw_code,raw_pax,mapped_code,pax_value,spec_ok,pax_present,pax_notnum,pax_negative) VALUES (" + ",".join(["%s"] * 11) + ")",
-            "INSERT INTO flags (run_id,row_no,flag_code) VALUES (%s,%s,%s)",
-            "INSERT INTO summaries (run_id,summary_key,scope,airline_code,summary_date,payload) VALUES (%s,%s,%s,%s,%s,%s)",
-        )
+        flight_sql = ("INSERT INTO flights (" + flight_columns + ") VALUES ("
+                      + ",".join(["%s"] * len(flight_columns.split(","))) + ")")
+        summary_sql = "INSERT INTO summaries (run_id,summary_key,scope,airline_code,summary_date,payload) VALUES (%s,%s,%s,%s,%s,%s)"
+        if include_detail_tables:
+            delete_tables = ("flags", "nationality_entries", "flights", "summaries")
+            targets = (
+                ("flights", flight_sql, groups[0]),
+                ("nationality_entries",
+                 "INSERT INTO nationality_entries (run_id,row_no,entry_no,raw_code,raw_pax,mapped_code,pax_value,spec_ok,pax_present,pax_notnum,pax_negative) VALUES (" + ",".join(["%s"] * 11) + ")",
+                 groups[1]),
+                ("flags", "INSERT INTO flags (run_id,row_no,flag_code) VALUES (%s,%s,%s)", groups[2]),
+                ("summaries", summary_sql, groups[3]),
+            )
+        else:
+            delete_tables = ("flights", "summaries")
+            targets = (
+                ("flights", flight_sql, groups[0]),
+                ("summaries", summary_sql, groups[3]),
+            )
         # Both inbound and outbound owner references must stay within this month.
         invalid = execute(conn, """SELECT r.run_id FROM runs r JOIN runs owner
             ON owner.run_id=r.result_run_id
@@ -429,8 +450,20 @@ def publish(conn, run_id, checked, report, *, include_source=True, restore_publi
         with span("db.write.replace_month"):
             old_ids = [row[0] for row in execute(conn, """SELECT run_id FROM runs
                 WHERE period_month=%s AND run_id<>%s ORDER BY run_id""", (month, run_id))]
+            tables_to_delete = delete_tables
+            if old_ids and not include_detail_tables:
+                existing_tables = {
+                    (row[0].decode("ascii") if isinstance(row[0], (bytes, bytearray)) else str(row[0])).lower()
+                    for row in execute(
+                        conn,
+                        "SELECT table_name FROM information_schema.tables WHERE table_schema=DATABASE()",
+                    )
+                }
+                legacy_prefix = tuple(name for name in ("flags", "nationality_entries") if name in existing_tables)
+                if legacy_prefix:
+                    tables_to_delete = legacy_prefix + delete_tables
             # Delete children first. Keep the deletes and refill in the same commit.
-            for table in ("flags", "nationality_entries", "flights", "summaries"):
+            for table in tables_to_delete:
                 for offset in range(0, len(old_ids), 250):
                     batch = tuple(old_ids[offset:offset + 250])
                     placeholders = ",".join(["%s"] * len(batch))
@@ -438,10 +471,10 @@ def publish(conn, run_id, checked, report, *, include_source=True, restore_publi
             execute(conn, """UPDATE runs SET payload_deleted_at=COALESCE(payload_deleted_at,UTC_TIMESTAMP(6))
                 WHERE period_month=%s AND run_id<>%s
                 AND status IN ('published','superseded')""", (month, run_id))
-        for sql, records in zip(sqls, groups):
+        for _table, sql, records in targets:
             for offset in range(0, len(records), 250):
                 execute(conn, sql, records[offset:offset + 250], many=True)
-        for table, records in zip(("flights", "nationality_entries", "flags", "summaries"), groups):
+        for table, _sql, records in targets:
             if execute(conn, f"SELECT COUNT(*) FROM {table} WHERE run_id=%s", (run_id,))[0][0] != len(records):
                 raise ValueError("Rekonsiliasi jumlah hasil gagal.")
         execute(conn, "UPDATE runs SET status='superseded' WHERE period_month=%s AND status='published'", (month,))

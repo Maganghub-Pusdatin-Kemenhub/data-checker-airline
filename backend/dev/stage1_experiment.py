@@ -11,6 +11,8 @@ import hashlib
 import json
 import os
 import shutil
+import socket
+import stat
 import statistics
 import subprocess
 import sys
@@ -57,6 +59,9 @@ def wait_file(path, process, limit=1800):
 
 
 class Server:
+    def _mysqld_path(self):
+        return self.bin / ("mysqld.exe" if os.name == "nt" else "mysqld")
+
     def __init__(self, role, port, folder, mysql_bin, settings):
         required = {"buffer_pool_bytes", "redo_capacity_bytes", "flush_at_commit", "log_bin",
                     "sync_binlog", "max_connections", "max_allowed_packet", "doublewrite", "performance_schema"}
@@ -68,20 +73,30 @@ class Server:
         self.data = self.folder / "data"
         self.bin = mysql_bin
         self.settings = dict(settings)
+        if "binlog_transaction_compression" in self.settings:
+            mode = str(self.settings["binlog_transaction_compression"]).upper()
+            self.settings["binlog_transaction_compression"] = {
+                "0": "OFF", "1": "ON", "FALSE": "OFF", "TRUE": "ON",
+            }.get(mode, mode)
         self.process = None
+        init_kwargs = {"creationflags": NO_WINDOW} if os.name == "nt" else {}
         with (self.folder / "initialize.log").open("wb") as log:
-            result = subprocess.run([str(self.bin / "mysqld.exe"), "--no-defaults", "--initialize-insecure",
+            result = subprocess.run([str(self._mysqld_path()), "--no-defaults", "--initialize-insecure",
                                      "--basedir=" + str(self.bin.parent), "--datadir=" + str(self.data)],
-                                    stdout=log, stderr=subprocess.STDOUT, creationflags=NO_WINDOW, timeout=180, check=False)
+                                    stdout=log, stderr=subprocess.STDOUT, timeout=180, check=False, **init_kwargs)
         if result.returncode:
             raise RuntimeError(f"MySQL {role} initialization failed; inspect its retained log")
 
     def start(self):
         if self.process and self.process.poll() is None:
             return
+        with socket.socket() as probe:
+            if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+                probe.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            probe.bind(("127.0.0.1", self.port))
         self.log = (self.folder / "server-console.log").open("ab")
         command = [
-            str(self.bin / "mysqld.exe"), "--no-defaults", "--basedir=" + str(self.bin.parent),
+            str(self._mysqld_path()), "--no-defaults", "--basedir=" + str(self.bin.parent),
             "--datadir=" + str(self.data), f"--port={self.port}", "--bind-address=127.0.0.1",
             "--mysqlx=0", f"--server-id={self.port}",
             f"--innodb-buffer-pool-size={self.settings['buffer_pool_bytes']}",
@@ -92,9 +107,14 @@ class Server:
             f"--max-allowed-packet={self.settings['max_allowed_packet']}",
             f"--sync-binlog={self.settings['sync_binlog']}",
             f"--innodb-doublewrite={self.settings['doublewrite']}", "--console"]
+        if os.name != "nt":
+            command.append("--socket=" + str(self.folder / "mysql.sock"))
         command += ["--log-bin=" + str(self.data / "benchmark-bin")] if self.settings["log_bin"] else ["--skip-log-bin"]
-        self.process = subprocess.Popen(command,
-            stdout=self.log, stderr=subprocess.STDOUT, creationflags=NO_WINDOW)
+        for key in ("binlog_transaction_compression", "binlog_row_image"):
+            if key in self.settings:
+                command.append(f"--{key.replace('_', '-')}={self.settings[key]}")
+        popen_kwargs = {"creationflags": NO_WINDOW} if os.name == "nt" else {}
+        self.process = subprocess.Popen(command, stdout=self.log, stderr=subprocess.STDOUT, **popen_kwargs)
         deadline = time.monotonic() + 90
         while time.monotonic() < deadline:
             if self.process.poll() is not None:
@@ -120,7 +140,7 @@ class Server:
             raise RuntimeError("MySQL PID file is outside its benchmark data directory")
         pid = int(pid_path.read_text(encoding="ascii").strip())
         server = psutil.Process(pid)
-        if Path(server.exe()).resolve() != (self.bin / "mysqld.exe").resolve():
+        if Path(server.exe()).resolve() != self._mysqld_path().resolve():
             raise RuntimeError("PID file does not identify the expected MySQL executable")
         lineage = {server.pid, *(parent.pid for parent in server.parents())}
         if self.process.pid not in lineage:
@@ -135,7 +155,10 @@ class Server:
                 "server_created_at": server.create_time(), "verified": True}
 
     def stop(self):
-        if not self.process or self.process.poll() is not None:
+        if not self.process:
+            return
+        if self.process.poll() is not None:
+            self.log.close()
             return
         session = connect(self.port)
         try:
@@ -150,8 +173,33 @@ class Server:
         self.process.wait(timeout=90)
         self.log.close()
 
+    def discard_data(self):
+        """Remove only this stopped server's data, including its binary logs."""
+        if self.process and self.process.poll() is None:
+            raise RuntimeError(f"Cannot remove data for running MySQL {self.role}")
+        is_reparse = bool(
+            hasattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT")
+            and (getattr(self.data.lstat(), "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+        )
+        if self.data.is_symlink() or self.data.resolve() != self.data or is_reparse:
+            raise RuntimeError(f"Unexpected scratch data path: {self.data}")
+        if any(item.status == psutil.CONN_LISTEN and item.laddr.port == self.port
+               for item in psutil.net_connections(kind="tcp")):
+            raise RuntimeError(f"Scratch port {self.port} still has a listener")
+        shutil.rmtree(self.data)
+
+    def session(self, database=None):
+        session = connect(self.port, database)
+        try:
+            if Path(sql(session, "SELECT @@datadir")[0][0]).resolve() != self.data:
+                raise RuntimeError("Refusing to use a different MySQL instance")
+        except BaseException:
+            session.close()
+            raise
+        return session
+
     def create(self, name, filenames):
-        session = connect(self.port)
+        session = self.session()
         try:
             if not name.startswith("airline_stage1_"):
                 raise ValueError("Scratch name prefix required")
@@ -175,11 +223,13 @@ class Server:
             settings = sql(session, """SELECT @@version,@@innodb_buffer_pool_size,
                 @@innodb_redo_log_capacity,@@innodb_flush_log_at_trx_commit,@@log_bin,
                 @@max_connections,@@innodb_page_size,@@performance_schema,@@server_uuid,
-                @@sync_binlog,@@innodb_doublewrite,@@max_allowed_packet""")[0]
+                @@sync_binlog,@@innodb_doublewrite,@@max_allowed_packet,
+                IF(@@binlog_transaction_compression,'ON','OFF'),@@binlog_row_image""")[0]
             observed = dict(zip(("version", "buffer_pool_bytes", "redo_capacity_bytes",
                                  "flush_at_commit", "log_bin", "max_connections", "page_size",
                                  "performance_schema", "server_uuid", "sync_binlog",
-                                 "doublewrite", "max_allowed_packet"), settings))
+                                 "doublewrite", "max_allowed_packet", "binlog_transaction_compression",
+                                 "binlog_row_image"), settings))
             for key, expected in self.settings.items():
                 if key in observed and observed[key] != expected:
                     raise RuntimeError(f"Scratch MySQL {self.role} differs from captured baseline: {key}")
@@ -517,7 +567,9 @@ def experiment(args):
             fake.terminate()
             fake.wait(timeout=20)
         fake_log.close()
-    summarize(folder, manifest)
+    if summarize(folder, manifest):
+        for server in servers.values():
+            server.discard_data()
 
 
 def summarize(folder, manifest):
@@ -551,6 +603,7 @@ def summarize(folder, manifest):
         result["storage_gate"] = result["query_gate"] = "INVALID_TELEMETRY"
     save(folder / "comparison.json", result)
     print(json.dumps(result, indent=2), flush=True)
+    return all_valid
 
 
 def main():

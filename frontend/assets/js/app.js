@@ -5,9 +5,8 @@ const RUN_SUBMIT_TIMEOUT_MS = readPositiveMeta('run-submit-timeout-ms', 35000);
 const RUN_TIMEOUT_MS = readPositiveMeta('run-timeout-ms', 300000);
 const RUN_POLL_INTERVAL_MS = readPositiveMeta('run-poll-interval-ms', 1000);
 const DASHBOARD_BOOT_MS = performance.now();
-const PAGE_AIRLINE = document.body.hasAttribute('data-airline-view')
-  ? new URLSearchParams(window.location.search).get('airline')?.trim()
-  : null;
+const IS_AIRLINE_VIEW = document.body.hasAttribute('data-airline-view');
+const PAGE_AIRLINE = IS_AIRLINE_VIEW ? airlineFromQuery(window.location.search) : null;
 let D = null;
 let activeMonth = null;
 let simulationMode = false;
@@ -17,6 +16,13 @@ let overviewToken = 0;
 let scopeToken = 0;
 const activeRequests = new Map();
 
+function airlineFromQuery(search) {
+  const codes = new URLSearchParams(search).getAll('airline');
+  if (codes.length !== 1) return null;
+  const code = codes[0].trim();
+  return code && code.toLowerCase() !== 'semua maskapai' ? codes[0] : null;
+}
+
 function readPositiveMeta(name, fallback) {
   const raw = document.querySelector(`meta[name="${name}"]`)?.content;
   const value = Number(raw);
@@ -24,7 +30,7 @@ function readPositiveMeta(name, fallback) {
 }
 
 function setSimulationMode(enabled) {
-  simulationMode = enabled === true;
+  simulationMode = !IS_AIRLINE_VIEW && enabled === true;
   const control = document.getElementById('runCheckControl');
   if (control) control.classList.toggle('hidden', !simulationMode);
 }
@@ -54,6 +60,17 @@ const commonGrid = {
 
 const fmt = (n) => Number(n).toLocaleString('en-US');
 const pct = (n) => `${Number(n).toLocaleString('en-US', { maximumFractionDigits: 1 })}%`;
+
+function formatRate(percent) {
+  if (!Number.isFinite(percent)) return '-';
+  if (percent > 0 && percent < 0.01) return '<0,01%';
+  if (percent > 0 && percent < 0.1) {
+    return `${percent.toLocaleString('id-ID', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}%`;
+  }
+  return pct(percent);
+}
+
+const formatRateHtml = (percent) => formatRate(percent).replace('<', '&lt;');
 const BULAN_SINGKAT = ['', 'Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
 
 // Label nilai di atas batang (plugin kecil, tanpa pustaka tambahan)
@@ -212,17 +229,16 @@ let SCOPE_KPIS = null;
 function renderKpis(k = D?.kpis) {
   if (!k) return;
   SCOPE_KPIS = k;
-  const p = (v) => Number(v).toLocaleString('en-US', { maximumFractionDigits: 1 });
   const basis = Math.max(1, k.base);
   setText('kpiTotal', fmt(k.total));
   setText('kpiLengkap', fmt(k.lengkap));
-  setText('kpiLengkapPct', `${p(k.lengkap / basis * 100)}%`);
+  setText('kpiLengkapPct', pct(k.lengkap / basis * 100));
   setText('kpiValid', fmt(k.valid));
-  setText('kpiValidPct', `${p(k.valid / basis * 100)}%`);
+  setText('kpiValidPct', pct(k.valid / basis * 100));
   setText('kpiWarning', fmt(k.warning));
-  setText('kpiWarningPct', `${p(k.warning / basis * 100)}%`);
+  setText('kpiWarningPct', formatRate(k.warning / basis * 100));
   setText('kpiDup', fmt(k.duplikat));
-  setText('kpiDupPct', `${p(k.duplikat / k.total * 100)}% dari total`);
+  setText('kpiDupPct', k.total > 0 ? `${formatRate(k.duplikat / k.total * 100)} dari total` : '');
 }
 
 // Label tier gauge (sementara, bisa berubah): batas atas tidak termasuk;
@@ -426,28 +442,30 @@ function renderCharts(rows = null) {
 // Maskapai terpilih: gauge, rincian skor, KPI, dan tren ikut terpilih.
 // Tanggal tetap berlaku di atasnya, jadi bersifat gabungan (maskapai x rentang).
 function currentAirline() {
-  return PAGE_AIRLINE || document.getElementById('airlineSelect')?.value || 'Semua Maskapai';
+  return IS_AIRLINE_VIEW ? PAGE_AIRLINE : document.getElementById('airlineSelect')?.value || 'Semua Maskapai';
 }
 
 // Baris harian sesuai maskapai terpilih. Kegagalan memuatnya tidak boleh
 // diam-diam menampilkan angka semua maskapai sebagai angka maskapai terpilih.
 function scopedDaily() {
   const code = currentAirline();
-  if (!D || code === 'Semua Maskapai') {
+  if (!code) return { rows: [], scoped: false, unavailable: false };
+  if (code === 'Semua Maskapai') {
     return { rows: D?.daily || [], scoped: false, unavailable: false };
   }
-  const rows = D.daily_by_airline?.[code];
+  const rows = D?.daily_by_airline?.[code];
   if (rows && rows.length) return { rows, scoped: true, unavailable: false };
-  return { rows: [], scoped: true, unavailable: true };
+  return { rows: [], scoped: true, unavailable: Boolean(D) };
 }
 
 function renderScopeLabels() {
   const { scoped, unavailable } = scopedDaily();
   const code = currentAirline();
-  setText('gaugeScope', scoped ? `Maskapai ${code}` : 'Semua maskapai');
-  setText('scoreScope', scoped ? `maskapai ${code}` : 'semua maskapai');
-  setText('kualitasScope', scoped ? `Maskapai ${code}` : 'Semua maskapai');
-  setText('harianScope', scoped ? `Maskapai ${code}` : 'Semua maskapai');
+  const label = IS_AIRLINE_VIEW ? '' : 'Semua maskapai';
+  setText('gaugeScope', scoped ? `Maskapai ${code}` : label);
+  setText('scoreScope', scoped ? `maskapai ${code}` : label.toLowerCase());
+  setText('kualitasScope', scoped ? `Maskapai ${code}` : label);
+  setText('harianScope', scoped ? `Maskapai ${code}` : label);
   const note = document.getElementById('trendNote');
   if (note) {
     if (unavailable) {
@@ -655,6 +673,9 @@ function blokDupPanel(f) {
   const beda = {};
   field.forEach((k) => { beda[k] = new Set(anggota.map((a) => a[k])).size > 1; });
   const adaBeda = Object.values(beda).some(Boolean);
+  const hasilBanding = !anggota.length ? '' : adaBeda
+    ? 'Nilai yang berbeda antar kiriman ditandai kuning. '
+    : 'Muatan identik, hanya waktu kirim yang berbeda. ';
   const kartu = anggota.map((a, i) => `
             <div class="rounded-md bg-white px-2 py-1.5 ring-1 ring-amber-200/70">
               <div class="flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-500">
@@ -671,7 +692,7 @@ function blokDupPanel(f) {
           <div class="mt-3 rounded-lg border border-amber-200 bg-amber-50/70 p-2.5">
             <p class="text-[11px] font-semibold text-amber-900">Pencatatan Ganda: penerbangan ini tercatat ${d.jumlah} kali untuk kode dan tanggal yang sama.</p>
             <div class="mt-1.5 flex flex-col gap-1.5">${kartu}</div>
-            <p class="mt-1.5 text-[10px] leading-relaxed text-amber-800/90">${adaBeda ? 'Nilai yang berbeda antar kiriman ditandai kuning.' : 'Muatan identik, hanya waktu kirim yang berbeda.'} Pedoman v7.1 mengatur penggantian kiriman hanya untuk data kargo; untuk data penumpang tidak ada aturan penggantian.</p>
+            <p class="mt-1.5 text-[10px] leading-relaxed text-amber-800/90">${hasilBanding}Pedoman v7.1 mengatur penggantian kiriman hanya untuk data kargo; untuk data penumpang tidak ada aturan penggantian.</p>
           </div>`;
 }
 
@@ -745,6 +766,7 @@ async function loadFindings() {
   });
   if (statusTab !== 'all') params.set('mark', statusTab);
   if (airline !== 'Semua Maskapai') params.set('airline', airline);
+  if (IS_AIRLINE_VIEW) params.set('airline_view', 'true');
   if (findingsState.q) params.set('q', findingsState.q);
   if (start) params.set('from_date', start);
   if (end) params.set('to_date', end);
@@ -985,13 +1007,14 @@ async function applyFilter() {
 }
 
 function renderAll() {
+  findingsState.filterKey = ''; // data baru: mulai dari halaman pertama
+  if (IS_AIRLINE_VIEW) return; // applyFilter renders only the selected airline.
   renderKpis();
   renderGauge();
   renderScoreRows();
   renderCharts();
   // Tabel Skor Kualitas per Maskapai ikut menyegarkan isi dari scorecard terbaru.
   if (window.airlineScoreRefresh) window.airlineScoreRefresh();
-  findingsState.filterKey = ''; // data baru: mulai dari halaman pertama
   renderInsights();
 }
 
@@ -1054,6 +1077,7 @@ async function fetchJson(path, options = {}, timeoutMs = API_REQUEST_TIMEOUT_MS)
 }
 
 async function loadData(month = activeMonth, runId = null, refreshCatalog = false) {
+  if (IS_AIRLINE_VIEW && !PAGE_AIRLINE) return false;
   document.getElementById('resultReplaced')?.classList.add('hidden');
   const runButton = document.getElementById('runCheck');
   const choosingInitialMonth = !month;
@@ -1090,8 +1114,13 @@ async function loadData(month = activeMonth, runId = null, refreshCatalog = fals
     setMonthBounds(month);
     const params = new URLSearchParams({ month });
     if (runId) params.set('run_id', runId);
+    if (IS_AIRLINE_VIEW) params.set('airline', PAGE_AIRLINE);
     const overview = await fetchJson('/api/overview?' + params);
     if (token !== overviewToken) return false;
+    if (IS_AIRLINE_VIEW && (overview.scorecard?.length !== 1 || overview.scorecard[0].airline !== PAGE_AIRLINE)) {
+      updateDateLabel();
+      return false;
+    }
     D = { ...overview, daily_by_airline: Object.create(null) };
     document.getElementById('dataKosong')?.classList.add('hidden');
     return true;
@@ -1405,7 +1434,19 @@ runCheckControl?.addEventListener('focusout', event => {
 
 // No published MySQL result: show an explicit empty state.
 function tampilkanDataKosong() {
-  document.getElementById('dataKosong')?.classList.remove('hidden');
+  const banner = document.getElementById('dataKosong');
+  banner?.classList.remove('hidden');
+  if (IS_AIRLINE_VIEW && banner) {
+    if (PAGE_AIRLINE) {
+      banner.textContent = `Data maskapai ${PAGE_AIRLINE} belum tersedia untuk bulan yang dipilih.`;
+    } else {
+      const link = document.createElement('a');
+      link.href = 'mode.html';
+      link.className = 'font-semibold underline';
+      link.textContent = 'Pilih maskapai';
+      banner.replaceChildren(link, ' untuk membuka dashboard.');
+    }
+  }
   renderEmptyBoard();
   renderAirlineDetail();
   if (window.airlineScoreRefresh) window.airlineScoreRefresh();
@@ -1496,7 +1537,9 @@ findingsContainer.addEventListener('click', async function (event) {
     const token = findingsState.token;
     detail.textContent = 'Memuat rincian dari MySQL...';
     try {
-      const full = await fetchJson(`/api/flights/${row.row_no}?${versionQuery()}`);
+      const params = versionQuery();
+      if (IS_AIRLINE_VIEW) params.set('airline', PAGE_AIRLINE);
+      const full = await fetchJson(`/api/flights/${row.row_no}?${params}`);
       if (token !== findingsState.token || !detail.isConnected) return;
       findingsRowsSaatIni[index] = full;
       const table = document.createElement('tbody');
@@ -1714,7 +1757,7 @@ function renderBreakdownMaskapai(row) {
     return '<div class="flex items-center justify-between gap-2 text-xs text-slate-600">' +
       '<span>' + (ALASAN_FLAG[flag] || flag) + '</span>' +
       '<span class="shrink-0 font-semibold text-navy">' + fmt(n) +
-      (bagian == null ? '' : ' (' + pct(bagian) + ')') + '</span></div>';
+      (bagian == null ? '' : ' (' + formatRateHtml(bagian) + ')') + '</span></div>';
   }).join('');
 }
 
@@ -1838,7 +1881,7 @@ function renderNationalityMaskapai(row) {
     return '<div class="flex items-center justify-between gap-2 text-xs text-slate-600">' +
       '<span>Kode "' + d.code + '"</span>' +
       '<span class="shrink-0 font-semibold text-navy">' + fmt(d.entries) + ' entri' +
-      (bagian == null ? '' : ' (' + pct(bagian) + ')') + '</span></div>';
+      (bagian == null ? '' : ' (' + formatRateHtml(bagian) + ')') + '</span></div>';
   }).join('');
 }
 
@@ -1846,9 +1889,7 @@ function renderPesanMaskapai(row, kode) {
   const box = document.getElementById('airlineMessage');
   if (!box) return;
   // Periode berasal dari hasil API.
-  const periode = String(
-    ((D && D.daily && D.daily[0] && D.daily[0].tanggal) || '').slice(0, 7)
-  ).split('-');
+  const periode = D.meta.month.split('-');
   const namaBulan = BULAN_PENUH[Number(periode[1])] || periode[1] || '';
   const buka = 'Periode ' + namaBulan + ' ' + (periode[0] || '') + ': ' + fmt(row.flights) +
     ' penerbangan tercatat dari maskapai ' + kode + ', skor kualitas data ' +
@@ -1861,7 +1902,7 @@ function renderPesanMaskapai(row, kode) {
   const butir = daftar.map(([flag, n]) => {
     const bagian = row.flights ? (n / row.flights) * 100 : null;
     const rek = REKOMENDASI[flag] || REKOMENDASI_ISI.Warning || '';
-    return fmt(n) + ' penerbangan' + (bagian == null ? '' : ' (' + pct(bagian) + ')') + ': ' +
+    return fmt(n) + ' penerbangan' + (bagian == null ? '' : ' (' + formatRateHtml(bagian) + ')') + ': ' +
       (ALASAN_FLAG[flag] || flag) + '.' + (rek ? ' ' + rek : '');
   });
   box.innerHTML = '<p>' + buka + '</p><ul class="mt-2 space-y-1 list-disc pl-5">' +
@@ -2603,7 +2644,7 @@ function findingMarkup(f, i) {
     const reks = (Array.isArray(f.flags) ? f.flags : []).map(k => REKOMENDASI[k]).filter(Boolean);
     const daftarRek = reks.length ? reks : (REKOMENDASI_ISI[f.isi] ? [REKOMENDASI_ISI[f.isi]] : []);
     const jumlah = masalah.length === 1 ? '1 masalah' : `${masalah.length} masalah`;
-    const bersihTotal = !!f.lengkap && f.isi === 'Valid';
+    const bersihTotal = !!f.lengkap && f.isi === 'Valid' && !f.dup;
     const pilKel = f.lengkap ? 'lengkap' : 'tidak-lengkap';
     const pilIsi = { 'Valid': 'valid', 'Tidak Sesuai': 'tidak-sesuai', 'Warning': 'warning', 'Tidak Dinilai': 'tidak-dinilai' }[f.isi] || 'valid';
     const ikon = IKON_PANEL[f.isi] || IKON_PANEL.Warning;

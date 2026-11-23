@@ -18,8 +18,11 @@ def test_db2_payloads_preserve_results_without_serializing_source(monkeypatch, m
             raise AssertionError("Builder serialized a second source document for DB2")
         return serialize(value)
     monkeypatch.setattr(write, "as_json", reject_second_source_copy)
-    dashboard = write.payloads(checked, report, "source-version", include_source=False)
-    assert dashboard[1:] == legacy[1:]
+    dashboard = write.payloads(checked, report, "source-version", include_source=False,
+                               include_detail_tables=False)
+    assert dashboard[1] == []
+    assert dashboard[2] == []
+    assert dashboard[3] == legacy[3]
     assert len(dashboard[0]) == len(legacy[0])
     for before, after in zip(legacy[0], dashboard[0]):
         assert after == before[:14] + before[15:]
@@ -35,12 +38,19 @@ def test_coalescing_uses_intake_order_even_if_clock_moves_backwards():
     assert builder._choose_candidate((older, newer), {}) is newer
 
 
-def test_stage1_dashboard_schema_has_only_the_source_ownership_change():
+def test_stage2_dashboard_schema_omits_source_payload_and_detail_tables():
     schemas = Path(__file__).resolve().parents[1] / "src" / "db"
-    def content(name):
-        return [line for line in (schemas / name).read_text(encoding="utf-8").splitlines()
-                if line.strip() and not line.lstrip().startswith("--")]
-    baseline = content("schema.sql")
-    assert baseline.count("    record_payload JSON NOT NULL,") == 1
-    expected = [line for line in baseline if line != "    record_payload JSON NOT NULL,"]
-    assert content("dashboard_schema.sql") == expected
+    def statements(name):
+        text = "\n".join(
+            line for line in (schemas / name).read_text(encoding="utf-8").splitlines()
+            if line.strip() and not line.lstrip().startswith("--")
+        )
+        return [stmt.strip() for stmt in text.split(";") if stmt.strip()]
+    baseline = statements("schema.sql")
+    assert len(baseline) == 5
+    expected = [
+        stmt.replace("\n    record_payload JSON NOT NULL,", "")
+        for stmt in baseline
+        if not stmt.startswith(("CREATE TABLE nationality_entries", "CREATE TABLE flags"))
+    ]
+    assert statements("dashboard_schema.sql") == expected

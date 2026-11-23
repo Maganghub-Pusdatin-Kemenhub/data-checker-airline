@@ -1,4 +1,4 @@
-"""Opt-in correctness check on retained scratch schemas, not a performance gate."""
+"""Opt-in correctness check on two disposable MySQL processes."""
 
 import json
 import os
@@ -14,39 +14,21 @@ from ingest.file_loader import SumberError
 from pipeline import reports, rows
 
 
-def test_real_source_builder_recovery_and_coalescing(monkeypatch, flight_records, make_frame):
+def test_real_source_builder_recovery_and_coalescing(monkeypatch, flight_records, make_frame, request):
     if os.environ.get("CQRS_MYSQL_INTEGRATION") != "1":
-        pytest.skip("Opt-in CQRS_MYSQL_INTEGRATION=1 and MYSQL_INTEGRATION=1; retains scratch databases")
-    connector = connection.connect
-    base = "airline_stage1_" + uuid4().hex[:12]
-    source_db, result_db = base + "_source", base + "_result"
-    admin = connector()
-    try:
-        for name in (source_db, result_db):
-            write.execute(admin, f"CREATE DATABASE `{name}` CHARACTER SET utf8mb4 COLLATE utf8mb4_bin")
-    finally:
-        admin.close()
+        pytest.skip("Opt-in CQRS_MYSQL_INTEGRATION=1 and MYSQL_INTEGRATION=1")
+    scratch_mysql = request.getfixturevalue("scratch_mysql")
+    source_server = scratch_mysql("source")
+    dashboard_server = scratch_mysql("dashboard")
+    source_db, result_db = "airline_stage1_source", "airline_stage1_result"
+    schema_dir = Path(__file__).resolve().parents[1] / "src" / "db"
+    source_server.create(source_db, [schema_dir / "source_schema.sql"])
+    dashboard_server.create(result_db, [schema_dir / "dashboard_schema.sql", schema_dir / "builder_schema.sql"])
 
     def connect(role="legacy"):
-        target = source_db if role in ("source", "source_read") else result_db
-        with monkeypatch.context() as context:
-            context.setenv("MYSQL_DATABASE", target)
-            return connector()
-
-    schema_dir = Path(__file__).resolve().parents[1] / "src" / "db"
-    for role, filenames in (("source", ("source_schema.sql",)),
-                            ("dashboard_writer", ("dashboard_schema.sql", "builder_schema.sql"))):
-        session = connect(role)
-        try:
-            for filename in filenames:
-                text = "\n".join(line for line in (schema_dir / filename).read_text().splitlines()
-                                 if not line.lstrip().startswith("--"))
-                for statement in text.split(";"):
-                    if statement.strip():
-                        write.execute(session, statement)
-            session.commit()
-        finally:
-            session.close()
+        if role in ("source", "source_read"):
+            return source_server.session(source_db)
+        return dashboard_server.session(result_db)
 
     identities = [str(uuid4()) for _ in range(4)]
     month = date(2026, 8, 1)
@@ -85,6 +67,9 @@ def test_real_source_builder_recovery_and_coalescing(monkeypatch, flight_records
     assert source.reconcile_deliveries(connect=connect) == {"acknowledged": 0, "retired": 0}
     session = connect("dashboard_writer")
     try:
+        assert {row[0] for row in write.execute(session, "SHOW TABLES")} == {
+            "runs", "flights", "summaries", "builder_checkpoints"
+        }
         assert "record_payload" not in {row[0] for row in write.execute(session, "SHOW COLUMNS FROM flights")}
         assert write.execute(session, "SELECT COUNT(*) FROM runs WHERE status='published'")[0][0] == 1
         assert write.execute(session, "SELECT COUNT(*) FROM flights")[0][0] == len(flight_records)
@@ -176,3 +161,42 @@ def test_real_source_builder_recovery_and_coalescing(monkeypatch, flight_records
         assert write.execute(session, "SELECT COUNT(*) FROM source_records WHERE run_id=%s", (partial_id,))[0][0] == 0
     finally:
         session.close()
+
+
+def test_publish_without_detail_tables_replaces_month_on_legacy_db2_schema(
+    flight_records, make_frame, request, tmp_path
+):
+    if os.environ.get("CQRS_MYSQL_INTEGRATION") != "1":
+        pytest.skip("Opt-in CQRS_MYSQL_INTEGRATION=1 and MYSQL_INTEGRATION=1")
+    scratch_mysql = request.getfixturevalue("scratch_mysql")
+    server = scratch_mysql("legacy-db2")
+    schema_dir = Path(__file__).resolve().parents[1] / "src" / "db"
+    stage1_sql = (schema_dir / "schema.sql").read_text(encoding="utf-8").replace(
+        "\n    record_payload JSON NOT NULL,", ""
+    )
+    assert "record_payload" not in stage1_sql
+    stage1_schema = tmp_path / "stage1_dashboard_schema.sql"
+    stage1_schema.write_text(stage1_sql, encoding="utf-8")
+    db_name = "airline_stage1_legacy_db2"
+    server.create(db_name, [stage1_schema, schema_dir / "builder_schema.sql"])
+
+    checked = rows.build(make_frame(flight_records))
+    report = reports.build(checked)
+    month = date(2026, 8, 1)
+    first_id, second_id = str(uuid4()), str(uuid4())
+    conn = server.session(db_name)
+    try:
+        with write.worker_lock(conn):
+            write.start_run(conn, month, "hubnet", first_id)
+            write.publish(conn, first_id, checked, report, include_source=False, include_detail_tables=True)
+            assert write.execute(conn, "SELECT COUNT(*) FROM flags WHERE run_id=%s", (first_id,))[0][0] > 0
+            assert write.execute(conn, "SELECT COUNT(*) FROM nationality_entries WHERE run_id=%s", (first_id,))[0][0] > 0
+            write.start_run(conn, month, "hubnet", second_id)
+            write.publish(conn, second_id, checked, report, include_source=False, include_detail_tables=False)
+        assert write.execute(conn, "SELECT COUNT(*) FROM runs WHERE run_id=%s AND status='published'", (second_id,))[0][0] == 1
+        assert write.execute(conn, "SELECT COUNT(*) FROM flags WHERE run_id=%s", (first_id,))[0][0] == 0
+        assert write.execute(conn, "SELECT COUNT(*) FROM nationality_entries WHERE run_id=%s", (first_id,))[0][0] == 0
+        assert write.execute(conn, "SELECT COUNT(*) FROM flights WHERE run_id=%s", (first_id,))[0][0] == 0
+        assert write.execute(conn, "SELECT COUNT(*) FROM flights WHERE run_id=%s", (second_id,))[0][0] == len(flight_records)
+    finally:
+        conn.close()

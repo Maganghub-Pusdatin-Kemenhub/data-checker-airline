@@ -60,13 +60,13 @@ def months():
 
 
 @app.get("/api/overview")
-def overview(month: str, run_id: str | None = None):
-    return read.overview(month, run_id)
+def overview(month: str, run_id: str | None = None, airline: str | None = None):
+    return read.overview(month, run_id, airline=airline)
 
 
 @app.get("/api/flights/{row_no}")
-def flight(row_no: int, month: str, run_id: str):
-    return read.flight(row_no, month, run_id)
+def flight(row_no: int, month: str, run_id: str, airline: str | None = None):
+    return read.flight(row_no, month, run_id, airline=airline)
 
 
 @app.get("/api/kpis")
@@ -101,10 +101,12 @@ def findings(
     month: str | None = None,
     run_id: str | None = None,
     view: str = "summary",
+    airline_view: bool = False,
 ):
     return report_service.findings(
         mark=mark, airline=airline, q=q, from_date=from_date,
         to_date=to_date, offset=offset, limit=limit, month=month, run_id=run_id, view=view,
+        airline_view=airline_view,
     )
 
 

@@ -85,6 +85,14 @@ Untuk hasil baru, waktu publikasi dipertahankan bila konfirmasinya sudah
 dicatat di DB1. Backup DB2 tetap diperlukan untuk metadata yang belum
 sempat dikonfirmasi saat DB2 hilang seluruhnya.
 
+## CQRS tahap 2 (perubahan 1)
+
+Tahap 2 menggantikan kontrak lima tabel DB2 pada tahap 1 dengan tiga tabel hasil (`runs`, `flights`, `summaries`) ditambah `builder_checkpoints`, tanpa view kompatibilitas. Jalur satu DB (`schema.sql`) tetap memakai lima tabel.
+
+- **`flags` dan `nationality_entries` dihapus dari DB2 (`dashboard_schema.sql`)**: keduanya tidak pernah dibaca API baca, dashboard, atau job mana pun.
+- **Sumber fakta tetap lengkap**: daftar flag per baris dan agregat flag per maskapai/hari tersimpan di `flights.row_result` dan `summaries.payload`; rincian kebangsaan temuan ada di `flights.row_result.teknis.nat`, sedangkan sumber mentah lengkap (termasuk baris valid) dimiliki DB1 `source_records.payload`.
+- **Builder & pemulihan**: `builder.py` memanggil `write.publish(..., include_source=False, include_detail_tables=False)` sehingga melewati pembentukan, penghapusan, penyisipan, dan rekonsiliasi kedua tabel tersebut. `cqrs_migration.py` memakai `LEGACY_TABLES` (5 tabel) saat menangkap snapshot DB lama dan `DASHBOARD_TABLES` (3 tabel: `runs`, `flights`, `summaries`) untuk salin, verifikasi, dan `restore_history()`.
+
 Sistem sudah tersedia untuk pengembangan lokal. Dokumen ini menjelaskan keadaan sekarang dan membedakannya dari target produksi. Langkah menjalankan sistem dan bukti uji ada di [runbook](runbook.md), sedangkan aturan pemeriksaan ada di [persyaratan sistem](requirements.md).
 
 ## Batas penerapan
@@ -145,6 +153,8 @@ Worker memakai modul Python di proses yang sama. Secara ringkas, `worker.py` mem
 ## Data sumber dan perubahan bentuk
 
 Ekspor JSON bulanan adalah berkas sumber. Fake HUBNET hanya mengirim byte yang dipilih; ia tidak membersihkan atau memfilter baris. Worker membaca respons HTTP lengkap, lalu mengubahnya menjadi DataFrame dan kolom bantu untuk menjalankan aturan. Nama lama `PASSANGER`, `PASSANGER_SEAT`, dan `details` dipetakan ke nama yang digunakan kode saat ini. Nilai sumber tetap dapat dilacak dan tidak diperbaiki diam-diam. Tanggal yang tidak terbaca tetap menjadi bukti untuk pemeriksaan; data dari bulan yang salah atau respons yang tidak lengkap menggagalkan pemuatan.
+
+Pemeriksaan menghapus spasi ASCII di akhir kode maskapai untuk pengelompokan hasil. Rekaman sumber tetap menyimpan kode yang dikirim.
 
 Satu percobaan memiliki UUID `run_id`. Setiap run baru mengunduh dan menghitung ulang sumber. Worker aktif tidak menghitung fingerprint input atau logika dan tidak mencari hasil identik. Pengunci MySQL mencegah worker bertumpuk. Penggantian hasil mengikuti kontrak penyimpanan di bawah.
 
@@ -209,7 +219,7 @@ API utama:
 
 | Endpoint | Tugas |
 |---|---|
-| `GET /api/months` | Daftar bulan terbit, bulan default, dan `simulation_mode` agar frontend mengetahui apakah tombol simulasi ditampilkan tanpa request tambahan. |
+| `GET /api/months` | Daftar bulan terbit, bulan default, dan `simulation_mode` untuk tombol simulasi di Admin. |
 | `GET /api/overview?month=YYYY-MM&run_id=...` | Metrik, KPI, tren, scorecard, dan insight. `run_id` opsional; tanpa nilai itu API memilih versi terbit aktif, lalu mengembalikan identitas run yang dipilih. |
 | `GET /api/findings?month=...&run_id=...` | Pencarian, filter, dan satu halaman ringkasan temuan. |
 | `GET /api/flights/{row_no}?month=...&run_id=...` | Rincian satu penerbangan saat panel detail dibuka. |
@@ -220,6 +230,8 @@ API utama:
 Layanan kendali ETL yang privat menyediakan `POST /runs?month=YYYY-MM&run_id=<UUID>` dan `GET /runs/{run_id}`. Keduanya memerlukan `Authorization: Bearer <ETL_CONTROL_TOKEN>`. POST bersifat replay-safe untuk UUID yang sama dan baru menjawab HTTP 202 setelah worker memperoleh lock serta row `running` tersimpan di MySQL. Status GET mengacu ke run tepat tersebut. Token hanya berada di konfigurasi server, bukan di browser. CLI `backend/src/trigger_etl.py` memanggil layanan ini langsung, membuat satu UUID, dan memeriksa run yang sama tiap satu detik.
 
 Endpoint KPI, metrics, trends, scorecard, dan insights yang lama masih tersedia sebagai pembaca kompatibilitas. Frontend memakai `month` dan `run_id` dari overview untuk menjaga semua permintaan tetap pada versi yang sama. Pemilihan bulan tidak menjalankan ETL. Hasil yang belum ada ditampilkan sebagai tidak tersedia; API atau database gagal tidak memicu fallback ke file lama.
+
+Operator memilih satu kode di `mode.html`. Halaman `maskapai.html` memakai kode dari URL saat membaca ringkasan, tren, temuan, dan rincian. Tampilan ini dipakai untuk demo internal. Akses eksternal memerlukan autentikasi dan otorisasi berdasarkan identitas maskapai.
 
 ## Batas bukti produksi
 
@@ -315,7 +327,7 @@ Dokumen ini hanya memuat kontrak antarbagian: masukan dan keluaran tiap komponen
 | `backend/dev/fake_hubnet.py` | Mapping eksplisit bulan ke path sumber | Menyajikan byte sumber melalui HTTP. Tidak menormalkan, membersihkan, atau menghapus baris. |
 | `ingest/hubnet_client.fetch_month(month)` | Bulan `date` dari worker | Satu respons HTTP lengkap sebagai daftar objek. Error HTTP, JSON tidak sah, bentuk salah, dan array kosong menggagalkan run. Tidak fallback ke pagination lama. |
 | `ingest/file_loader.normalize(records)` | Respons array sumber | DataFrame dengan nama kolom dan kolom bantu numerik; nilai mentah tetap ada. Tanggal tidak terbaca menjadi `NaT`, tidak dibuang. |
-| `pipeline.rows.build(frame, progress=None)` | DataFrame ternormalisasi dengan indeks unik | `CheckedRows(frame, flags, nationalities)`. Indeks mengaitkan rincian ke baris sumber. Fungsi tidak menyimpan data atau mengubah input pemanggil. |
+| `pipeline.rows.build(frame, progress=None)` | DataFrame ternormalisasi dengan indeks unik | `CheckedRows` memuat tabel pemeriksaan, flag, rincian kebangsaan, dan `submitted_airline_codes` untuk kode yang dipangkas. Indeks mengaitkan rincian ke baris sumber. Fungsi tidak menyimpan data atau mengubah input pemanggil. |
 | `pipeline.reports.build(checked, progress=None)` | `CheckedRows` | Laporan KPI, metrik dan hitungannya, harian, scorecard, temuan, insight, dan daftar Valid. Tidak membaca file atau MySQL. |
 | `db.write` dan `worker.run(month, load_frame, source, connect)` | Bulan, pemuat frame, sumber, koneksi | Membuat run, mengunci worker, memvalidasi bulan, menulis semua tabel, dan menerbitkan satu versi secara utuh. |
 | `db.read` | Bulan dan opsional `run_id` | Membaca bulan/run yang konsisten; menjalankan filter, hitungan, halaman, dan detail dalam SQL. Tidak membaca file JSON. |
@@ -346,9 +358,12 @@ Untuk satu bulan, hanya satu run berstatus `published`. Metadata versi lama teta
 | --- | --- |
 | `GET /api/months` | `months` terbit menurun, `default_month` kalender terbaru, dan top-level `simulation_mode`; kosong berarti months [] dan default_month null |
 | `GET /api/overview?month=2026-08&run_id=...` | `run_id` opsional; meta {month,run_id,published_at,source_stamp}, kpis, metrics/metric_counts, daily, scorecard, insights |
+| `GET /api/overview?month=2026-08&airline=JT` | `meta`, `scorecard` untuk JT, serta Kelengkapan, Kesesuaian, Kewajaran, dan Keunikan gabungan dalam `metrics`. Daftar `scorecard` kosong jika kode tidak tersedia pada bulan itu. |
 | `GET /api/findings?month=...&run_id=...` | Filter mark/airline/q/from_date/to_date, offset/limit. Ringkasan tanpa teknis atau anggota duplikat; row_no disertakan |
 | `GET /api/findings?...&view=technical` | Detail teknis satu halaman sekaligus |
+| `GET /api/findings?...&airline=JT&airline_view=true` | Temuan JT. Mode teknis menyertakan nilai kiriman dan kode temuan. Daftar anggota duplikat hanya diperiksa pada rute rincian. |
 | `GET /api/flights/{row_no}?month=...&run_id=...` | Satu rincian penuh untuk panel terbuka |
+| `GET /api/flights/{row_no}?month=...&run_id=...&airline=JT` | Rincian hanya jika baris milik JT. Baris di luar cakupan mendapat HTTP 404. Daftar anggota duplikat disertakan jika seluruh anggota terverifikasi milik JT. |
 | `GET /api/daily?month=...&run_id=...&airline=GA` | Hanya deret harian GA |
 | `POST /api/runs?month=2026-08&run_id=<UUID>&source=hubnet` | Pemicu UI simulasi yang diproxy ke layanan ETL. Rute hanya aktif jika `SIMULATION_MODE=true`; selain itu HTTP 403. API tidak menjalankan worker. |
 | `GET /api/runs/status?run_id=<UUID>` | Status tepat run tersebut, dibaca langsung dari MySQL, dengan `run_id`, `month`, `status`, `running`, `pct`, `fase`, `error`, `result_available`. |
@@ -359,6 +374,8 @@ Layanan privat `api.etl_app` menyediakan `POST /runs?month=YYYY-MM&run_id=<UUID>
 Parameter `month` memilih bulan dan `run_id` memilih versi; keduanya harus cocok. Frontend selalu meneruskan pasangan itu dari overview. Tanpa konteks tersebut, endpoint kompatibilitas `kpis`, `metrics`, `trends`, `scorecard`, dan `insights` membaca bulan kalender terbit terbaru, dan pembacaannya dibatasi scope yang diperlukan. Versi yang payloadnya telah dihapus memberi HTTP 410 dengan kode `RESULT_REPLACED`. Dashboard membatalkan permintaan versi itu, membersihkan angka, dan menyediakan tombol Muat hasil terbaru. Tindakan itu memuat katalog bulan dan overview sebelum menetapkan pasangan month/run_id baru. Semua respons memakai `Cache-Control: no-store`.
 
 Parameter bulan salah menghasilkan HTTP 422. Bulan, versi, atau rekaman yang tidak dikenal menghasilkan HTTP 404; versi yang hasilnya telah dihapus menghasilkan HTTP 410. Run lain yang memegang pengunci menghasilkan HTTP 409 pada pemicu. Pemicu UI dalam mode selain simulasi menghasilkan HTTP 403. MySQL tidak tersedia menghasilkan HTTP 503. Dashboard tidak beralih ke berkas JSON atau snapshot saat pembacaan gagal.
+
+Query demo dengan kode kosong atau nilai `Semua Maskapai` mendapat HTTP 422. Parameter `airline_view=true` juga mewajibkan satu kode.
 
 ### Batas dokumen ini
 

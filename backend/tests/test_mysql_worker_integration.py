@@ -1,4 +1,4 @@
-"""Opt-in real MySQL 8.4 test. Creates and retains one isolated synthetic DB."""
+"""Opt-in correctness test on a disposable MySQL 8.4 process."""
 
 from datetime import date
 import json
@@ -6,7 +6,6 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-from uuid import uuid4
 
 import mysql.connector
 import pytest
@@ -16,27 +15,17 @@ from pipeline import reports, rows
 import worker
 
 
-def test_mysql_publication_rollback_lock_and_recovery(monkeypatch, flight_records, make_frame, tmp_path):
-    if os.environ.get("MYSQL_INTEGRATION") != "1":
-        pytest.skip("Opt-in: MYSQL_INTEGRATION=1; requires local dev credentials and CREATE DATABASE.")
-    name = "airline_checker_worker_test_" + uuid4().hex[:12]
-    admin = connection.connect()
-    try:
-        write.execute(admin, f"CREATE DATABASE `{name}` CHARACTER SET utf8mb4 COLLATE utf8mb4_bin")
-    finally:
-        admin.close()
+def test_mysql_publication_rollback_lock_and_recovery(monkeypatch, flight_records, make_frame, tmp_path, scratch_mysql):
+    server = scratch_mysql("worker")
+    name = "airline_stage1_worker"
+    server.create(name, [Path(__file__).parents[1] / "src" / "db" / "schema.sql"])
+    monkeypatch.setenv("MYSQL_HOST", "127.0.0.1")
+    monkeypatch.setenv("MYSQL_PORT", str(server.port))
+    monkeypatch.setenv("MYSQL_USER", "root")
+    monkeypatch.setenv("MYSQL_PASSWORD", "")
     monkeypatch.setenv("MYSQL_DATABASE", name)
-    conn = connection.connect()
-    try:
-        schema = (Path(__file__).parents[1] / "src" / "db" / "schema.sql").read_text(encoding="utf-8")
-        schema = "\n".join(line for line in schema.splitlines() if not line.lstrip().startswith("--"))
-        for statement in schema.split(";"):
-            if statement.strip():
-                write.execute(conn, statement)
-        conn.commit()
-    finally:
-        conn.close()
-    print(f"Retained synthetic MySQL test database: {name}")
+    monkeypatch.setenv("SOURCE_DB_DATABASE", "")
+    monkeypatch.setenv("DASHBOARD_DB_DATABASE", "")
     month = date(2026, 8, 1)
     def load():
         frame = make_frame(flight_records)

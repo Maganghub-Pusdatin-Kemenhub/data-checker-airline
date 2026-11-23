@@ -426,10 +426,10 @@ def _build(conn, source_run: SourceRun, frame) -> None:
         write.progress(conn, source_run.run_id, phase, percent)
     checked = rows.build(frame, progress)
     report = reports.build(checked, progress)
-    # The complete source is owned by DB1. Do not serialize or store a second
-    # source document on DB2; the display and all structured results stay intact.
+    # The complete source is owned by DB1. Do not serialize a second source
+    # document or populate redundant detail tables on DB2.
     write.publish(conn, source_run.run_id, checked, report, include_source=False,
-                  restore_published_at=source_run.delivered_at)
+                  include_detail_tables=False, restore_published_at=source_run.delivered_at)
 
 
 def run_once(*, connect=connection.connect) -> str | None:

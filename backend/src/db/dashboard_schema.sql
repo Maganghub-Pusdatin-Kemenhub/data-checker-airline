@@ -1,5 +1,6 @@
--- DB2: source records are owned by DB1 source_records.payload.
--- All other baseline columns, indexes, constraints and aggregation shapes are unchanged.
+-- DB2: Stage 2 read model (runs, flights, summaries + builder_checkpoints).
+-- Source records are owned by DB1 source_records.payload; flags and
+-- nationality_entries are omitted with no compatibility views.
 -- Development schema, MySQL 8.4 LTS. Apply only to an empty development database.
 -- No DROP, ALTER, implicit upgrades, credentials, or production database selection.
 -- UTC DATETIME values; period_month is the first day of the requested month.
@@ -70,33 +71,6 @@ CREATE TABLE flights (
         (is_duplicate = 1 AND duplicate_group IS NOT NULL)
         OR (is_duplicate = 0 AND duplicate_group IS NULL)
     )
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
-
-CREATE TABLE nationality_entries (
-    run_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
-    row_no BIGINT UNSIGNED NOT NULL,
-    entry_no INT UNSIGNED NOT NULL,
-    raw_code TEXT NULL,
-    raw_pax TEXT NULL,
-    mapped_code CHAR(2) NULL,
-    pax_value DOUBLE NULL,
-    spec_ok BOOLEAN NOT NULL,
-    pax_present BOOLEAN NOT NULL,
-    pax_notnum BOOLEAN NOT NULL,
-    pax_negative BOOLEAN NOT NULL,
-    PRIMARY KEY (run_id, row_no, entry_no),
-    KEY ix_nationality_code (run_id, mapped_code),
-    CONSTRAINT fk_nationality_flight FOREIGN KEY (run_id, row_no) REFERENCES flights (run_id, row_no),
-    CONSTRAINT ck_nationality_entry CHECK (entry_no > 0)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
-
-CREATE TABLE flags (
-    run_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
-    row_no BIGINT UNSIGNED NOT NULL,
-    flag_code VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
-    PRIMARY KEY (run_id, row_no, flag_code),
-    KEY ix_flags_code (run_id, flag_code, row_no),
-    CONSTRAINT fk_flag_flight FOREIGN KEY (run_id, row_no) REFERENCES flights (run_id, row_no)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
 CREATE TABLE summaries (

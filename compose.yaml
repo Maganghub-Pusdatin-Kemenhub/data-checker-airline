@@ -1,0 +1,191 @@
+name: airline-checker-demo
+
+# Semua akun dan token di sini hanya untuk data sintetis pada loopback.
+x-runtime: &runtime
+  image: ${COMPOSE_PROJECT_NAME:-airline-checker-demo}-runtime:local
+  build:
+    context: .
+
+x-db1-connection: &db1-connection
+  SOURCE_DB_HOST: db1
+  SOURCE_DB_PORT: "3306"
+  SOURCE_DB_DATABASE: airline_source
+
+x-db2-connection: &db2-connection
+  DASHBOARD_DB_HOST: db2
+  DASHBOARD_DB_PORT: "3306"
+  DASHBOARD_DB_DATABASE: airline_dashboard
+
+x-db2-reader: &db2-reader
+  DASHBOARD_DB_USER: airline_dashboard_reader
+  DASHBOARD_DB_PASSWORD: demo-dashboard-reader
+
+x-etl: &etl
+  ETL_BASE_URL: http://etl-control:8001
+  ETL_CONTROL_TOKEN: airline-local-demo-etl
+
+x-mysql: &mysql
+  image: mysql:8.4.13
+  command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_bin", "--mysqlx=OFF", "--skip-log-bin"]
+
+x-mysql-health: &mysql-health
+  interval: 3s
+  timeout: 5s
+  retries: 30
+  start_period: 15s
+
+x-app-health: &app-health
+  interval: 3s
+  timeout: 5s
+  retries: 20
+
+services:
+  db1:
+    <<: *mysql
+    environment:
+      MYSQL_DATABASE: airline_source
+      MYSQL_ROOT_PASSWORD: demo-db1-root
+    volumes:
+      - db1-data:/var/lib/mysql
+      - ./backend/src/db/source_schema.sql:/docker-entrypoint-initdb.d/010-source.sql:ro
+    configs:
+      - source: db1-roles
+        target: /docker-entrypoint-initdb.d/020-roles.sql
+    healthcheck:
+      <<: *mysql-health
+      test:
+        - CMD-SHELL
+        - >-
+          MYSQL_PWD="$${MYSQL_ROOT_PASSWORD}" mysql --protocol=TCP -h127.0.0.1 -uroot
+          "$${MYSQL_DATABASE}" -e "SELECT 1 FROM source_runs LIMIT 1; SELECT 1 FROM source_records LIMIT 1"
+
+  db2:
+    <<: *mysql
+    environment:
+      MYSQL_DATABASE: airline_dashboard
+      MYSQL_ROOT_PASSWORD: demo-db2-root
+    volumes:
+      - db2-data:/var/lib/mysql
+      - ./backend/src/db/dashboard_schema.sql:/docker-entrypoint-initdb.d/010-dashboard.sql:ro
+      - ./backend/src/db/builder_schema.sql:/docker-entrypoint-initdb.d/020-builder.sql:ro
+    configs:
+      - source: db2-roles
+        target: /docker-entrypoint-initdb.d/030-roles.sql
+    healthcheck:
+      <<: *mysql-health
+      test:
+        - CMD-SHELL
+        - >-
+          MYSQL_PWD="$${MYSQL_ROOT_PASSWORD}" mysql --protocol=TCP -h127.0.0.1 -uroot
+          "$${MYSQL_DATABASE}" -e "SELECT 1 FROM runs LIMIT 1; SELECT 1 FROM builder_checkpoints LIMIT 1"
+
+  fake-hubnet:
+    <<: *runtime
+    environment:
+      FAKE_HUBNET_USER: demo-hubnet
+      FAKE_HUBNET_PASS: demo-hubnet
+    command:
+      - python
+      - backend/dev/fake_hubnet.py
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8100"
+      - --month-file
+      - 2026-08=/demo/sample_records.json
+    volumes:
+      - ./backend/dev/fake_hubnet.py:/app/backend/dev/fake_hubnet.py:ro
+      - type: bind
+        source: ./backend/tests/fixtures/sample_records.json
+        target: /demo/sample_records.json
+        read_only: true
+        bind:
+          create_host_path: false
+      - etl-results:/app/backend/results
+    healthcheck:
+      <<: *app-health
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8100/', timeout=3).close()"]
+
+  etl-control:
+    <<: *runtime
+    command: ["python", "-m", "uvicorn", "api.etl_app:app", "--app-dir", "backend/src", "--host", "0.0.0.0", "--port", "8001"]
+    environment:
+      <<: [*db1-connection, *db2-connection, *db2-reader, *etl]
+      SOURCE_DB_USER: airline_ingest
+      SOURCE_DB_PASSWORD: demo-source-ingest
+      HUBNET_BASE_URL: http://fake-hubnet:8100
+      HUBNET_USER: demo-hubnet
+      HUBNET_PASS: demo-hubnet
+    depends_on:
+      db1:
+        condition: service_healthy
+      fake-hubnet:
+        condition: service_healthy
+    volumes:
+      - etl-results:/app/backend/results
+    healthcheck:
+      <<: *app-health
+      test: ["CMD", "python", "-c", "from socket import create_connection; create_connection(('127.0.0.1', 8001), 3).close()"]
+
+  builder:
+    <<: *runtime
+    command: ["python", "backend/src/builder.py"]
+    environment:
+      <<: [*db1-connection, *db2-connection]
+      SOURCE_DB_READER_USER: airline_source_reader
+      SOURCE_DB_READER_PASSWORD: demo-source-reader
+      DASHBOARD_DB_WRITER_USER: airline_builder
+      DASHBOARD_DB_WRITER_PASSWORD: demo-dashboard-builder
+    depends_on:
+      db1:
+        condition: service_healthy
+      db2:
+        condition: service_healthy
+    volumes:
+      - etl-results:/app/backend/results
+
+  read-api:
+    <<: *runtime
+    command: ["python", "-m", "uvicorn", "api.app:app", "--app-dir", "backend/src", "--host", "0.0.0.0", "--port", "8000"]
+    environment:
+      <<: [*db2-connection, *db2-reader, *etl]
+      FRONTEND_ORIGINS: http://localhost:8080,http://127.0.0.1:8080
+      SIMULATION_MODE: "true"
+    depends_on:
+      db2:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8000:8000"
+    healthcheck:
+      <<: *app-health
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/api/months', timeout=3).close()"]
+
+  frontend:
+    <<: *runtime
+    command: ["python", "-m", "http.server", "8080", "--bind", "0.0.0.0", "--directory", "frontend"]
+    volumes:
+      - ./frontend:/app/frontend:ro
+    ports:
+      - "127.0.0.1:8080:8080"
+    healthcheck:
+      <<: *app-health
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8080/mode.html', timeout=3).close()"]
+
+configs:
+  db1-roles:
+    content: |
+      CREATE USER 'airline_ingest'@'%' IDENTIFIED BY 'demo-source-ingest';
+      CREATE USER 'airline_source_reader'@'%' IDENTIFIED BY 'demo-source-reader';
+      GRANT SELECT, INSERT, UPDATE, DELETE ON airline_source.* TO 'airline_ingest'@'%';
+      GRANT SELECT ON airline_source.* TO 'airline_source_reader'@'%';
+  db2-roles:
+    content: |
+      CREATE USER 'airline_dashboard_reader'@'%' IDENTIFIED BY 'demo-dashboard-reader';
+      CREATE USER 'airline_builder'@'%' IDENTIFIED BY 'demo-dashboard-builder';
+      GRANT SELECT ON airline_dashboard.* TO 'airline_dashboard_reader'@'%';
+      GRANT SELECT, INSERT, UPDATE, DELETE ON airline_dashboard.* TO 'airline_builder'@'%';
+
+volumes:
+  db1-data:
+  db2-data:
+  etl-results:
