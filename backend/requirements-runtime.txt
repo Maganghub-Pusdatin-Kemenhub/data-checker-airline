@@ -1,0 +1,26 @@
+# Runtime bersama untuk Python 3.12 pada Windows x64 dan Linux amd64.
+annotated-types==0.7.0
+anyio==4.9.0
+certifi==2025.1.31
+click==8.3.2
+colorama==0.4.6; sys_platform == "win32"
+fastapi==0.115.0
+h11==0.16.0
+httpcore==1.0.9
+httpx==0.28.1
+idna==3.10
+mysql-connector-python==9.7.0
+numpy==2.1.3
+pandas==2.2.2
+pycountry==26.2.16
+pydantic==2.13.4
+pydantic-core==2.46.4
+python-dateutil==2.9.0.post0
+pytz==2025.2
+six==1.17.0
+sniffio==1.3.1
+starlette==0.38.6
+typing-extensions==4.15.0
+typing-inspection==0.4.2
+tzdata==2025.2
+uvicorn==0.49.0
