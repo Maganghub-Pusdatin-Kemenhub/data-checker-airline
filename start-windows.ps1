@@ -14,6 +14,7 @@ $demoRoot = Join-Path $repoRoot "backend\results\mysql-demo"
 $cacheFile = Join-Path $demoRoot "mysql-dir.txt"
 $startedInstances = New-Object System.Collections.Generic.List[string]
 $seederProcess = $null
+$MonthFile = @($MonthFile | ForEach-Object { $_ -split "," } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
 
 function Test-MySqlDir {
     param([string]$Candidate)
@@ -129,8 +130,12 @@ function Ensure-PythonVenv {
             Remove-Item -LiteralPath $localVenvDir -Recurse -Force -ErrorAction SilentlyContinue
             Write-Warning "Local .venv could not run cleanly (for example under a Low-MIC folder); creating venv at $fallbackVenvDir..."
             New-Item -ItemType Directory -Force -Path (Split-Path -Parent $fallbackVenvDir) | Out-Null
-            & $BasePython -m venv $fallbackVenvDir
-            if ($LASTEXITCODE -ne 0 -or -not (Test-VenvPythonHealth -PythonPath $fallbackPy)) {
+            $priorEA = $ErrorActionPreference
+            $ErrorActionPreference = "Continue"
+            & $BasePython -m venv $fallbackVenvDir 2>&1 | Out-Host
+            $fallbackExit = $LASTEXITCODE
+            $ErrorActionPreference = $priorEA
+            if ($fallbackExit -ne 0 -or -not (Test-VenvPythonHealth -PythonPath $fallbackPy)) {
                 throw "Failed to create working virtual environment at .venv or $fallbackVenvDir."
             }
             $venvPy = $fallbackPy
@@ -159,19 +164,19 @@ function Ensure-PythonVenv {
         $reqFile = Join-Path $script:repoRoot "backend\requirements-runtime.txt"
         $priorEA = $ErrorActionPreference
         $ErrorActionPreference = "Continue"
-        & $venvPy -m pip --isolated install --no-cache-dir --only-binary=:all: -r $reqFile
+        & $venvPy -m pip --isolated install --no-cache-dir --only-binary=:all: -r $reqFile 2>&1 | Out-Host
         $pipExit = $LASTEXITCODE
-        $ErrorActionPreference = $priorEA
         if ($pipExit -ne 0 -and ($major -gt 3 -or $minor -gt 12)) {
             Write-Warning "Exact Python 3.12 wheel pins failed on Python $verStr; falling back to unpinned binary wheels..."
-            & $venvPy -m pip --isolated install --no-cache-dir --only-binary=:all: fastapi uvicorn mysql-connector-python numpy pandas pycountry pydantic httpx
+            & $venvPy -m pip --isolated install --no-cache-dir --only-binary=:all: fastapi uvicorn mysql-connector-python numpy pandas pycountry pydantic httpx 2>&1 | Out-Host
             $pipExit = $LASTEXITCODE
         }
+        $ErrorActionPreference = $priorEA
         if ($pipExit -ne 0) {
             throw "pip install failed for backend\requirements-runtime.txt."
         }
     }
-    return $venvPy
+    return [string]$venvPy
 }
 
 function Test-MySqlPing {
@@ -230,6 +235,13 @@ function Ensure-MySqlInstance {
     }
 
     if (Test-MySqlPing -MySqlAdminExe $mysqlAdminExe -DefaultsFile $DefaultsRel) {
+        $mysqlExe = Join-Path $MySqlBase "bin\mysql.exe"
+        $rawDataDir = (Invoke-MySqlQuery -MySqlExe $mysqlExe -DefaultsFile $DefaultsRel -Sql "SELECT @@datadir;").Replace("\\", "\")
+        $actualNormalized = ([System.IO.Path]::GetFullPath($rawDataDir)).TrimEnd('\', '/')
+        $expectedNormalized = ([System.IO.Path]::GetFullPath($dataDir)).TrimEnd('\', '/')
+        if ($actualNormalized -ine $expectedNormalized) {
+            throw "Port $Port is already used by a different MySQL instance (datadir: $rawDataDir; expected: $dataDir). Stop the conflicting MySQL service before running start-windows.ps1."
+        }
         Write-Host "$Name is already running on 127.0.0.1:$Port."
         return
     }
@@ -299,10 +311,41 @@ FLUSH PRIVILEGES;
     $null = Invoke-MySqlQuery -MySqlExe $mysqlExe -DefaultsFile $db2Ini -Sql $db2UsersSql
 }
 
+function Assert-DemoBackendEnv {
+    $envPath = Join-Path $script:repoRoot "backend\.env"
+    if (-not (Test-Path -LiteralPath $envPath -PathType Leaf)) { return }
+    $settings = @{}
+    foreach ($line in (Get-Content -LiteralPath $envPath -Encoding UTF8)) {
+        $trimmed = $line.Trim()
+        if (-not $trimmed -or $trimmed.StartsWith("#") -or -not $trimmed.Contains("=")) { continue }
+        $idx = $trimmed.IndexOf("=")
+        $key = $trimmed.Substring(0, $idx).Trim()
+        $val = $trimmed.Substring($idx + 1).Trim()
+        if (-not $settings.ContainsKey($key)) {
+            $settings[$key] = $val
+        }
+    }
+    $expected = [ordered]@{
+        "SOURCE_DB_HOST"        = "127.0.0.1"
+        "SOURCE_DB_PORT"        = "3307"
+        "SOURCE_DB_DATABASE"    = "airline_source"
+        "DASHBOARD_DB_HOST"     = "127.0.0.1"
+        "DASHBOARD_DB_PORT"     = "3308"
+        "DASHBOARD_DB_DATABASE" = "airline_dashboard"
+    }
+    foreach ($key in $expected.Keys) {
+        $actual = if ($settings.ContainsKey($key)) { $settings[$key] } else { "" }
+        if ($actual -ne $expected[$key]) {
+            throw "Existing backend\.env does not target the Windows demo databases ($key='$actual', expected '$($expected[$key])'). Back up or update backend\.env before running start-windows.ps1."
+        }
+    }
+}
+
 function Ensure-BackendEnv {
     param([string]$VenvPython)
     $envPath = Join-Path $script:repoRoot "backend\.env"
     if (Test-Path -LiteralPath $envPath -PathType Leaf) {
+        Assert-DemoBackendEnv
         Write-Host "Using existing backend\.env."
         return
     }
@@ -349,18 +392,26 @@ while time.time() < deadline:
         published_months = {item.get('month') for item in (data.get('months') or []) if isinstance(item, dict)}
         if '$Month' in published_months:
             sys.exit(0)
-        subprocess.run([sys.executable, 'backend/src/trigger_etl.py', '--month', '$Month'], check=False)
+        result = subprocess.run([sys.executable, 'backend/src/trigger_etl.py', '--month', '$Month'], check=False)
+        if result.returncode != 0:
+            print(f'Sample month seeding failed for $Month (trigger_etl.py exited with {result.returncode}).', file=sys.stderr, flush=True)
+            sys.exit(result.returncode)
         sys.exit(0)
+    except SystemExit:
+        raise
     except Exception:
         time.sleep(0.5)
+print('Sample month seeding timed out after 45s waiting for local services on ports 8000 and 8001.', file=sys.stderr, flush=True)
+sys.exit(1)
 "@
     $encoded = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($seederCode))
     $argLine = "-c `"import base64; exec(base64.b64decode('$encoded').decode('utf-8'))`""
-    return (Start-Process -FilePath $VenvPython -ArgumentList $argLine -WorkingDirectory $script:repoRoot -WindowStyle Hidden -PassThru)
+    return (Start-Process -FilePath $VenvPython -ArgumentList $argLine -WorkingDirectory $script:repoRoot -NoNewWindow -PassThru)
 }
 
 Push-Location $repoRoot
 try {
+    Assert-DemoBackendEnv
     New-Item -ItemType Directory -Force -Path (Join-Path $demoRoot "tmp") | Out-Null
     $resolvedMySql = Resolve-MySqlDir -Requested $MySqlDir
     Write-Host "Using MySQL 8.4 at: $resolvedMySql"

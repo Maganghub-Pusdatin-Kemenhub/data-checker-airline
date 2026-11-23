@@ -559,7 +559,7 @@ Buka bagian di bawah sesuai kebutuhan operasi atau pengujian lanjutan.
 <summary>Generate data 3 bulan (2026-06 s.d. 2026-08), backup, dan rebuild DB2</summary>
 
 - **Generate 2 bulan tambahan (`2026-06` dan `2026-07`) dari data `2026-08`:**
-  Karena data bawaan hanya punya 1 bulan (`2026-08`, pada `backend/data/dummy_passanger_airlines_export_202508.json`), skrip `generate_months.py` menyalin data Agustus tersebut dan menggeser tanggalnya mundur untuk membuat file dummy Juni (`backend/data/simulation_2026-06.json`) dan Juli (`backend/data/simulation_2026-07.json`) agar dropdown pilihan bulan di dashboard punya 3 bulan untuk diuji.
+  File ekspor Agustus penuh (`backend/data/dummy_passanger_airlines_export_202508.json`) tidak disertakan di Git; jika Anda menerimanya secara terpisah, letakkan dulu file tersebut di folder `backend\data\` sebelum menjalankan langkah berikut. Skrip `generate_months.py` menyalin data Agustus tersebut dan menggeser tanggalnya mundur untuk membuat file dummy Juni (`backend/data/simulation_2026-06.json`) dan Juli (`backend/data/simulation_2026-07.json`) agar dropdown pilihan bulan di dashboard punya 3 bulan untuk diuji.
 
   1. Buat file `simulation_2026-06.json` dan `simulation_2026-07.json`:
 
@@ -567,10 +567,10 @@ Buka bagian di bawah sesuai kebutuhan operasi atau pengujian lanjutan.
      & .\.venv\Scripts\python.exe backend\dev\generate_months.py
      ```
 
-  2. Nyalakan launcher dengan memetakan ketiga bulan sekaligus:
+  2. Nyalakan launcher dengan memetakan ketiga bulan sekaligus memakai array PowerShell:
 
      ```powershell
-     powershell -ExecutionPolicy Bypass -File .\start-windows.ps1 -MonthFile 2026-06=backend/data/simulation_2026-06.json,2026-07=backend/data/simulation_2026-07.json,2026-08=backend/data/dummy_passanger_airlines_export_202508.json
+     powershell -ExecutionPolicy Bypass -Command "& .\start-windows.ps1 -MonthFile @('2026-06=backend/data/simulation_2026-06.json','2026-07=backend/data/simulation_2026-07.json','2026-08=backend/data/dummy_passanger_airlines_export_202508.json')"
      ```
 
   3. Untuk memproses ketiganya secara bergantian otomatis setiap 5 menit lewat Windows Task Scheduler (`simulation.ps1`):
@@ -583,7 +583,7 @@ Buka bagian di bawah sesuai kebutuhan operasi atau pengujian lanjutan.
 
      Hentikan jadwal dengan `.\simulation.ps1 -Action Stop -Python .\.venv\Scripts\python.exe` dan cek log di `backend\results\simulation\`.
 
-- **Backup kedua database (hentikan launcher dulu, lalu pakai akun admin sementara di `.env`):**
+- **Backup kedua database:** Hentikan penjadwal dan layanan aplikasi (`Ctrl+C`), lalu pastikan DB1 (`3307`) dan DB2 (`3308`) tetap berjalan (jika memakai `start-windows.ps1`, hentikan launcher dengan `Ctrl+C` lalu jalankan `powershell -ExecutionPolicy Bypass -File .\start-windows.ps1 -SetupOnly` agar hanya kedua MySQL yang menyala). Pakai akun admin sementara di `backend\.env`, lalu jalankan:
 
   ```powershell
   & .\.venv\Scripts\python.exe backend\dev\backup_simulation.py
