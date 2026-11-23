@@ -4,7 +4,7 @@
 
 Demo memakai rekaman sintetis dari `backend/tests/fixtures/sample_records.json`.
 Mulai dari salinan repo yang baru. Jalankan langkah Git di
-[Ambil kode](../README.md#1-ambil-kode) dengan akun GitHub yang memiliki akses.
+[Instalasi](../README.md#instalasi) dengan akun GitHub yang memiliki akses.
 Gunakan internet untuk mengunduh paket. Browser juga memuat pustaka tampilan
 yang dirujuk halaman frontend.
 
@@ -25,7 +25,7 @@ dari DB2.
    `docker context show`, `docker version`, dan `docker compose version`.
    Pastikan bagian server tersedia dan menunjukkan Linux. Compose 2.23.1
    atau lebih baru diperlukan untuk konfigurasi inisialisasi MySQL.
-3. Jalankan [quick start di README](../README.md#pilihan-a-instalasi-dengan-docker).
+3. Jalankan [quick start di README](../README.md#opsi-a-docker).
    Gunakan `docker compose ps` untuk memeriksa layanan. Buka
    `docker compose logs etl-control builder read-api db1 db2` jika publikasi
    gagal. Pemeriksaan `healthy` menandakan layanan siap menerima permintaan.
@@ -82,7 +82,7 @@ dari DB2.
 4. Buka terminal Ubuntu dan biarkan terbuka selama demo. WSL dapat berhenti
    setelah terminal terakhir keluar, meskipun Docker berjalan sebagai layanan
    systemd. Tempatkan salinan proyek di direktori Linux. Jalankan perintah
-   [quick start](../README.md#pilihan-a-instalasi-dengan-docker) dari terminal tersebut.
+   [quick start](../README.md#opsi-a-docker) dari terminal tersebut.
    Jika akun memerlukan sudo, ganti `docker compose` dengan
    `sudo docker --host unix:///var/run/docker.sock compose`.
    Buka dashboard dari browser Windows melalui localhost.
@@ -148,8 +148,8 @@ dari DB2.
    ```
 
    Jalankan
-   [blok DB1](../README.md#db1-menyimpan-sumber) dan
-   [blok DB2](../README.md#db2-menyimpan-hasil) pada port masing-masing.
+   [blok DB1](../README.md#setup) dan
+   [blok DB2](../README.md#setup) pada port masing-masing.
    Keluar dari DB1 dengan `exit`. Buka DB2 memakai perintah yang sama
    dengan `'--port=3308'`.
    Gunakan `localhost` sebagai bagian host pada nama akun MySQL demo. Terapkan
