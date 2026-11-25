@@ -2,6 +2,14 @@
 
 MySQL-backed data quality checker and dashboard API for HUBNET monthly airline flight exports.
 
+## Where to Look
+
+- **Browser hits an API?** -> `api/app.py` (response shaping in `api/reports.py`)
+- **Triggering or running ETL?** -> `trigger_etl.py` -> `api/etl_app.py` -> `worker.py` (and `builder.py` in split 2-DB mode)
+- **Fetching or cleaning raw JSON?** -> `ingest/` (`hubnet_client.py`, `file_loader.py`)
+- **Rules, scores, findings, or insights?** -> `checker/` (`rows.py` -> `reports.py`)
+- **Anything touching MySQL?** -> `store/` (and only `store/`, enforced by `backend/tests/test_store_boundary.py`)
+
 ## Layout (`backend/src/`)
 
 | Path | Role |
