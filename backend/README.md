@@ -6,7 +6,7 @@ Layanan backend berbasis FastAPI + MySQL untuk mengambil data penerbangan bulana
 
 - **Urusan API dashboard?** → `api/app.py`
 - **Picu & jalankan ETL?** → `trigger_etl.py` → `api/etl_app.py` → `worker.py` (`builder.py` di Split 2-DB)
-- **Ambil & clean data mentah?** → `ingest/` (`hubnet_client.py`, `file_loader.py`)
+- **Load/Fetch & clean data mentah?** → `ingest/` (`hubnet_client.py`, `file_loader.py`)
 - **Aturan, skor, temuan?** → `checker/` (`rows.py` → `reports.py`)
 - **Semua yang sentuh MySQL?** → `store/`
 
