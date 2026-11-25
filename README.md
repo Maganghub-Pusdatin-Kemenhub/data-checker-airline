@@ -480,6 +480,8 @@ Jika setup sudah selesai, buka PowerShell di folder proyek lalu jalankan langkah
 | [`backend/src/store/`](backend/src/store/) | Schema SQL serta writer, reader, source, dan recovery DB1 & DB2. |
 | [`backend/dev/`](backend/dev/) | Simulator `fake_hubnet.py`, penjadwal simulasi, generator bulan, dan alat verifikasi backup lokal. |
 
+- Baca [Panduan Backend (`backend/README.md`)](backend/README.md) untuk peta alur kerja, lokasi edit per fitur, dan fungsi utama tiap modul.
+
 - Install dependensi dev di `.venv`:
 
   ```powershell
