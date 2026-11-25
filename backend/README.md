@@ -4,11 +4,11 @@ Layanan backend berbasis FastAPI + MySQL untuk mengambil data penerbangan bulana
 
 ## Ringkas: Masuk Lewat Mana?
 
-- **Urusan API dashboard?** → `api/app.py`
-- **Picu & jalankan ETL?** → `trigger_etl.py` → `api/etl_app.py` → `worker.py` (`builder.py` di Split 2-DB)
-- **Load/Fetch & clean data mentah?** → `ingest/` (`hubnet_client.py`, `file_loader.py`)
-- **Aturan, skor, temuan?** → `checker/` (`rows.py` → `reports.py`)
-- **Semua yang sentuh MySQL?** → `store/`
+- **Urusan API dashboard?** — `api/app.py`
+- **Picu & jalankan ETL?** — `trigger_etl.py → api/etl_app.py → worker.py → builder.py`
+- **Load/Fetch & clean data mentah?** — `ingest/` (`hubnet_client.py`, `file_loader.py`)
+- **Aturan, skor, temuan?** — `checker/` (`rows.py → reports.py`)
+- **Semua yang sentuh MySQL?** — `store/`
 
 ---
 
@@ -17,38 +17,40 @@ Layanan backend berbasis FastAPI + MySQL untuk mengambil data penerbangan bulana
 Alih-alih menghafal ratusan fungsi, cukup pahami **dua jalur utama** ini:
 
 1. **Data Masuk (ETL):**
-   `trigger_etl.py` mengirim perintah ke `api/etl_app.py`, yang menyalakan `worker.py` di latar belakang. `worker.py` mengambil JSON lewat `ingest/`, mengunci database lewat `store/`, lalu bercabang sesuai konfigurasi:
-   - **Mode 1-DB (lokal sederhana):** `worker.py` langsung menjalankan `checker/` dan menerbitkan hasil ke MySQL.
-   - **Mode Split 2-DB (default produksi/demo):** `worker.py` hanya menyimpan JSON mentah ke **DB1** (`airline_source`). Proses terpisah `builder.py` melakukan polling setiap 5 detik, menjalankan `checker/`, lalu menerbitkan hasil siap baca ke **DB2** (`airline_dashboard`).
+   `trigger_etl.py` mengirim perintah ke `api/etl_app.py`, yang menyalakan `worker.py` di latar belakang. `worker.py` mengambil dan membersihkan input lewat `ingest/`:
+   - **Split 2-DB (setup utama):** `worker.py` menyimpan data mentah ke **DB1** (`airline_source`). Proses terpisah `builder.py` melakukan polling DB1 setiap 5 detik, menjalankan `checker/`, lalu menerbitkan hasil ke **DB2** (`airline_dashboard`).
+   - **Mode 1-DB (jalur pintas lokal opsional):** `worker.py` langsung menjalankan `checker/` dan publish ke satu MySQL tanpa `builder.py` (garis putus-putus).
 
 ```mermaid
-%%{init: {"flowchart": {"nodeSpacing": 20, "rankSpacing": 36, "curve": "stepAfter"}, "themeVariables": {"fontSize": "14px"}}}%%
+%%{init: {"flowchart": {"nodeSpacing": 20, "rankSpacing": 32, "curve": "stepAfter"}, "themeVariables": {"fontSize": "14px"}}}%%
 flowchart LR
-    trg["trigger_etl.py<br/>-> api/etl_app.py"] --> wrk["worker.py + ingest/"]
-    wrk -->|"1-DB"| chk["checker/"]
-    wrk -->|"Split DB1"| bld["builder.py"] --> chk
-    chk --> pub["store/ publish"] --> db[("MySQL")]
+    trg["trigger_etl.py<br/>-> api/etl_app.py"] --> wrk["worker.py<br/>+ ingest/"]
+    wrk --> db1[("DB1<br/>source")]
+    db1 --> bld["builder.py"]
+    bld --> chk["checker/"]
+    wrk -.->|"opsional: 1-DB"| chk
+    chk --> pub["store/<br/>publish"] --> db2[("DB2<br/>dashboard")]
 
     classDef db fill:#0f294a,stroke:#0b0f19,stroke-width:2px,color:#f8fafc
     classDef svc fill:#f8fafc,stroke:#111827,stroke-width:1.5px,color:#0b0f19
     classDef core fill:#e0f2fe,stroke:#0369a1,stroke-width:1.5px,color:#0c4a6e
-    class db db
+    class db1,db2 db
     class trg,wrk,bld svc
     class chk,pub core
 ```
 
 2. **Data Keluar (Read API):**
-   Browser memanggil `api/app.py`, yang memformat laporan lewat `api/reports.py` dan mengambil snapshot hasil terbit dari `store/read.py` (hanya membaca baris berstatus `published`).
+   Browser memanggil `api/app.py`, yang memformat laporan lewat `api/reports.py` dan mengambil snapshot hasil terbit dari `store/read.py` (hanya membaca baris berstatus `published` di **DB2**).
 
 ```mermaid
 %%{init: {"flowchart": {"nodeSpacing": 20, "rankSpacing": 36, "curve": "stepAfter"}, "themeVariables": {"fontSize": "14px"}}}%%
 flowchart LR
-    db[("MySQL")] --> srd["store/read.py"] --> rep["api/reports.py"] --> api["api/app.py"] --> ui["Browser"]
+    db2[("DB2<br/>dashboard")] --> srd["store/read.py"] --> rep["api/reports.py"] --> api["api/app.py"] --> ui["Browser"]
 
     classDef db fill:#0f294a,stroke:#0b0f19,stroke-width:2px,color:#f8fafc
     classDef svc fill:#f8fafc,stroke:#111827,stroke-width:1.5px,color:#0b0f19
     classDef core fill:#e0f2fe,stroke:#0369a1,stroke-width:1.5px,color:#0c4a6e
-    class db db
+    class db2 db
     class rep,api,ui svc
     class srd core
 ```
