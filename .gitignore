@@ -24,3 +24,7 @@ rencana-backend-saepul.md
 rencana-kerja-backend.md
 dummy_passanger_airlines_export_202508.json
 .workbuddy-ai/memory/MEMORY.md
+
+.agents/
+.archify/
+node_modules/

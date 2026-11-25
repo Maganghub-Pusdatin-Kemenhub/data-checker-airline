@@ -1,14 +1,17 @@
-import hashlib
+from datetime import date, datetime
 import math
 import os
 from pathlib import Path
+from uuid import UUID
 
 SRC_DIR = Path(__file__).resolve().parent
 BACKEND_DIR = SRC_DIR.parent
-REPO_DIR = BACKEND_DIR.parent
 
 
-def _load_env_file():
+# --- ENV & PARSING HELPERS ---
+
+# Function to seed os.environ from backend/.env, because local runs omit exported shell variables
+def _load_env_file() -> None:
     env = BACKEND_DIR / ".env"
     if not env.exists():
         return
@@ -17,13 +20,14 @@ def _load_env_file():
         if not line or line.startswith("#") or "=" not in line:
             continue
         key, _, value = line.partition("=")
-        os.environ.setdefault(key.strip(), value.strip())
+        os.environ.setdefault(key.strip(), value.strip())  # keep explicit process env ahead of .env
 
 
 _load_env_file()
 
 
-def _env_bool(name, default=False):
+# Function to parse strict boolean env vars, because silent truthy defaults hide typos
+def _env_bool(name: str, default: bool = False) -> bool:
     value = os.environ.get(name)
     if value is None:
         return default
@@ -35,21 +39,24 @@ def _env_bool(name, default=False):
     raise ValueError(f"{name} must be true/false, 1/0, yes/no, or on/off.")
 
 
-def _env_port(name, default):
+# Function to validate TCP port env vars, because out-of-range ports fail late at bind time
+def _env_port(name: str, default: int) -> int:
     value = int(os.environ.get(name, str(default)))
     if not 1 <= value <= 65535:
         raise ValueError(f"{name} must be between 1 and 65535.")
     return value
 
 
-def _env_seconds(name, default):
+# Function to validate positive finite duration env vars, because timeouts cannot be zero or NaN
+def _env_seconds(name: str, default: float) -> float:
     value = float(os.environ.get(name, str(default)))
     if not math.isfinite(value) or value <= 0:
         raise ValueError(f"{name} must be a finite number greater than zero.")
     return value
 
 
-def _env_origins():
+# Function to parse allowed CORS origins, because wildcard '*' is forbidden for credentialed routes
+def _env_origins() -> list[str]:
     raw = os.environ.get("FRONTEND_ORIGINS")
     if raw is None:
         return ["http://localhost:8080", "http://127.0.0.1:8080"]
@@ -58,55 +65,48 @@ def _env_origins():
         raise ValueError("FRONTEND_ORIGINS must list explicit origins; '*' is not allowed.")
     return origins
 
+
+# Function to normalize month strings or dates to the first day of month, because all partitions use YYYY-MM-01
+def parse_month(value: object) -> date:
+    if isinstance(value, str):
+        try:
+            parsed = datetime.strptime(value, "%Y-%m").date()
+        except ValueError as exc:
+            raise ValueError("Gunakan bulan YYYY-MM, misalnya 2026-08.") from exc
+        if parsed.strftime("%Y-%m") != value:
+            raise ValueError("Gunakan bulan YYYY-MM, misalnya 2026-08.")
+        return parsed
+
+    if isinstance(value, datetime):
+        parsed = value.date()
+    elif isinstance(value, date):
+        parsed = value
+    else:
+        raise ValueError("Gunakan bulan YYYY-MM, misalnya 2026-08.")
+
+    if parsed.day != 1:
+        raise ValueError("Bulan harus tanggal pertama pada bulan yang diminta.")
+    return parsed
+
+
+# Function to canonicalize UUID strings, because run_id comparisons assume lowercase hyphenated UUIDs
+def parse_run_id(value: object) -> str:
+    try:
+        return str(UUID(str(value)))
+    except (TypeError, ValueError, AttributeError) as exc:
+        raise ValueError("run_id harus berupa UUID.") from exc
+
+
+# --- RUNTIME SETTINGS ---
+
 DATA_FILE = Path(os.environ.get("DATA_FILE") or BACKEND_DIR / "data" / "dummy_passanger_airlines_export_202508.json")
 RESULTS_DIR = Path(os.environ.get("RESULTS_DIR") or BACKEND_DIR / "results")
-FRONTEND_DIR = REPO_DIR / "frontend"
-# Hasil generate lokal (diabaikan git); berkas contoh di dashboard-data.js dibekukan.
-SNAPSHOT_PATH = FRONTEND_DIR / "assets" / "js" / "dashboard-data.local.js"
-
-# Label bentuk hasil pemeriksaan dan snapshot, untuk dibaca manusia.
-# Penjaga kesegaran startup tidak memakai angka ini; lihat cap_bentuk().
-# v3: penanda Isi "Valid" menuntut LENGKAP; nilai keempat "Tidak Dinilai";
-#     metrik Kesesuaian/Kewajaran dihitung hanya dari rekaman yang dapat diperiksa.
-# v4: tiap baris temuan membawa blok teknis (nilai kiriman apa adanya, kode
-#     kebangsaan, identitas rekaman) dan rincian kiriman ganda; baris duplikat
-#     ikut masuk daftar temuan supaya panelnya bisa dibuka.
-# v5: metrik menyimpan pembilang dan penyebut per kelompok agar agregasi skor
-#     memakai jumlah rekaman yang benar-benar dapat diperiksa.
-SCHEMA_VERSI = 5
-
-
-def cap_bentuk():
-    """Sidik jari masukan: isi berkas data + seluruh kode backend + requirements.
-
-    Penjaga kesegaran startup menyajikan hasil lama hanya bila masukan yang
-    menghasilkannya identik; tidak ada angka yang perlu diingat manusia.
-    """
-    h = hashlib.sha256()
-    for p in sorted(SRC_DIR.rglob("*.py"), key=lambda x: x.as_posix()):
-        h.update(p.relative_to(SRC_DIR).as_posix().encode("utf-8"))
-        h.update(b"\0")
-        h.update(p.read_bytes())
-        h.update(b"\0")
-    req = BACKEND_DIR / "requirements.txt"
-    if req.exists():
-        h.update(b"requirements.txt\0")
-        h.update(req.read_bytes())
-        h.update(b"\0")
-    h.update(b"data\0")
-    if DATA_FILE.exists():
-        with open(DATA_FILE, "rb") as f:
-            for bagian in iter(lambda: f.read(1 << 20), b""):
-                h.update(bagian)
-    return h.hexdigest()
-
+SCHEMA_VERSION = 5
 
 HUBNET_BASE_URL = os.environ.get("HUBNET_BASE_URL", "https://hubnet.kemenhub.go.id/backend/api")
 HUBNET_USER = os.environ.get("HUBNET_USER", "")
 HUBNET_PASS = os.environ.get("HUBNET_PASS", "")
 
-# Browser-triggered ETL is explicitly simulation-only. The ETL control token is
-# shared only between backend services; it is never included in frontend data.
 SIMULATION_MODE = _env_bool("SIMULATION_MODE", False)
 FRONTEND_ORIGINS = _env_origins()
 ETL_BASE_URL = os.environ.get("ETL_BASE_URL", "http://127.0.0.1:8001").rstrip("/")

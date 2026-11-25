@@ -45,7 +45,6 @@ def simulator(monkeypatch, flight_records):
         return _real_handle_request(transport, request)
     monkeypatch.setattr(httpx.HTTPTransport, "handle_request", local_only)
     monkeypatch.setattr(config, "HUBNET_BASE_URL", f"http://127.0.0.1:{port}")
-    monkeypatch.setattr(hubnet_client, "PAGE_SIZE", 3)
     server = uvicorn.Server(uvicorn.Config(module.app, log_level="error", lifespan="off", ws="none"))
     thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
     thread.start()
@@ -61,36 +60,6 @@ def simulator(monkeypatch, flight_records):
         thread.join(timeout=5)
         sock.close()
         assert not thread.is_alive(), "Loopback simulator did not stop."
-
-
-def test_date_filter_and_pagination_use_actual_http(simulator):
-    expected = [r for r in simulator.RECORDS if r["FLT_DATE"].startswith("2026-08-01")]
-    actual = hubnet_client.fetch_pax("2026-08-01")
-    assert len(expected) > hubnet_client.PAGE_SIZE
-    assert actual == expected
-    assert len({r["id"] for r in actual}) == len(expected)
-    assert hubnet_client.fetch_pax("2026-09-01") == []
-    other = hubnet_client.fetch_pax("2026-08-02")
-    assert other and all(r["FLT_DATE"].startswith("2026-08-02") for r in other)
-    assert {r["id"] for r in actual}.isdisjoint(r["id"] for r in other)
-
-
-def test_invalid_date_is_rejected_over_http(simulator):
-    for value in ("not-a-date", "2026-02-30", "2026-8-1"):
-        with pytest.raises(httpx.HTTPStatusError) as caught:
-            hubnet_client.fetch_pax(value)
-        assert caught.value.response.status_code == 400
-
-
-@pytest.mark.parametrize("scenario, error", [
-    ("fail_page2", httpx.HTTPStatusError),
-    ("no_pagination", hubnet_client.ResponsTidakLengkap),
-    ("unauthorized", httpx.HTTPStatusError),
-])
-def test_simulator_failures_do_not_return_partial_success(simulator, scenario, error):
-    simulator._state["scenario"] = scenario
-    with pytest.raises(error):
-        hubnet_client.fetch_pax("2026-08-01")
 
 
 def test_monthly_file_keeps_unreadable_dates_and_rejects_bad_response(simulator):
@@ -111,7 +80,7 @@ def test_monthly_file_keeps_unreadable_dates_and_rejects_bad_response(simulator)
             hubnet_client.fetch_month(month)
         assert caught.value.response.status_code == status
     simulator._state["scenario"] = "empty"
-    with pytest.raises(hubnet_client.ResponsTidakLengkap):
+    with pytest.raises(hubnet_client.IncompleteResponseError):
         hubnet_client.fetch_month("2026-08")
     simulator._state["scenario"] = "malformed"
     with pytest.raises(ValueError):

@@ -1,10 +1,3 @@
-"""Development HTTP source: explicitly mapped monthly export files.
-
-Monthly requests stream unchanged file bytes from disk. The explicit legacy
-FLT_DATE contract remains available separately and builds its date index only
-when requested; neither the dashboard nor monthly worker uses that contract.
-"""
-
 import argparse
 import asyncio
 from datetime import date
@@ -22,8 +15,10 @@ from fastapi.security import HTTPBasic, HTTPBasicCredentials
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 import config
-from etl_trace import Trace, span, action, current
+from etl_trace import Trace, span, current
 from uuid import UUID, uuid4
+
+# --- CONSTANTS & STATE ---
 
 PER_PAGE_MAX = 100
 SKENARIO = {
@@ -34,7 +29,13 @@ app = FastAPI(title="Simulator HUBNET (pengembangan)", version="0.1")
 security = HTTPBasic(auto_error=False)
 _state = {"scenario": os.environ.get("FAKE_HUBNET_SCENARIO", "ok")}
 
+# The known export month is explicit. Filename 202508 is not a month detector.
+MONTH_FILES = {"2026-08": config.DATA_FILE}
 
+
+# --- SOURCE & TIMING HELPERS ---
+
+# Function to load and date-index a local HUBNET JSON file, because legacy FLT_DATE queries page by date
 def _load_records(path):
     with open(path, encoding="utf-8") as source:
         records = json.load(source)
@@ -47,10 +48,7 @@ def _load_records(path):
     return records, by_date
 
 
-# The known export month is explicit. Filename 202508 is not a month detector.
-MONTH_FILES = {"2026-08": config.DATA_FILE}
-
-
+# Function to lazily load legacy date globals on module access, because monthly streams avoid building the full index
 def __getattr__(name):
     # Explicit legacy date contract only; monthly requests never build this index.
     if name in ("RECORDS", "RECORDS_BY_DATE"):
@@ -60,9 +58,11 @@ def __getattr__(name):
 
 
 class SourceTiming:
+    # Function to store the wrapped ASGI app, because traced simulator runs emit source-side spans
     def __init__(self, app):
         self.inner = app
 
+    # Function to record source HTTP send timings when X-ETL-Trace-Id is supplied, because traces correlate caller/server latency
     async def __call__(self, scope, receive, send):
         headers = dict(scope.get("headers", []))
         raw = headers.get(b"x-etl-trace-id")
@@ -74,9 +74,11 @@ class SourceTiming:
             return await self.inner(scope, receive, send)
         with Trace(config.RESULTS_DIR / "etl-traces", "source", trace_id,
                    process="source-" + str(uuid4())):
+            # Function to time each ASGI body chunk sent back to the ETL client
             async def timed_send(message):
                 with span("source.http.send", bytes=len(message.get("body", b""))):
                     await send(message)
+
             with span("source.http.complete"):
                 await self.inner(scope, receive, timed_send)
 
@@ -84,28 +86,29 @@ class SourceTiming:
 app.add_middleware(SourceTiming)
 
 
-
-@action("source.authenticate")
+# Function to verify HTTP Basic credentials against configured simulation env vars, because client tests test auth failures
 def _cek_kredensial(cred: HTTPBasicCredentials | None = Depends(security)):
-    user = os.environ.get("FAKE_HUBNET_USER", "simulasi")
-    password = os.environ.get("FAKE_HUBNET_PASS", "simulasi")
-    if cred is None:
-        raise HTTPException(
-            status_code=401,
-            detail="Kredensial simulasi diperlukan.",
-            headers={"WWW-Authenticate": "Basic"},
+    with span("source.authenticate"):
+        user = os.environ.get("FAKE_HUBNET_USER", "simulasi")
+        password = os.environ.get("FAKE_HUBNET_PASS", "simulasi")
+        if cred is None:
+            raise HTTPException(
+                status_code=401,
+                detail="Kredensial simulasi diperlukan.",
+                headers={"WWW-Authenticate": "Basic"},
+            )
+        cocok = secrets.compare_digest(cred.username, user) and secrets.compare_digest(
+            cred.password, password
         )
-    cocok = secrets.compare_digest(cred.username, user) and secrets.compare_digest(
-        cred.password, password
-    )
-    if not cocok:
-        raise HTTPException(
-            status_code=401,
-            detail="Kredensial simulasi ditolak.",
-            headers={"WWW-Authenticate": "Basic"},
-        )
+        if not cocok:
+            raise HTTPException(
+                status_code=401,
+                detail="Kredensial simulasi ditolak.",
+                headers={"WWW-Authenticate": "Basic"},
+            )
 
 
+# Function to parse integer form parameters with 400 error reporting, because query pagination expects ints
 def _angka(form, nama, bawaan):
     nilai = form.get(nama, [str(bawaan)])[0]
     try:
@@ -114,9 +117,11 @@ def _angka(form, nama, bawaan):
         raise HTTPException(status_code=400, detail=f"{nama} harus bilangan bulat.")
 
 
+# --- SIMULATOR ROUTES & ENTRYPOINT ---
+
+# Function to report live simulator status and configured months, because callers probe readiness before tests
 @app.get("/")
 def status():
-    """Penanda simulator hidup; bukan bagian dari kontrak HUBNET."""
     return {
         "simulator": True,
         "catatan": "Simulator pengembangan, bukan HUBNET asli.",
@@ -125,20 +130,20 @@ def status():
     }
 
 
+# Function to switch active fault-injection scenario at runtime, because test suites exercise retries without restarts
 @app.post("/_scenario/{nama}")
 def ganti_skenario(nama: str):
-    """Alat pengembangan: ganti skenario tanpa menghentikan proses."""
     if nama not in SKENARIO:
         raise HTTPException(status_code=400, detail=f"Skenario tidak dikenal: {nama}")
     _state["scenario"] = nama
     return {"scenario": nama}
 
 
+# Function to stream monthly exports or paginate legacy FLT_DATE slices under the active fault scenario
 @app.post("/nle-udara/get-data-pax-airlines")
 async def get_data_pax(request: Request, _=Depends(_cek_kredensial)):
-    """Meniru endpoint penerimaan data penumpang sesuai bagian 3.4 pedoman v7.1."""
+    # Apply global scenario overrides (auth failure, artificial latency, malformed payload) first.
     skenario = _state["scenario"]
-
     if skenario == "unauthorized":
         raise HTTPException(status_code=401, detail="Kredensial ditolak (skenario simulasi).")
     if skenario == "slow":
@@ -146,6 +151,7 @@ async def get_data_pax(request: Request, _=Depends(_cek_kredensial)):
     if skenario == "malformed":
         return PlainTextResponse("bukan-json", status_code=200)
 
+    # Stream configured monthly file bytes when month form parameter is sent.
     form = parse_qs((await request.body()).decode("utf-8"))
     if "month" in form:
         with span("source.month.select"):
@@ -162,6 +168,8 @@ async def get_data_pax(request: Request, _=Depends(_cek_kredensial)):
                 raise HTTPException(404, "Berkas bulan ini tidak tersedia.")
         if skenario == "empty":
             return []
+
+        # Function to stream 1 MiB file chunks while logging traced read spans
         def chunks():
             with span("source.file.open"):
                 source = open(path, "rb")
@@ -178,7 +186,10 @@ async def get_data_pax(request: Request, _=Depends(_cek_kredensial)):
             finally:
                 with span("source.file.close"):
                     source.close()
+
         return StreamingResponse(chunks(), media_type="application/json")
+
+    # Serve legacy paginated FLT_DATE contract when no month parameter is supplied.
     records, records_by_date = _load_records(config.DATA_FILE)
     if not form.get("FLT_DATE", [""])[0].strip():
         raise HTTPException(status_code=400, detail="FLT_DATE wajib diisi.")
@@ -203,8 +214,7 @@ async def get_data_pax(request: Request, _=Depends(_cek_kredensial)):
     potong = data[(page - 1) * per_page: page * per_page]
 
     if skenario == "no_pagination":
-        # Meniru server yang tidak mengirim metadata halaman. Klien harus
-        # memperlakukan ini sebagai kegagalan, bukan pengambilan lengkap.
+        # Simulate missing pagination metadata; clients must reject this as incomplete.
         return {"data": potong}
 
     return {
@@ -218,6 +228,7 @@ async def get_data_pax(request: Request, _=Depends(_cek_kredensial)):
     }
 
 
+# Function to configure simulated month-file mappings from CLI args and start uvicorn
 def main():
     import uvicorn
 

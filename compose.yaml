@@ -47,7 +47,7 @@ services:
       MYSQL_ROOT_PASSWORD: demo-db1-root
     volumes:
       - db1-data:/var/lib/mysql
-      - ./backend/src/db/source_schema.sql:/docker-entrypoint-initdb.d/010-source.sql:ro
+      - ./backend/src/store/sql/split/db1_source.sql:/docker-entrypoint-initdb.d/010-source.sql:ro
     configs:
       - source: db1-roles
         target: /docker-entrypoint-initdb.d/020-roles.sql
@@ -66,8 +66,8 @@ services:
       MYSQL_ROOT_PASSWORD: demo-db2-root
     volumes:
       - db2-data:/var/lib/mysql
-      - ./backend/src/db/dashboard_schema.sql:/docker-entrypoint-initdb.d/010-dashboard.sql:ro
-      - ./backend/src/db/builder_schema.sql:/docker-entrypoint-initdb.d/020-builder.sql:ro
+      - ./backend/src/store/sql/split/db2_dashboard.sql:/docker-entrypoint-initdb.d/010-dashboard.sql:ro
+      - ./backend/src/store/sql/split/db2_builder.sql:/docker-entrypoint-initdb.d/020-builder.sql:ro
     configs:
       - source: db2-roles
         target: /docker-entrypoint-initdb.d/030-roles.sql

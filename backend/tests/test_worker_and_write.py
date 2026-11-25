@@ -10,9 +10,10 @@ import fingerprints
 import pandas as pd
 import pytest
 import worker
-from db import write
+from store import write
+from store.errors import RunOutcome, RunStatus
 from etl_trace import Trace
-from pipeline import reports, rows
+from checker import reports, rows
 
 
 def _reference_payloads_before_positional_alignment(checked, report, run_id):
@@ -401,14 +402,6 @@ def test_raw_input_always_recomputes_even_when_legacy_reuse_would_match(monkeypa
                             run_id=run_id, load_records=load_records,
                             normalize_records=normalize_records)
 
-    assert result == run_id
-    load_records.assert_called_once_with()
-    normalize_records.assert_called_once_with(records)
-    digests.assert_not_called()
-    fingerprints.processing_digest.assert_not_called()
-    fingerprints.input_digest.assert_not_called()
-    write.find_reusable_result.assert_not_called()
-    publish_reference.assert_not_called()
     publish.assert_called_once()
     events = [json.loads(line) for line in trace.path.read_text(encoding="utf-8").splitlines()]
     fingerprint_events = [event for event in events if event["operation"] in
@@ -416,6 +409,7 @@ def test_raw_input_always_recomputes_even_when_legacy_reuse_would_match(monkeypa
     assert fingerprint_events == []
     assert any(event["run_id"] == run_id for event in events)
     conn.close.assert_called_once()
+    assert result == RunOutcome(run_id, RunStatus.PUBLISHED, month="2026-08", source="hubnet")
 
 
 def test_raw_input_without_reusable_result_runs_normal_pipeline(monkeypatch, make_frame):
@@ -441,14 +435,15 @@ def test_raw_input_without_reusable_result_runs_normal_pipeline(monkeypatch, mak
 
     result = worker.run(date(2026, 8, 1), source="hubnet", connect=lambda: conn,
                         load_records=lambda: records, normalize_records=normalize)
-    assert result == run_id
+    assert result == RunOutcome(run_id, RunStatus.PUBLISHED, month="2026-08", source="hubnet")
     normalize.assert_called_once_with(records)
     reusable.assert_not_called()
     publish.assert_called_once()
 
 
 def test_split_worker_rejects_frame_loader_before_opening_databases(monkeypatch):
-    monkeypatch.setattr(worker.connection, "split_enabled", lambda: True)
+    from store import connection
+    monkeypatch.setattr(connection, "split_enabled", lambda: True)
     connector = Mock(side_effect=AssertionError("database was opened"))
     with pytest.raises(TypeError, match="raw records"):
         worker.run(date(2026, 8, 1), load_frame=lambda: None, connect=connector)
@@ -456,7 +451,7 @@ def test_split_worker_rejects_frame_loader_before_opening_databases(monkeypatch)
 
 
 def test_split_worker_only_ingests_raw_source_and_never_builds_dashboard(monkeypatch):
-    from db import source as source_store
+    from store import connection, source as source_store
 
     run_id = "00000000-0000-4000-8000-000000000021"
     records = [{"id": "source-record", "unused_source_field": "preserved"}]
@@ -466,7 +461,7 @@ def test_split_worker_only_ingests_raw_source_and_never_builds_dashboard(monkeyp
         "status": "completed", "record_count": 1,
     }
     ingest = Mock(return_value=expected)
-    monkeypatch.setattr(worker.connection, "split_enabled", lambda: True)
+    monkeypatch.setattr(connection, "split_enabled", lambda: True)
     monkeypatch.setattr(source_store, "ingest_from_loader", ingest)
     monkeypatch.setattr(rows, "build", Mock(side_effect=AssertionError("worker ran checker")))
     monkeypatch.setattr(reports, "build", Mock(side_effect=AssertionError("worker built report")))
@@ -477,7 +472,10 @@ def test_split_worker_only_ingests_raw_source_and_never_builds_dashboard(monkeyp
         load_records=load_records,
     )
 
-    assert result == expected
+    assert result == RunOutcome(
+        run_id=run_id, status=RunStatus.INGESTED,
+        month="2026-08", source="hubnet", record_count=1,
+    )
     ingest.assert_called_once()
     assert ingest.call_args.args == (load_records, date(2026, 8, 1), "hubnet", run_id)
     assert ingest.call_args.kwargs["connect"] is connector

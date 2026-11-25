@@ -2,7 +2,7 @@ import json
 
 import config
 import fingerprints
-from domain import nationalities
+from checker import nationalities
 
 
 def test_input_digest_ignores_object_order_and_json_whitespace():
@@ -35,10 +35,10 @@ def test_processing_digest_is_stable_32_byte_sha256():
 
 def test_processing_digest_includes_schema_and_manual_country_mapping(monkeypatch):
     original = fingerprints.processing_digest()
-    monkeypatch.setattr(config, "SCHEMA_VERSI", config.SCHEMA_VERSI + 1)
+    monkeypatch.setattr(config, "SCHEMA_VERSION", config.SCHEMA_VERSION + 1)
     assert fingerprints.processing_digest() != original
 
-    monkeypatch.setattr(config, "SCHEMA_VERSI", config.SCHEMA_VERSI - 1)
+    monkeypatch.setattr(config, "SCHEMA_VERSION", config.SCHEMA_VERSION - 1)
     patch = dict(nationalities.PATCH)
     monkeypatch.setattr(nationalities, "PATCH", {**patch, "EXAMPLE COUNTRY": "EX"})
     assert fingerprints.processing_digest() != original

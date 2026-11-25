@@ -3,7 +3,7 @@ from copy import deepcopy
 import pandas as pd
 import pytest
 
-from domain import findings, labels, scorecard, spec_rules
+from checker import findings, labels, scorecard, spec_rules
 
 
 @pytest.mark.parametrize(("field", "value", "flag"), [

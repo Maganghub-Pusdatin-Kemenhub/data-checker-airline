@@ -6,9 +6,9 @@ from unittest.mock import MagicMock
 import config
 import httpx
 import pytest
-from db import read
+from store import read
 from fastapi.testclient import TestClient
-from services import report_service
+from api import reports as report_service
 
 
 @pytest.fixture
@@ -323,7 +323,7 @@ def test_run_status_can_read_one_exact_superseded_run(monkeypatch):
 
 
 def test_run_status_exact_id_rejects_wrong_month_and_missing_id(monkeypatch):
-    from db.read import InvalidQuery, MissingReport
+    from store.read import InvalidQuery, MissingReport
 
     conn = MagicMock()
     cursor = MagicMock()

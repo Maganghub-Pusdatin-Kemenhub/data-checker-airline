@@ -11,7 +11,7 @@ import json
 import pandas as pd
 import pytest
 
-from domain import spec_rules
+from checker import spec_rules
 from ingest import file_loader
 
 EJAAN_LAMA = {
@@ -58,7 +58,7 @@ def test_normalisasi_tidak_mengubah_record_sumber(make_record):
 def test_kolom_wajib_yang_tidak_ada_ditolak(make_record, kolom):
     record = make_record()
     record.pop(kolom)
-    with pytest.raises(file_loader.SumberError) as galat:
+    with pytest.raises(file_loader.SourceError) as galat:
         file_loader.normalize([record])
     assert kolom in str(galat.value)
 
@@ -78,21 +78,21 @@ def test_kolom_di_luar_kontrak_dibuang(make_record):
 
 
 def test_sumber_bukan_daftar_ditolak():
-    with pytest.raises(file_loader.SumberError):
+    with pytest.raises(file_loader.SourceError):
         file_loader.normalize({"bukan": "daftar"})
 
 
 def test_sumber_kosong_ditolak_sebelum_pemeriksaan(tmp_path):
     path = tmp_path / "kosong.json"
     path.write_text("[]", encoding="utf-8")
-    with pytest.raises(file_loader.SumberKosong):
+    with pytest.raises(file_loader.EmptySourceError):
         file_loader.load(path)
 
 
 def test_normalisasi_daftar_kosong_tetap_menghasilkan_kolom_kontrak():
     df = file_loader.normalize([])
     assert df.empty
-    assert list(df.columns) == file_loader.KOLOM + [
+    assert list(df.columns) == file_loader.CONTRACT_COLS + [
         c + "_N" for c in file_loader.NUM_COLS
     ]
 
@@ -106,7 +106,7 @@ def test_sumber_tanpa_tanggal_terbaca_ditolak(tmp_path, make_record):
         ]),
         encoding="utf-8",
     )
-    with pytest.raises(file_loader.SumberKosong) as galat:
+    with pytest.raises(file_loader.EmptySourceError) as galat:
         file_loader.load(path)
     assert "FLT_DATE" in str(galat.value)
 
@@ -135,7 +135,7 @@ def test_indeks_berurutan_dan_bukan_identitas_penerbangan(make_record):
     assert list(df.index) == [0, 1, 2]
     # Dua baris ber-id sama bukan duplikat: kunci duplikat adalah kode
     # penerbangan + tanggal + rute, bukan id maupun posisi baris.
-    from domain import labels
+    from checker import labels
 
     assert not labels.duplicate_mask(df).any()
 

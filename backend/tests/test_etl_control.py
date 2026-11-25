@@ -75,16 +75,16 @@ def test_status_route_returns_exact_run_state(client, monkeypatch):
 
 
 def test_split_control_status_keeps_publication_pending_after_ingest(client, monkeypatch):
-    from db import source as source_store
+    from store import connection, read, source as source_store
 
     registry = {
         "run_id": RUN_ID, "month": "2026-08", "source": "hubnet",
         "status": "completed", "record_count": 12, "error": None,
     }
     get_run = Mock(return_value=registry)
-    monkeypatch.setattr(etl_app.connection, "split_enabled", lambda: True)
+    monkeypatch.setattr(connection, "split_enabled", lambda: True)
     monkeypatch.setattr(source_store, "get_run", get_run)
-    monkeypatch.setattr(etl_app.read, "run_status", Mock(side_effect=etl_app.read.MissingReport("pending")))
+    monkeypatch.setattr(read, "run_status", Mock(side_effect=read.MissingReport("pending")))
 
     status = etl_app._status(RUN_ID)
 
@@ -94,16 +94,16 @@ def test_split_control_status_keeps_publication_pending_after_ingest(client, mon
         "fase": "Sumber tersimpan; menunggu pemeriksaan dan publikasi.", "error": None,
         "ingest_status": "completed",
     }
-    get_run.assert_called_once_with(RUN_ID, connect=etl_app.connection.connect)
+    get_run.assert_called_once_with(RUN_ID, connect=connection.connect)
 
 
 def test_ingest_receipt_never_queries_dashboard(client, monkeypatch):
-    from db import source as source_store
-    monkeypatch.setattr(etl_app.connection, "split_enabled", lambda: True)
+    from store import connection, read, source as source_store
+    monkeypatch.setattr(connection, "split_enabled", lambda: True)
     monkeypatch.setattr(source_store, "get_run", lambda *args, **kwargs: {
         "run_id": RUN_ID, "month": "2026-08", "status": "completed", "error": None})
     dashboard = Mock(side_effect=AssertionError("intake contacted DB2"))
-    monkeypatch.setattr(etl_app.read, "run_status", dashboard)
+    monkeypatch.setattr(read, "run_status", dashboard)
     headers = {"Authorization": "Bearer synthetic-control-token"}
     response = client.get(f"/runs/{RUN_ID}", params={"stage": "ingest"}, headers=headers)
     assert response.status_code == 200
@@ -115,11 +115,11 @@ def test_ingest_receipt_never_queries_dashboard(client, monkeypatch):
 
 
 def test_publication_status_does_not_require_source_when_result_is_known(client, monkeypatch):
-    from db import source as source_store
+    from store import connection, read, source as source_store
     expected = {"run_id": RUN_ID, "month": "2026-08", "status": "published", "running": False,
                 "pct": 100, "fase": "Selesai", "error": None, "result_available": True}
-    monkeypatch.setattr(etl_app.connection, "split_enabled", lambda: True)
-    monkeypatch.setattr(etl_app.read, "run_status", lambda **kwargs: expected)
+    monkeypatch.setattr(connection, "split_enabled", lambda: True)
+    monkeypatch.setattr(read, "run_status", lambda **kwargs: expected)
     source_reader = Mock(side_effect=AssertionError("published status contacted DB1"))
     monkeypatch.setattr(source_store, "get_run", source_reader)
     assert etl_app._status(RUN_ID) == expected
@@ -127,10 +127,11 @@ def test_publication_status_does_not_require_source_when_result_is_known(client,
 
 
 def test_processing_status_is_available_when_source_is_down(client, monkeypatch):
+    from store import connection, read
     expected = {"run_id": RUN_ID, "month": "2026-08", "status": "running", "running": True,
                 "pct": 45, "fase": "Pelabelan record", "error": None, "result_available": False}
-    monkeypatch.setattr(etl_app.connection, "split_enabled", lambda: True)
-    monkeypatch.setattr(etl_app.read, "run_status", lambda **kwargs: expected)
+    monkeypatch.setattr(connection, "split_enabled", lambda: True)
+    monkeypatch.setattr(read, "run_status", lambda **kwargs: expected)
     forbidden = Mock(side_effect=AssertionError("publication monitor attempted source recovery"))
     monkeypatch.setattr(etl_app, "_recover_interrupted_if_idle", forbidden)
     response = client.get(f"/runs/{RUN_ID}", headers={"Authorization": "Bearer synthetic-control-token"})
@@ -141,33 +142,33 @@ def test_processing_status_is_available_when_source_is_down(client, monkeypatch)
 
 def test_bad_dashboard_credentials_are_not_hidden_as_pending_publication(client, monkeypatch):
     import mysql.connector
-    monkeypatch.setattr(etl_app.connection, "split_enabled", lambda: True)
-    monkeypatch.setattr(etl_app.read, "run_status", Mock(side_effect=mysql.connector.ProgrammingError(
+    from store import connection, read
+    monkeypatch.setattr(connection, "split_enabled", lambda: True)
+    monkeypatch.setattr(read, "run_status", Mock(side_effect=mysql.connector.ProgrammingError(
         "authentication denied", errno=1045)))
     with pytest.raises(mysql.connector.ProgrammingError):
         etl_app._status(RUN_ID)
 
 
 def test_split_recovery_uses_source_connection_and_registry(monkeypatch):
-    from db import source as source_store
+    from store import connection, source as source_store, write
 
     conn = Mock()
     recover = Mock()
-    monkeypatch.setattr(etl_app.connection, "split_enabled", lambda: True)
-    monkeypatch.setattr(etl_app.connection, "connect", Mock(return_value=conn))
-    monkeypatch.setattr(etl_app.write, "worker_lock", lambda _conn: nullcontext())
+    monkeypatch.setattr(connection, "split_enabled", lambda: True)
+    monkeypatch.setattr(connection, "connect", Mock(return_value=conn))
+    monkeypatch.setattr(write, "worker_lock", lambda _conn: nullcontext())
     monkeypatch.setattr(source_store, "recover_interrupted", recover)
 
     etl_app._recover_interrupted_if_idle(RUN_ID)
 
-    etl_app.connection.connect.assert_called_once_with("source")
+    connection.connect.assert_called_once_with("source")
     recover.assert_called_once_with(conn, run_id=RUN_ID)
     conn.close.assert_called_once()
 
 
 def test_worker_busy_returns_conflict_when_no_requested_run_exists(monkeypatch):
     class BusyProcess:
-        stdout = iter(["Worker lain masih berjalan.\n"])
         returncode = 2
 
         def wait(self):
@@ -184,27 +185,24 @@ def test_worker_busy_returns_conflict_when_no_requested_run_exists(monkeypatch):
 
 def test_startup_receipt_is_post_commit_and_month_mismatch_is_conflict(monkeypatch):
     class StartedProcess:
-        stdout = iter([f"Started run: {RUN_ID}\n"])
         returncode = 0
 
         def wait(self):
             return self.returncode
 
     commands = []
+    running_row = {
+        "run_id": RUN_ID, "month": "2026-08", "status": "running",
+        "running": True, "pct": 5, "fase": "Memuat sumber", "error": None,
+    }
     monkeypatch.setattr(etl_app.subprocess, "Popen", lambda command, **kwargs: commands.append(command) or StartedProcess())
     monkeypatch.setattr(etl_app, "_recover_interrupted_if_idle", lambda run_id: None)
-    monkeypatch.setattr(etl_app, "_status", lambda run_id: {
-        "run_id": run_id, "month": "2026-08", "status": "running",
-        "running": True, "pct": 5, "fase": "Memuat sumber", "error": None,
-    })
+    monkeypatch.setattr(etl_app, "_status", Mock(side_effect=[None, running_row]))
     response = etl_app._spawn_worker("2026-08", RUN_ID)
     assert response.status_code == 202
     assert commands[0][-5:] == ["--month", "2026-08", "--hubnet", "--run-id", RUN_ID]
 
-    monkeypatch.setattr(etl_app, "_status", lambda run_id: {
-        "run_id": run_id, "month": "2026-08", "status": "running",
-        "running": True, "pct": 5, "fase": "Memuat sumber", "error": None,
-    })
+    monkeypatch.setattr(etl_app, "_status", lambda run_id: running_row)
     from fastapi import HTTPException
     with pytest.raises(HTTPException) as exc:
         etl_app._response_for_status(etl_app._status(RUN_ID), "2026-09")
@@ -212,18 +210,19 @@ def test_startup_receipt_is_post_commit_and_month_mismatch_is_conflict(monkeypat
 
 
 def test_startup_recovery_only_changes_rows_when_global_worker_lock_is_free(monkeypatch):
+    from store import connection, write
     conn = Mock()
-    monkeypatch.setattr(etl_app.connection, "connect", lambda: conn)
+    monkeypatch.setattr(connection, "connect", lambda: conn)
     recover = Mock()
-    monkeypatch.setattr(etl_app.write, "recover_interrupted", recover)
-    monkeypatch.setattr(etl_app.write, "worker_lock", lambda c: nullcontext())
+    monkeypatch.setattr(write, "recover_interrupted", recover)
+    monkeypatch.setattr(write, "worker_lock", lambda c: nullcontext())
     etl_app._recover_all_if_idle()
     recover.assert_called_once_with(conn)
     conn.close.assert_called_once()
 
     conn.reset_mock()
     recover.reset_mock()
-    monkeypatch.setattr(etl_app.write, "worker_lock", lambda c: (_ for _ in ()).throw(etl_app.write.WorkerBusy()))
+    monkeypatch.setattr(write, "worker_lock", lambda c: (_ for _ in ()).throw(write.WorkerBusy()))
     etl_app._recover_all_if_idle()
     recover.assert_not_called()
     conn.close.assert_called_once()

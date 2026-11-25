@@ -10,19 +10,18 @@ import sys
 import mysql.connector
 import pytest
 
-from db import connection, read, write
-from pipeline import reports, rows
+from store import connection, read, write
+from store.errors import RunOutcome, RunStatus
+from checker import reports, rows
 import worker
 
 
 def test_mysql_publication_rollback_lock_and_recovery(monkeypatch, flight_records, make_frame, tmp_path, scratch_mysql):
-    server = scratch_mysql("worker")
-    name = "airline_stage1_worker"
-    server.create(name, [Path(__file__).parents[1] / "src" / "db" / "schema.sql"])
-    monkeypatch.setenv("MYSQL_HOST", "127.0.0.1")
-    monkeypatch.setenv("MYSQL_PORT", str(server.port))
-    monkeypatch.setenv("MYSQL_USER", "root")
-    monkeypatch.setenv("MYSQL_PASSWORD", "")
+    name = scratch_mysql.create("worker", [Path(__file__).parents[1] / "src" / "store" / "sql" / "legacy" / "single_db.sql"])
+    monkeypatch.setenv("MYSQL_HOST", scratch_mysql.host)
+    monkeypatch.setenv("MYSQL_PORT", str(scratch_mysql.port))
+    monkeypatch.setenv("MYSQL_USER", scratch_mysql.user)
+    monkeypatch.setenv("MYSQL_PASSWORD", scratch_mysql.password)
     monkeypatch.setenv("MYSQL_DATABASE", name)
     monkeypatch.setenv("SOURCE_DB_DATABASE", "")
     monkeypatch.setenv("DASHBOARD_DB_DATABASE", "")
@@ -32,7 +31,9 @@ def test_mysql_publication_rollback_lock_and_recovery(monkeypatch, flight_record
         frame.index = [11, 24, 38, 52, 76, 99]
         return frame
     expected = reports.build(rows.build(load()))
-    first = worker.run(month, load)
+    first_outcome = worker.run(month, load)
+    assert first_outcome == RunOutcome(first_outcome.run_id, RunStatus.PUBLISHED, month="2026-08", source="file")
+    first = first_outcome.run_id
     actual = read.latest_report()
     for key in ("kpis", "metrics", "daily", "daily_by_airline", "scorecard", "insights"):
         assert actual[key] == expected[key]
@@ -72,7 +73,9 @@ def test_mysql_publication_rollback_lock_and_recovery(monkeypatch, flight_record
         assert json.loads(payload)["kpis"] == expected["kpis"]
         assert write.execute(conn, "SELECT COUNT(*) FROM flights WHERE run_id=%s", (first,))[0][0] == 6
         conn.rollback()
-        second = worker.run(month, load)
+        second_outcome = worker.run(month, load)
+        assert second_outcome == RunOutcome(second_outcome.run_id, RunStatus.PUBLISHED, month="2026-08", source="file")
+        second = second_outcome.run_id
         assert public() == second
         assert read.latest_report()["run_id"] == second
         assert write.execute(conn, "SELECT status FROM runs WHERE run_id=%s", (first,))[0][0] == "superseded"
@@ -123,7 +126,7 @@ def test_mysql_publication_rollback_lock_and_recovery(monkeypatch, flight_record
             assert busy.returncode == 2, busy.stderr
         child_code = """
 from datetime import date
-from db import connection, write
+from store import connection, write
 c = connection.connect()
 with write.worker_lock(c):
     write.recover_interrupted(c)
@@ -155,7 +158,9 @@ with write.worker_lock(c):
                 child.kill()
                 child.communicate(timeout=10)
         assert public() == second
-        third = worker.run(month, load)
+        third_outcome = worker.run(month, load)
+        assert third_outcome == RunOutcome(third_outcome.run_id, RunStatus.PUBLISHED, month="2026-08", source="file")
+        third = third_outcome.run_id
         assert public() == third
         assert write.execute(conn, "SELECT status FROM runs WHERE run_id=%s", (interrupted,))[0][0] == "failed"
         assert write.execute(conn, "SELECT COUNT(*) FROM flights WHERE run_id=%s", (third,))[0][0] == 6
@@ -163,8 +168,12 @@ with write.worker_lock(c):
             frame = load()
             frame["FLT_DATE"] += __import__("pandas").DateOffset(months=1)
             return frame
-        september_id = worker.run(date(2026, 9, 1), september)
-        fourth = worker.run(month, load)  # Recheck older month after September.
+        september_outcome = worker.run(date(2026, 9, 1), september)
+        assert september_outcome == RunOutcome(september_outcome.run_id, RunStatus.PUBLISHED, month="2026-09", source="file")
+        september_id = september_outcome.run_id
+        fourth_outcome = worker.run(month, load)  # Recheck older month after September.
+        assert fourth_outcome == RunOutcome(fourth_outcome.run_id, RunStatus.PUBLISHED, month="2026-08", source="file")
+        fourth = fourth_outcome.run_id
         assert read.months()["default_month"] == "2026-09"
         assert read.public_run_id() == september_id
         assert read.overview("2026-08")["meta"]["run_id"] == fourth
@@ -190,7 +199,9 @@ with write.worker_lock(c):
         # A reader holding a snapshot can finish its old response after deletion.
         reader = read._connect()
         assert read._select_run(reader, '2026-08', alias)['_data_run_id'] == fourth
-        fifth = worker.run(month, load)
+        fifth_outcome = worker.run(month, load)
+        assert fifth_outcome == RunOutcome(fifth_outcome.run_id, RunStatus.PUBLISHED, month="2026-08", source="file")
+        fifth = fifth_outcome.run_id
         with reader.cursor() as q:
             q.execute('SELECT COUNT(*) FROM flights WHERE run_id=%s', (fourth,))
             assert q.fetchone()[0] == 6
@@ -213,3 +224,36 @@ with write.worker_lock(c):
 
     finally:
         conn.close()
+
+
+def test_open_run_session_holds_mysql_lock_mid_run_and_releases_on_exit(
+    scratch_mysql, make_frame,
+):
+    schema = Path(__file__).resolve().parents[1] / "src" / "store" / "sql" / "legacy" / "single_db.sql"
+    db = scratch_mysql.create("lock_hold", [schema])
+    month = date(2026, 8, 1)
+
+    def connect():
+        return scratch_mysql.session(db)
+
+    second_attempted = False
+
+    def load_while_holding_lock():
+        nonlocal second_attempted
+        second_attempted = True
+        # Worker 1 is now inside open_run_session() after begin_run() committed status='running'.
+        with pytest.raises(write.WorkerBusy):
+            worker.run(month, load_frame=make_frame, connect=connect)
+        return make_frame()
+
+    first_outcome = worker.run(month, load_frame=load_while_holding_lock, connect=connect)
+    assert first_outcome == RunOutcome(first_outcome.run_id, RunStatus.PUBLISHED, month="2026-08", source="file")
+    first_id = first_outcome.run_id
+    assert second_attempted is True
+    assert first_id
+
+    # Once open_run_session() exits, the MySQL session lock is released and a new run succeeds.
+    next_outcome = worker.run(month, load_frame=make_frame, connect=connect)
+    assert next_outcome == RunOutcome(next_outcome.run_id, RunStatus.PUBLISHED, month="2026-08", source="file")
+    next_id = next_outcome.run_id
+    assert next_id and next_id != first_id
