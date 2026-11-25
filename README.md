@@ -4,10 +4,10 @@ Laporan bulanan angkutan udara dari maskapai yang terintegrasi melalui HUBNET se
 
 ## Arsitektur Sistem
 
-> **Catatan:** Penyimpanan dibagi menjadi dua instance MySQL terpisah (CQRS): **DB1 (`:3307`)** menyimpan JSON mentah hasil ingest, sedangkan **DB2 (`:3308`)** menyimpan hasil evaluasi siap baca untuk dashboard.
+> **Catatan:** Penyimpanan dibagi menjadi dua database MySQL terpisah (Split 2-DB): **DB1 (`:3307`)** menyimpan JSON mentah hasil ingest, sedangkan **DB2 (`:3308`)** menyimpan hasil evaluasi siap baca untuk dashboard.
 
 ```mermaid
-%%{init: {"flowchart": {"nodeSpacing": 36, "rankSpacing": 64, "curve": "linear"}, "themeVariables": {"fontSize": "20px"}}}%%
+%%{init: {"flowchart": {"nodeSpacing": 36, "rankSpacing": 64, "curve": "stepAfter"}, "themeVariables": {"fontSize": "20px"}}}%%
 flowchart LR
     subgraph WRITE["Write Side - DB1 :3307"]
         direction TB
@@ -40,7 +40,7 @@ flowchart LR
 Diagram berikut menampilkan dua jalur aktif: jalur ETL bulanan (atas) dan jalur baca user (bawah) yang bertemu di DB2.
 
 ```mermaid
-%%{init: {"flowchart": {"nodeSpacing": 36, "rankSpacing": 64, "curve": "linear"}, "themeVariables": {"fontSize": "20px"}}}%%
+%%{init: {"flowchart": {"nodeSpacing": 36, "rankSpacing": 64, "curve": "stepAfter"}, "themeVariables": {"fontSize": "20px"}}}%%
 flowchart LR
     cli["trigger_etl.py"] -->|"POST /runs"| etl["etl-control :8001"]
     src["fake_hubnet :8100"] -->|"JSON bulanan"| etl
@@ -301,7 +301,7 @@ Buka satu tab **Windows PowerShell** pada folder tempat Anda menyimpan repo.
     SELECT @@port, @@datadir;
     CREATE DATABASE airline_source CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;
     USE airline_source;
-    SOURCE backend/src/db/source_schema.sql;
+    SOURCE backend/src/store/sql/split/db1_source.sql;
     CREATE USER 'airline_ingest'@'127.0.0.1' IDENTIFIED BY 'demo_ingest';
     CREATE USER 'airline_source_reader'@'127.0.0.1' IDENTIFIED BY 'demo_source_reader';
     GRANT SELECT, INSERT, UPDATE, DELETE ON airline_source.* TO 'airline_ingest'@'127.0.0.1';
@@ -322,8 +322,8 @@ Buka satu tab **Windows PowerShell** pada folder tempat Anda menyimpan repo.
     SELECT @@port, @@datadir;
     CREATE DATABASE airline_dashboard CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;
     USE airline_dashboard;
-    SOURCE backend/src/db/dashboard_schema.sql;
-    SOURCE backend/src/db/builder_schema.sql;
+    SOURCE backend/src/store/sql/split/db2_dashboard.sql;
+    SOURCE backend/src/store/sql/split/db2_builder.sql;
     CREATE USER 'airline_dashboard_reader'@'127.0.0.1' IDENTIFIED BY 'demo_dashboard_reader';
     CREATE USER 'airline_builder'@'127.0.0.1' IDENTIFIED BY 'demo_builder';
     GRANT SELECT ON airline_dashboard.* TO 'airline_dashboard_reader'@'127.0.0.1';
@@ -340,12 +340,12 @@ Gunakan [DBeaver](https://dbeaver.io/download/) sebagai pengganti langkah 13 dan
 
 | Koneksi DBeaver | Host & Port | User Awal | File Schema |
 | --- | --- | --- | --- |
-| **DB1 (`airline_source`)** | `127.0.0.1:3307` | `root` (password kosong) | [`source_schema.sql`](backend/src/db/source_schema.sql) |
-| **DB2 (`airline_dashboard`)** | `127.0.0.1:3308` | `root` (password kosong) | [`dashboard_schema.sql`](backend/src/db/dashboard_schema.sql) lalu [`builder_schema.sql`](backend/src/db/builder_schema.sql) |
+| **DB1 (`airline_source`)** | `127.0.0.1:3307` | `root` (password kosong) | [`db1_source.sql`](backend/src/store/sql/split/db1_source.sql) |
+| **DB2 (`airline_dashboard`)** | `127.0.0.1:3308` | `root` (password kosong) | [`db2_dashboard.sql`](backend/src/store/sql/split/db2_dashboard.sql) lalu [`db2_builder.sql`](backend/src/store/sql/split/db2_builder.sql) |
 
 1. Buat dua koneksi MySQL di DBeaver sesuai tabel di atas lalu tekan **Test Connection**.
-2. Buka **SQL Editor** pada koneksi DB1, jalankan `CREATE DATABASE`, isi `source_schema.sql`, serta `CREATE USER`/`GRANT` dari langkah 13 (`Alt+X`).
-3. Buka **SQL Editor** pada koneksi DB2, jalankan `CREATE DATABASE`, isi `dashboard_schema.sql` dan `builder_schema.sql`, serta `CREATE USER`/`GRANT` dari langkah 14 (`Alt+X`).
+2. Buka **SQL Editor** pada koneksi DB1, jalankan `CREATE DATABASE`, isi `db1_source.sql`, serta `CREATE USER`/`GRANT` dari langkah 13 (`Alt+X`).
+3. Buka **SQL Editor** pada koneksi DB2, jalankan `CREATE DATABASE`, isi `db2_dashboard.sql` dan `db2_builder.sql`, serta `CREATE USER`/`GRANT` dari langkah 14 (`Alt+X`).
 4. Cek hasil ingest pada DB1 memakai `SELECT run_id, period_month, status, record_count FROM source_runs ORDER BY started_at DESC;`.
 5. Cek hasil publikasi pada DB2 memakai `SELECT run_id, period_month, status, published_at, record_count FROM runs WHERE status='published';`.
 
@@ -476,9 +476,9 @@ Jika setup sudah selesai, buka PowerShell di folder proyek lalu jalankan langkah
 | [`frontend/`](frontend/) | Halaman statis `index.html`, `maskapai.html`, `mode.html`, dan JS browser. |
 | [`backend/src/api/`](backend/src/api/) | FastAPI `app.py` (port `8000`) dan `etl_app.py` (port `8001`). |
 | [`backend/src/ingest/`](backend/src/ingest/) | HTTP client HUBNET dan normalisasi JSON. |
-| [`backend/src/domain/`](backend/src/domain/) | Aturan kelengkapan, kesesuaian, kewajaran, duplikat, dan skor. |
-| [`backend/src/db/`](backend/src/db/) | Schema SQL serta writer dan reader DB1 & DB2. |
-| [`backend/dev/`](backend/dev/) | Simulator `fake_hubnet.py`, alat backup, dan benchmark lokal. |
+| [`backend/src/checker/`](backend/src/checker/) | Aturan kelengkapan, kesesuaian, kewajaran, duplikat, dan skor. |
+| [`backend/src/store/`](backend/src/store/) | Schema SQL serta writer, reader, source, dan recovery DB1 & DB2. |
+| [`backend/dev/`](backend/dev/) | Simulator `fake_hubnet.py`, penjadwal simulasi, generator bulan, dan alat verifikasi backup lokal. |
 
 - Install dependensi dev di `.venv`:
 
@@ -496,7 +496,7 @@ Jika setup sudah selesai, buka PowerShell di folder proyek lalu jalankan langkah
 
   Hasil: Seluruh unit test lulus dengan ringkasan `passed`.
 
-- Tambahkan `$env:MYSQL_INTEGRATION='1'; $env:CQRS_MYSQL_INTEGRATION='1'` sebelum `pytest` untuk menjalankan integration test MySQL penuh.
+- Tambahkan `$env:MYSQL_INTEGRATION='1'` (beserta `TEST_MYSQL_HOST`, `TEST_MYSQL_PORT`, `TEST_MYSQL_USER`, `TEST_MYSQL_PASSWORD`) sebelum `pytest` untuk menjalankan integration test MySQL penuh.
 - Ubah `<meta name="api-base-url">` pada [`frontend/index.html`](frontend/index.html), [`frontend/maskapai.html`](frontend/maskapai.html), dan [`frontend/mode.html`](frontend/mode.html) jika URL `read-api` berubah, lalu tambah origin baru ke `FRONTEND_ORIGINS` di `backend/.env`.
 - Buka [OpenAPI docs lokal](http://127.0.0.1:8000/docs) saat `read-api` berjalan untuk meninjau seluruh endpoint.
 
@@ -549,8 +549,8 @@ Buka bagian di bawah sesuai kebutuhan operasi atau pengujian lanjutan.
 <summary>Host terpisah dan koneksi HUBNET asli</summary>
 
 1. Pastikan MySQL 8.4 aktif pada host DB1 dan DB2 dengan charset `utf8mb4` dan collation `utf8mb4_bin`.
-2. Terapkan [`source_schema.sql`](backend/src/db/source_schema.sql) ke `airline_source` di DB1, lalu buat akun `airline_ingest` dan `airline_source_reader` dengan IP host aplikasi.
-3. Terapkan [`dashboard_schema.sql`](backend/src/db/dashboard_schema.sql) dan [`builder_schema.sql`](backend/src/db/builder_schema.sql) ke `airline_dashboard` di DB2, lalu buat akun `airline_dashboard_reader` dan `airline_builder` dengan IP host aplikasi.
+2. Terapkan [`db1_source.sql`](backend/src/store/sql/split/db1_source.sql) ke `airline_source` di DB1, lalu buat akun `airline_ingest` dan `airline_source_reader` dengan IP host aplikasi.
+3. Terapkan [`db2_dashboard.sql`](backend/src/store/sql/split/db2_dashboard.sql) dan [`db2_builder.sql`](backend/src/store/sql/split/db2_builder.sql) ke `airline_dashboard` di DB2, lalu buat akun `airline_dashboard_reader` dan `airline_builder` dengan IP host aplikasi.
 4. Isi `SOURCE_DB_HOST`, `DASHBOARD_DB_HOST`, `HUBNET_BASE_URL`, `HUBNET_USER`, `HUBNET_PASS`, lalu setel `SIMULATION_MODE=false` pada `backend\.env`.
 
 </details>
@@ -559,12 +559,12 @@ Buka bagian di bawah sesuai kebutuhan operasi atau pengujian lanjutan.
 <summary>Generate data 3 bulan (2026-06 s.d. 2026-08), backup, dan rebuild DB2</summary>
 
 - **Generate 2 bulan tambahan (`2026-06` dan `2026-07`) dari data `2026-08`:**
-  File ekspor Agustus penuh (`backend/data/dummy_passanger_airlines_export_202508.json`) tidak disertakan di Git; jika Anda menerimanya secara terpisah, letakkan dulu file tersebut di folder `backend\data\` sebelum menjalankan langkah berikut. Skrip `generate_months.py` menyalin data Agustus tersebut dan menggeser tanggalnya mundur untuk membuat file dummy Juni (`backend/data/simulation_2026-06.json`) dan Juli (`backend/data/simulation_2026-07.json`) agar dropdown pilihan bulan di dashboard punya 3 bulan untuk diuji.
+  File ekspor Agustus penuh (`backend/data/dummy_passanger_airlines_export_202508.json`) tidak disertakan di Git; jika Anda menerimanya secara terpisah, letakkan dulu file tersebut di folder `backend\data\` sebelum menjalankan langkah berikut. Skrip `shift_export_months.py` menyalin data Agustus tersebut dan menggeser tanggalnya mundur untuk membuat file dummy Juni (`backend/data/simulation_2026-06.json`) dan Juli (`backend/data/simulation_2026-07.json`) agar dropdown pilihan bulan di dashboard punya 3 bulan untuk diuji.
 
   1. Buat file `simulation_2026-06.json` dan `simulation_2026-07.json`:
 
      ```powershell
-     & .\.venv\Scripts\python.exe backend\dev\generate_months.py
+     & .\.venv\Scripts\python.exe backend\dev\shift_export_months.py
      ```
 
   2. Nyalakan launcher dengan memetakan ketiga bulan sekaligus memakai array PowerShell:
@@ -586,12 +586,12 @@ Buka bagian di bawah sesuai kebutuhan operasi atau pengujian lanjutan.
 - **Backup kedua database:** Hentikan penjadwal dan layanan aplikasi (`Ctrl+C`), lalu pastikan DB1 (`3307`) dan DB2 (`3308`) tetap berjalan (jika memakai `start-windows.ps1`, hentikan launcher dengan `Ctrl+C` lalu jalankan `powershell -ExecutionPolicy Bypass -File .\start-windows.ps1 -SetupOnly` agar hanya kedua MySQL yang menyala). Pakai akun admin sementara di `backend\.env`, lalu jalankan (tambahkan `--mysql-bin "C:\mysql-8.4.13-winx64\bin"` sesuai folder bin MySQL Anda jika tidak terpasang di `C:\Program Files\MySQL\MySQL Server 8.4`):
 
   ```powershell
-  & .\.venv\Scripts\python.exe backend\dev\backup_simulation.py
+  & .\.venv\Scripts\python.exe backend\dev\verify_mysql_backup.py
   ```
 
   Hasil: Skrip menulis dump SQL dan `verification.json` ke `backend\results\simulation-backups\`.
 
-- **Rebuild DB2 dari DB1:** Hentikan seluruh service aplikasi lalu buat database DB2 kosong baru. Terapkan `dashboard_schema.sql` dan `builder_schema.sql`, lalu beri hak akses akun DB2. Ubah nilai `DASHBOARD_DB_DATABASE` lalu nyalakan service agar `builder.py` membangun ulang DB2.
+- **Rebuild DB2 dari DB1:** Hentikan seluruh service aplikasi lalu buat database DB2 kosong baru. Terapkan `db2_dashboard.sql` dan `db2_builder.sql`, lalu beri hak akses akun DB2. Ubah nilai `DASHBOARD_DB_DATABASE` lalu nyalakan service agar `builder.py` membangun ulang DB2.
 
 </details>
 
