@@ -2,6 +2,14 @@
 
 Layanan backend berbasis FastAPI + MySQL untuk mengambil data penerbangan bulanan dari HUBNET, memeriksa mutu datanya terhadap empat dimensi aturan, lalu menyajikan ringkasan dan temuan ke dashboard.
 
+## Ringkas: Masuk Lewat Mana?
+
+- **Urusan API dashboard?** → `api/app.py`
+- **Picu & jalankan ETL?** → `trigger_etl.py` → `api/etl_app.py` → `worker.py` (`builder.py` di Split 2-DB)
+- **Ambil / rapikan JSON mentah?** → `ingest/` (`hubnet_client.py`, `file_loader.py`)
+- **Aturan, skor, temuan?** → `checker/` (`rows.py` → `reports.py`)
+- **Semua yang sentuh MySQL?** → `store/`
+
 ---
 
 ## Cara Kerja Backend (2 Alur Utama)
