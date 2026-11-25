@@ -1,15 +1,17 @@
-from argparse import ArgumentTypeError
-from uuid import UUID
+from collections.abc import Awaitable, Callable
+from typing import Any, cast
 
-import config
-import httpx
-import mysql.connector
-from db import connection, read
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from services import report_service
-from worker import parse_month
+import httpx
+import mysql.connector
+
+from api import reports
+import config
+from store import errors, read
+
+# --- APP SETUP ---
 
 app = FastAPI(title="Data Checker Airline API", version="1.0")
 
@@ -21,106 +23,59 @@ app.add_middleware(
 )
 
 
+# Function to disable browser caching on JSON endpoints, because UI polling reads live run status
 @app.middleware("http")
-async def no_store(request, call_next):
+async def no_store(request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
     response = await call_next(request)
     if request.url.path.startswith("/api/"):
         response.headers["Cache-Control"] = "no-store"
     return response
 
 
-@app.exception_handler(read.MissingReport)
-async def missing(request, exc):
-    return JSONResponse(status_code=404, content={"detail": str(exc)})
+# --- ERROR HANDLERS ---
+
+_READ_ERRORS: tuple[tuple[type[Exception], int, str | None, str | None], ...] = (
+    (read.ReplacedReport, 410, "RESULT_REPLACED", None),
+    (read.MissingReport, 404, None, None),
+    (read.InvalidQuery, 422, None, "Parameter tidak sah; periksa bulan dan versi."),
+    (mysql.connector.Error, 503, None, "MySQL tidak tersedia. Tidak ada sumber pengganti."),
+    (errors.DatabaseConfigurationError, 503, None, "Konfigurasi MySQL belum lengkap."),
+)
+
+_ETL_ERROR_MAP = {
+    401: (503, "Autentikasi layanan ETL tidak tersedia."),
+    403: (503, "Autentikasi layanan ETL tidak tersedia."),
+    409: (409, "Run sedang berlangsung atau run_id tidak cocok."),
+    422: (422, "Parameter bulan atau run_id tidak sah."),
+}
+_VALID_RUN_STATES = {"running", "ingested", "published", "superseded", "failed"}
 
 
-@app.exception_handler(read.ReplacedReport)
-async def replaced(request, exc):
-    return JSONResponse(status_code=410, content={"code": "RESULT_REPLACED", "detail": str(exc)})
+# Function to bind typed read/DB exceptions to HTTP JSON responses, because API errors never leak internals
+def _register_error_handlers() -> None:
+    for exc_type, status, code, fixed_detail in _READ_ERRORS:
+        async def handler(
+            _request: Request,
+            exc: Exception,
+            _status: int = status,
+            _code: str | None = code,
+            _fixed: str | None = fixed_detail,
+        ) -> JSONResponse:
+            content: dict[str, Any] = {"detail": _fixed if _fixed is not None else str(exc)}
+            if _code is not None:
+                content["code"] = _code
+            return JSONResponse(status_code=_status, content=content)
+
+        app.add_exception_handler(exc_type, handler)
 
 
-@app.exception_handler(read.InvalidQuery)
-async def invalid(request, exc):
-    return JSONResponse(status_code=422, content={"detail": "Parameter tidak sah; periksa bulan dan versi."})
+_register_error_handlers()
 
 
-@app.exception_handler(mysql.connector.Error)
-async def unavailable(request, exc):
-    return JSONResponse(status_code=503, content={"detail": "MySQL tidak tersedia. Tidak ada sumber pengganti."})
+# --- ETL PROXY HELPERS ---
 
-
-@app.exception_handler(connection.DatabaseConfigurationError)
-async def database_configuration_unavailable(request, exc):
-    return JSONResponse(status_code=503, content={"detail": "Konfigurasi MySQL belum lengkap."})
-
-
-@app.get("/api/months")
-def months():
-    return {**read.months(), "simulation_mode": config.SIMULATION_MODE}
-
-
-@app.get("/api/overview")
-def overview(month: str, run_id: str | None = None, airline: str | None = None):
-    return read.overview(month, run_id, airline=airline)
-
-
-@app.get("/api/flights/{row_no}")
-def flight(row_no: int, month: str, run_id: str, airline: str | None = None):
-    return read.flight(row_no, month, run_id, airline=airline)
-
-
-@app.get("/api/kpis")
-def kpis(month: str | None = None, run_id: str | None = None):
-    return report_service.kpis(month, run_id)
-
-
-@app.get("/api/metrics")
-def metrics(month: str | None = None, run_id: str | None = None):
-    return report_service.metrics(month, run_id)
-
-
-@app.get("/api/trends")
-def trends(period: str = "day", month: str | None = None, run_id: str | None = None):
-    return report_service.trends(period, month, run_id)
-
-
-@app.get("/api/daily")
-def daily(airline: str | None = None, month: str | None = None, run_id: str | None = None):
-    return report_service.daily_by_airline(airline, month, run_id)
-
-
-@app.get("/api/findings")
-def findings(
-    mark: str | None = None,
-    airline: str | None = None,
-    q: str | None = None,
-    from_date: str | None = None,
-    to_date: str | None = None,
-    offset: int = 0,
-    limit: int = 25,
-    month: str | None = None,
-    run_id: str | None = None,
-    view: str = "summary",
-    airline_view: bool = False,
-):
-    return report_service.findings(
-        mark=mark, airline=airline, q=q, from_date=from_date,
-        to_date=to_date, offset=offset, limit=limit, month=month, run_id=run_id, view=view,
-        airline_view=airline_view,
-    )
-
-
-@app.get("/api/scorecard")
-def scorecard(month: str | None = None, run_id: str | None = None):
-    return report_service.scorecard(month, run_id)
-
-
-@app.get("/api/insights")
-def insights(month: str | None = None, run_id: str | None = None):
-    return report_service.insights(month, run_id)
-
-
-def _post_etl_run(month, run_id):
+# Function to forward a run request to etl-control, because read-api never spawns workers directly
+def _post_etl_run(month: str, run_id: str) -> httpx.Response:
     return httpx.post(
         f"{config.ETL_BASE_URL}/runs",
         params={"month": month, "run_id": run_id},
@@ -129,51 +84,127 @@ def _post_etl_run(month, run_id):
     )
 
 
+# Function to validate etl-control's JSON receipt, because mismatched run responses must reject cleanly
+def _decode_etl_receipt(response: httpx.Response, expected_month: str, canonical_id: str) -> JSONResponse:
+    if response.status_code in (200, 202):
+        try:
+            raw: Any = response.json()
+        except ValueError as exc:
+            raise HTTPException(status_code=502, detail="Layanan ETL mengembalikan respons yang tidak sah.") from exc
+        if not isinstance(raw, dict):
+            raise HTTPException(status_code=502, detail="Respons ETL tidak cocok dengan permintaan.")
+        body: dict[str, Any] = {str(k): v for k, v in cast(dict[Any, Any], raw).items()}
+        if (
+            body.get("run_id") != canonical_id
+            or body.get("month") != expected_month
+            or body.get("status") not in _VALID_RUN_STATES
+            or not isinstance(body.get("running"), bool)
+        ):
+            raise HTTPException(status_code=502, detail="Respons ETL tidak cocok dengan permintaan.")
+        return JSONResponse(status_code=response.status_code, content=body)
+
+    if response.status_code in _ETL_ERROR_MAP:
+        status, detail = _ETL_ERROR_MAP[response.status_code]
+        raise HTTPException(status_code=status, detail=detail)
+    if response.status_code in (400, 503, 504):
+        raise HTTPException(status_code=response.status_code, detail="Layanan ETL menolak permintaan.")
+    raise HTTPException(status_code=503, detail="Layanan ETL tidak tersedia.")
+
+
+# --- READ & SIMULATION ROUTES ---
+
+# Function to list published months and simulation flag, because UI initializes filters from this payload
+@app.get("/api/months")
+def months() -> dict[str, Any]:
+    return {**read.months(), "simulation_mode": config.SIMULATION_MODE}
+
+
+# Function to return overview metrics and metadata for one month/version
+@app.get("/api/overview")
+def overview(month: str, run_id: str | None = None, airline: str | None = None) -> dict[str, Any]:
+    return read.overview(month, run_id, airline=airline)
+
+
+# Function to fetch one flight detail row, because finding rows drill down on click
+@app.get("/api/flights/{row_no}")
+def flight(row_no: int, month: str, run_id: str, airline: str | None = None) -> dict[str, Any]:
+    return read.flight(row_no, month, run_id, airline=airline)
+
+
+# Function to fetch headline KPI totals for a version
+@app.get("/api/kpis")
+def kpis(month: str | None = None, run_id: str | None = None) -> dict[str, Any]:
+    return reports.kpis(month, run_id)
+
+
+# Function to fetch quality metric percentages for a version
+@app.get("/api/metrics")
+def metrics(month: str | None = None, run_id: str | None = None) -> dict[str, Any]:
+    return reports.metrics(month, run_id)
+
+
+# Function to fetch day/week/month aggregated trend series
+@app.get("/api/trends")
+def trends(period: str = "day", month: str | None = None, run_id: str | None = None) -> list[dict[str, Any]]:
+    return reports.trends(period, month, run_id)
+
+
+# Function to fetch daily series optionally filtered to one airline
+@app.get("/api/daily")
+def daily(airline: str | None = None, month: str | None = None, run_id: str | None = None) -> list[dict[str, Any]]:
+    return reports.daily_by_airline(airline, month, run_id)
+
+
+# Function to query paginated findings with search and date filters
+@app.get("/api/findings")
+def findings(
+    mark: str | None = None, airline: str | None = None, q: str | None = None,
+    from_date: str | None = None, to_date: str | None = None,
+    offset: int = 0, limit: int = 25, month: str | None = None, run_id: str | None = None,
+    view: str = "summary", airline_view: bool = False,
+) -> dict[str, Any]:
+    return reports.findings(
+        mark=mark, airline=airline, q=q, from_date=from_date, to_date=to_date,
+        offset=offset, limit=limit, month=month, run_id=run_id, view=view, airline_view=airline_view,
+    )
+
+
+# Function to fetch airline scorecard rankings for a version
+@app.get("/api/scorecard")
+def scorecard(month: str | None = None, run_id: str | None = None) -> list[dict[str, Any]]:
+    return reports.scorecard(month, run_id)
+
+
+# Function to fetch narrative quality insights for a version
+@app.get("/api/insights")
+def insights(month: str | None = None, run_id: str | None = None) -> list[Any]:
+    return reports.insights(month, run_id)
+
+
+# Function to forward a browser ETL trigger during local simulation, because browsers never see control tokens
 @app.post("/api/runs")
-def create_run(month: str, run_id: str, source: str = "hubnet"):
+def create_run(month: str, run_id: str, source: str = "hubnet") -> JSONResponse:
     if source != "hubnet":
         raise HTTPException(status_code=400, detail="Sumber API ini harus 'hubnet'.")
     if not config.SIMULATION_MODE:
         raise HTTPException(status_code=403, detail="Pemicu ETL hanya tersedia pada mode simulasi.")
     try:
-        requested_month = parse_month(month)
-    except ArgumentTypeError as exc:
+        month_text = config.parse_month(month).strftime("%Y-%m")
+        canonical_id = config.parse_run_id(run_id)
+    except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    try:
-        canonical_id = str(UUID(run_id))
-    except (TypeError, ValueError, AttributeError) as exc:
-        raise HTTPException(status_code=422, detail="run_id harus berupa UUID.") from exc
     if not config.ETL_CONTROL_TOKEN:
         raise HTTPException(status_code=503, detail="Token layanan ETL belum dikonfigurasi.")
     try:
-        response = _post_etl_run(requested_month.strftime("%Y-%m"), canonical_id)
+        response = _post_etl_run(month_text, canonical_id)
     except httpx.TimeoutException as exc:
         raise HTTPException(status_code=504, detail=f"Status pemicu belum diketahui; periksa run_id {canonical_id}.") from exc
     except httpx.RequestError as exc:
         raise HTTPException(status_code=503, detail="Layanan ETL tidak dapat dihubungi.") from exc
-    if response.status_code in (200, 202):
-        try:
-            body = response.json()
-        except ValueError as exc:
-            raise HTTPException(status_code=502, detail="Layanan ETL mengembalikan respons yang tidak sah.") from exc
-        if (not isinstance(body, dict)
-                or body.get("run_id") != canonical_id
-                or body.get("month") != requested_month.strftime("%Y-%m")
-                or body.get("status") not in {"running", "ingested", "published", "superseded", "failed"}
-                or not isinstance(body.get("running"), bool)):
-            raise HTTPException(status_code=502, detail="Respons ETL tidak cocok dengan permintaan.")
-        return JSONResponse(status_code=response.status_code, content=body)
-    if response.status_code in (400, 401, 403, 409, 422, 503, 504):
-        if response.status_code in (401, 403):
-            raise HTTPException(status_code=503, detail="Autentikasi layanan ETL tidak tersedia.")
-        if response.status_code == 409:
-            raise HTTPException(status_code=409, detail="Run sedang berlangsung atau run_id tidak cocok.")
-        if response.status_code == 422:
-            raise HTTPException(status_code=422, detail="Parameter bulan atau run_id tidak sah.")
-        raise HTTPException(status_code=response.status_code, detail="Layanan ETL menolak permintaan.")
-    raise HTTPException(status_code=503, detail="Layanan ETL tidak tersedia.")
+    return _decode_etl_receipt(response, month_text, canonical_id)
 
 
+# Function to check latest run/publication status for a month or run_id
 @app.get("/api/runs/status")
-def run_status(month: str | None = None, run_id: str | None = None):
+def run_status(month: str | None = None, run_id: str | None = None) -> dict[str, Any]:
     return read.run_status(month, run_id)

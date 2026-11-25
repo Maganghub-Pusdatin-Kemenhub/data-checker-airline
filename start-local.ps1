@@ -154,7 +154,7 @@ if not config.ETL_CONTROL_TOKEN:
     raise SystemExit(3)
 try:
     import mysql.connector
-    from db.connection import connect, split_enabled, DatabaseConfigurationError
+    from store.connection import connect, split_enabled, DatabaseConfigurationError
 except ImportError:
     raise SystemExit(4)
 if split_enabled():
@@ -255,7 +255,7 @@ print("\n".join(config.FRONTEND_ORIGINS))
     Wait-ForHttp -Process $frontend -Url "http://127.0.0.1:$FrontendPort/" -Name "Static frontend"
 
     Write-Host "Local services are ready. Dashboard: http://127.0.0.1:$FrontendPort/"
-    if ($splitMode) { Write-Host "Dashboard builder is running separately and retries database errors. Apply backend/src/db/builder_schema.sql to the dashboard database before using split mode." }
+    if ($splitMode) { Write-Host "Dashboard builder is running separately and retries database errors. Apply backend/src/store/sql/split/db2_builder.sql to the dashboard database before using split mode." }
     Write-Host "No ETL run was started. In a second terminal, run python backend/src/trigger_etl.py --month YYYY-MM when ready."
     Write-Host "Press Ctrl+C to stop only this launcher's services."
     while ($true) {

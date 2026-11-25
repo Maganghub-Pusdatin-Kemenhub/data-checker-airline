@@ -1,95 +1,73 @@
-"""Content identities for parsed monthly input and ETL result logic.
-
-The input digest ignores JSON object-key order and source whitespace. It keeps
-array order, duplicates, field presence, value types, and all source fields.
-The processing digest is deliberately conservative: a change to any listed
-result-producing module or semantic input disables reuse.
-"""
-
 import hashlib
 import importlib.metadata
 import json
+from pathlib import Path
 import platform
 import sys
-from pathlib import Path
+from typing import Any
 
+from checker import labels, nationalities, spec_rules
 import config
-from domain import labels, nationalities, spec_rules
 from ingest import file_loader
+
+# --- CONSTANTS ---
 
 SRC_DIR = Path(__file__).resolve().parent
 INPUT_FORMAT_VERSION = 1
 PROCESSING_FORMAT_VERSION = 1
 
-# Keep transport settings, URLs, ports, credentials, and scheduler settings out
-# of this list. The source content is fingerprinted separately after parsing.
+# Touch any file here and processing_digest changes, forcing a fresh check instead of reusing old results.
 RESULT_CODE_FILES = (
     "worker.py",
     "fingerprints.py",
     "ingest/file_loader.py",
     "ingest/hubnet_client.py",
-    "domain/spec_rules.py",
-    "domain/labels.py",
-    "domain/nationalities.py",
-    "domain/findings.py",
-    "domain/scorecard.py",
-    "domain/insights.py",
-    "pipeline/rows.py",
-    "pipeline/reports.py",
-    "db/write.py",
-    "db/schema.sql",
+    "checker/spec_rules.py",
+    "checker/labels.py",
+    "checker/nationalities.py",
+    "checker/findings.py",
+    "checker/scorecard.py",
+    "checker/insights.py",
+    "checker/rows.py",
+    "checker/reports.py",
+    "store/write.py",
+    "store/sql/legacy/single_db.sql",
 )
 
-RELEVANT_DISTRIBUTIONS = (
-    "numpy",
-    "pandas",
-    "pycountry",
-    "mysql-connector-python",
-)
+RELEVANT_DISTRIBUTIONS = ("numpy", "pandas", "pycountry", "mysql-connector-python")
 
 
-def _canonical_json_digest(value, domain):
+# --- DIGEST & MANIFEST ---
+
+# Function to stream-hash any JSON-serializable structure with a domain prefix, because digests avoid huge temp strings
+def _canonical_json_digest(value: object, domain: bytes) -> bytes:
     digest = hashlib.sha256()
     digest.update(domain)
-    digest.update(b"\0")
-    encoder = json.JSONEncoder(
-        ensure_ascii=False,
-        sort_keys=True,
-        separators=(",", ":"),
-        # Match Python's default JSON decoder/encoder handling for parsed
-        # values. No non-finite-number policy change is introduced here.
-        allow_nan=True,
-    )
+    digest.update(b"\0")  # separate domain tag from canonical JSON payload
+    encoder = json.JSONEncoder(ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=True)
     for part in encoder.iterencode(value):
         digest.update(part.encode("utf-8"))
     return digest.digest()
 
 
-def input_digest(parsed_input):
-    """Return SHA-256 of the complete parsed JSON value as 32 bytes."""
-    return _canonical_json_digest(
-        parsed_input, f"airline-input-json-v{INPUT_FORMAT_VERSION}".encode("ascii")
-    )
+# Function to hash normalized source input records, because identical inputs qualify for result reuse
+def input_digest(parsed_input: object) -> bytes:
+    return _canonical_json_digest(parsed_input, f"airline-input-json-v{INPUT_FORMAT_VERSION}".encode("ascii"))
 
 
-def processing_manifest():
-    """Return explicit result-affecting code, runtime, and semantic inputs."""
-    modules = {}
-    for relative in RESULT_CODE_FILES:
-        path = SRC_DIR / relative
-        content = path.read_bytes()
-        modules[relative] = hashlib.sha256(content).hexdigest()
-
-    distributions = {
-        name: importlib.metadata.version(name)
-        for name in RELEVANT_DISTRIBUTIONS
+# Function to collect hashes of runtime code, dependencies, and rule tables, because any logic shift alters output
+def processing_manifest() -> dict[str, Any]:
+    modules = {
+        relative: hashlib.sha256((SRC_DIR / relative).read_bytes()).hexdigest()
+        for relative in RESULT_CODE_FILES
     }
+    distributions = {name: importlib.metadata.version(name) for name in RELEVANT_DISTRIBUTIONS}
     semantic = {
-        "schema_version": config.SCHEMA_VERSI,
-        "source_columns": file_loader.KOLOM,
-        "required_columns": file_loader.WAJIB,
-        "optional_columns": file_loader.OPSIONAL,
-        "source_renames": file_loader.RENAME,
+        "schema_version": config.SCHEMA_VERSION,
+        "source_columns": file_loader.CONTRACT_COLS,
+        "required_columns": file_loader.REQUIRED_COLS,
+        "optional_columns": file_loader.OPTIONAL_COLS,
+        "source_renames": file_loader.FIELD_ALIASES,
         "numeric_columns": file_loader.NUM_COLS,
         "duplicate_key": labels.KEY,
         "flag_families": {
@@ -101,19 +79,13 @@ def processing_manifest():
     }
     return {
         "format_version": PROCESSING_FORMAT_VERSION,
-        "python": {
-            "implementation": platform.python_implementation(),
-            "version": list(sys.version_info[:3]),
-        },
+        "python": {"implementation": platform.python_implementation(), "version": list(sys.version_info[:3])},
         "dependencies": distributions,
         "modules": modules,
         "semantic": semantic,
     }
 
 
-def processing_digest():
-    """Return SHA-256 of the ETL result logic and relevant runtime inputs."""
-    return _canonical_json_digest(
-        processing_manifest(),
-        f"airline-processing-v{PROCESSING_FORMAT_VERSION}".encode("ascii"),
-    )
+# Function to compute the 32-byte digest of processing_manifest, because stored runs match exact rule versions
+def processing_digest() -> bytes:
+    return _canonical_json_digest(processing_manifest(), f"airline-processing-v{PROCESSING_FORMAT_VERSION}".encode("ascii"))

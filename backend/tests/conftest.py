@@ -3,79 +3,88 @@
 from copy import deepcopy
 import json
 import os
-import shutil
-import socket
 from pathlib import Path
+from uuid import uuid4
 
 import httpx
+import mysql.connector
 import pandas as pd
 import pytest
 
 import config
-from db import connection
-from domain import labels, spec_rules
+from store import connection
+from checker import labels, spec_rules
+
+
+class _ScratchMySQL:
+    def __init__(self, host, port, user, password):
+        self.host, self.port, self.user, self.password = host, port, user, password
+        self._run = uuid4().hex[:8]
+        self._created = []
+
+    def session(self, database=None):
+        return mysql.connector.connect(
+            host=self.host, port=self.port, user=self.user, password=self.password,
+            database=database, autocommit=False, connection_timeout=5,
+            charset="utf8mb4", collation="utf8mb4_bin", time_zone="+00:00",
+            sql_mode="STRICT_ALL_TABLES,NO_ENGINE_SUBSTITUTION",
+        )
+
+    def create(self, role, schemas=()):
+        name = f"itest_{self._run}_{role}"
+        conn = self.session()
+        try:
+            with conn.cursor() as cur:
+                cur.execute(f"CREATE DATABASE `{name}` CHARACTER SET utf8mb4 COLLATE utf8mb4_bin")
+                self._created.append(name)
+                cur.execute(f"USE `{name}`")
+                for path in schemas:
+                    lines = [
+                        line for line in path.read_text(encoding="utf-8").splitlines()
+                        if not line.lstrip().startswith("--")
+                    ]
+                    for stmt in "\n".join(lines).split(";"):
+                        if stmt.strip():
+                            cur.execute(stmt)
+            conn.commit()
+        finally:
+            conn.close()
+        return name
+
+    def cleanup(self):
+        if not self._created:
+            return
+        conn = self.session()
+        try:
+            with conn.cursor() as cur:
+                for name in reversed(self._created):  # drop only what this run made
+                    cur.execute(f"DROP DATABASE IF EXISTS `{name}`")
+            conn.commit()
+        finally:
+            conn.close()
 
 
 @pytest.fixture
-def scratch_mysql(tmp_path, monkeypatch):
-    """Start test-owned instances without reading the working database settings."""
+def scratch_mysql():
     if os.environ.get("MYSQL_INTEGRATION") != "1":
         pytest.skip("Opt-in: MYSQL_INTEGRATION=1")
-    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "dev"))
-    from stage1_experiment import Server
-
-    default_bin = (
-        r"C:\Program Files\MySQL\MySQL Server 8.4\bin"
-        if os.name == "nt"
-        else str(Path(shutil.which("mysqld") or "/usr/sbin/mysqld").parent)
+    # Never fall back to app MYSQL_* env vars or a typo hits your dev db.
+    client = _ScratchMySQL(
+        host=os.environ["TEST_MYSQL_HOST"],
+        port=int(os.environ.get("TEST_MYSQL_PORT", "3306")),
+        user=os.environ.get("TEST_MYSQL_USER", "root"),
+        password=os.environ.get("TEST_MYSQL_PASSWORD", ""),
     )
-    mysql_bin = Path(os.environ.get("TEST_MYSQL_BIN", default_bin))
-    settings = {
-        "buffer_pool_bytes": 64 * 1024**2, "redo_capacity_bytes": 32 * 1024**2,
-        "flush_at_commit": 1, "log_bin": False, "sync_binlog": 1,
-        "max_connections": 20, "max_allowed_packet": 64 * 1024**2,
-        "doublewrite": "ON", "performance_schema": 1,
-    }
-    servers = []
-
-    def start(role):
-        with socket.socket() as probe:
-            probe.bind(("127.0.0.1", 0))
-            port = probe.getsockname()[1]
-        server = Server(role, port, tmp_path / f"mysql-{role}", mysql_bin.resolve(), settings)
-        servers.append(server)
-        server.start()
-        return server
-
-    yield start
-    teardown_error = None
-    for server in reversed(servers):
-        try:
-            server.stop()
-        except Exception as exc:
-            if teardown_error is None:
-                teardown_error = exc
-        try:
-            server.discard_data()
-        except Exception as exc:
-            if teardown_error is None:
-                teardown_error = exc
-    if teardown_error is not None:
-        raise teardown_error
+    try:
+        yield client
+    finally:
+        client.cleanup()
 
 
 @pytest.fixture(autouse=True)
 def isolated_runtime(tmp_path, monkeypatch):
-    frontend = tmp_path / "frontend"
-    frontend.mkdir()
-    (frontend / "index.html").write_text(
-        "<!doctype html><title>Synthetic dashboard</title>", encoding="utf-8"
-    )
-    # Compatibility defaults: retiring a file-setting must not break domain tests.
     monkeypatch.setattr(config, "DATA_FILE", tmp_path / "source.json", raising=False)
     monkeypatch.setattr(config, "RESULTS_DIR", tmp_path / "results", raising=False)
-    monkeypatch.setattr(config, "FRONTEND_DIR", frontend, raising=False)
-    monkeypatch.setattr(config, "SNAPSHOT_PATH", frontend / "snapshot.js", raising=False)
     monkeypatch.setattr(config, "HUBNET_BASE_URL", "https://hubnet.test/backend/api", raising=False)
     monkeypatch.setattr(config, "HUBNET_USER", "synthetic-user", raising=False)
     monkeypatch.setattr(config, "HUBNET_PASS", "synthetic-password", raising=False)
@@ -168,10 +177,3 @@ def classified_flights(flight_records, make_frame):
     flags = labels.classify(flags)
     flags["DUP"] = labels.duplicate_mask(df)
     return df, flags, nationality
-
-
-@pytest.fixture
-def saved_run(flight_file):
-    from services import check_service
-
-    return check_service.run_check(data_path=flight_file)

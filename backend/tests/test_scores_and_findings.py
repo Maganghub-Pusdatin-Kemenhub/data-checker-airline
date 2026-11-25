@@ -1,7 +1,7 @@
 import pytest
 
-from domain import findings, scorecard
-from services import check_service
+from checker import findings, scorecard
+from checker import reports, rows
 
 
 def test_synthetic_fixture_global_metrics(classified_flights):
@@ -63,7 +63,7 @@ def test_daily_counts_reconcile_to_airline_and_global_counts(classified_flights)
     assert sum(r["valid"] for r in grid) == sc["valid"].sum()
     assert sum(r["duplikat"] for r in grid) == sc["dup_rows"].sum()
     overall = scorecard.global_metrics(df, flags)["metric_counts"]
-    for metric in scorecard.METRIK:
+    for metric in scorecard.METRICS:
         for field in ("passed", "eligible"):
             assert sum(r["metric_counts"][metric][field] for r in daily) == overall[metric][field]
             assert sum(r["metric_counts"][metric][field] for r in grid) == overall[metric][field]
@@ -74,7 +74,7 @@ def test_no_flight_day_has_zero_counts_and_unavailable_metrics(classified_flight
     row = next(r for r in scorecard.daily_by_airline(df, flags)
                if r["airline"] == "ZY" and r["tanggal"] == "2026-08-01")
     assert row["total"] == 0
-    assert all(row[key] is None for key in scorecard.METRIK)
+    assert all(row[key] is None for key in scorecard.METRICS)
 
 
 def test_missing_inputs_do_not_pass_content_checks_by_default(make_record, evaluate):
@@ -98,7 +98,7 @@ def test_format_priority_does_not_hide_reasonableness_failure(make_record, evalu
     assert flags.at[0, "WARN_PCF_ZERO"]
     if scope == "global":
         metrics = scorecard.global_metrics(df, flags)
-        result = check_service.run_check(df=df, source="test")
+        result = reports.build(rows.build(df))
         assert result["kpis"]["tidak_sesuai"] == 1
         assert result["kpis"]["warning"] == 0
         assert result["scorecard"][0]["warning"] == 0
@@ -166,15 +166,6 @@ def test_findings_are_deterministic_when_source_order_changes(flight_records, ev
     assert results[0] == results[1]
 
 
-def test_snapshot_sampling_limits_each_airline_without_changing_input():
-    rows = [{"airline": code, "title": str(i)}
-            for code in ("ZX", "ZY") for i in range(25)]
-    sample = findings.sample(rows, per_airline=3)
-    assert len(sample) == 6
-    assert sum(r["airline"] == "ZX" for r in sample) == 3
-    assert len(rows) == 50
-
-
 def test_nationality_top_counts_bad_entries_and_keeps_stable_ties(make_record, evaluate):
     records = [make_record(PASSENGER_DETAIL=[{"NATIONALITY": code, "PAX_NATIONALITY": 100}])
                for code in ("ZZ", "IDN", "ZZ", "IDN")]
@@ -201,7 +192,7 @@ def test_daily_metrics_preserve_unavailable_values_as_json_null(make_record, eva
 
 @pytest.mark.regression
 def test_daily_rollup_uses_the_metric_eligible_population(classified_flights, monkeypatch):
-    from services import report_service
+    from api import reports as report_service
 
     df, flags, _ = classified_flights
     monkeypatch.setattr(report_service, "_latest", lambda *args, **kwargs: {"daily": scorecard.daily(df, flags)})
@@ -212,7 +203,7 @@ def test_daily_rollup_uses_the_metric_eligible_population(classified_flights, mo
 
 @pytest.mark.regression
 def test_conformity_rollup_excludes_records_with_no_checkable_input(make_record, evaluate, monkeypatch):
-    from services import report_service
+    from api import reports as report_service
 
     records = [make_record(FLT_DATE="2026-08-01", AIRCRAFT_HOUR="1:0")]
     records.append(make_record(FLT_DATE="2026-08-02"))

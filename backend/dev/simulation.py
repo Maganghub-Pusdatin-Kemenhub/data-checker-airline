@@ -1,4 +1,3 @@
-"""One scheduler tick with durable UUID reconciliation. Never a dashboard cache."""
 import argparse
 import json
 import os
@@ -13,14 +12,17 @@ import httpx
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 import config
 import trigger_etl
-from db import connection
+from store import connection
 from worker import parse_month
+
+# --- PATHS & PERSISTENCE HELPERS ---
 
 DIRECTORY = config.RESULTS_DIR / 'simulation'
 CONFIG = DIRECTORY / 'config.json'
 STATE = DIRECTORY / 'state.json'
 
 
+# Function to atomically write a JSON state file via temp replace, because crashes cannot truncate simulation state
 def save(path, value):
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(path.name + '.' + str(uuid4()) + '.tmp')
@@ -28,17 +30,20 @@ def save(path, value):
     os.replace(temporary, path)
 
 
+# Function to read a JSON config or state file with an optional fallback
 def load(path, default=None):
     return json.loads(path.read_text(encoding='utf-8')) if path.exists() else default
 
 
+# Function to take a non-blocking Windows file lock per tick, because overlapping Task Scheduler ticks must skip cleanly
 @contextmanager
 def tick_lock():
     import msvcrt
     DIRECTORY.mkdir(parents=True, exist_ok=True)
     with (DIRECTORY / 'tick.lock').open('a+b') as f:
         if f.tell() == 0:
-            f.write(b'0'); f.flush()
+            f.write(b'0')
+            f.flush()                             # seed 1 lock byte for msvcrt byte-range locking
         f.seek(0)
         msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
         try:
@@ -48,6 +53,9 @@ def tick_lock():
             msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
 
 
+# --- SCHEDULER & TICK ENGINE ---
+
+# Function to validate month source files and write scheduler configuration, because tick mode reads fixed sources
 def configure(mode, custom=None):
     mappings = {
         '2026-06': config.BACKEND_DIR / 'data' / 'simulation_2026-06.json',
@@ -68,6 +76,7 @@ def configure(mode, custom=None):
     return value
 
 
+# Function to choose the next month based on rotate/latest/custom mode, because ticks cycle deterministically
 def pick(settings, state):
     months = sorted(settings['sources'])
     if not months:
@@ -82,6 +91,7 @@ def pick(settings, state):
     return months[state.get('index', 0) % len(months)]
 
 
+# Function to query ETL run status using split-aware stage filtering, because split ticks stop at durable intake
 def status(run_id, month):
     headers = {'Authorization': 'Bearer ' + config.ETL_CONTROL_TOKEN}
     with httpx.Client(base_url=config.ETL_BASE_URL, timeout=config.ETL_REQUEST_TIMEOUT_SECONDS) as client:
@@ -91,6 +101,7 @@ def status(run_id, month):
     return value, problem
 
 
+# Function to append one structured JSONL tick event for simulation diagnostics
 def log(event):
     DIRECTORY.mkdir(parents=True, exist_ok=True)
     event['time'] = datetime.now(timezone.utc).isoformat()
@@ -98,6 +109,7 @@ def log(event):
         f.write(json.dumps(event) + '\n')
 
 
+# Function to reconcile pending run_id status and advance or trigger one scheduler tick, because retries preserve UUID
 def tick():
     settings = load(CONFIG)
     if not settings:
@@ -117,13 +129,13 @@ def tick():
     import time
     start = time.monotonic()
     try:
+        # Poll the persisted run_id first, triggering execution only if missing or still running.
         existing, problem = status(pending['run_id'], pending['month'])
         if existing is None and problem not in ('missing',):
             event.update(status='unconfirmed', problem=problem)
             return 1
         if existing is None or existing['status'] == 'running':
-            # Replay only this UUID. An unavailable or uncertain service cannot
-            # cause a new attempt to be minted on the next tick.
+            # Replay only this UUID; uncertain service errors never mint a duplicate run_id.
             options = {"wait_for_publication": False} if connection.split_enabled() else {}
             event['exit_code'] = trigger_etl.execute(pending['month'], run_id=pending['run_id'], **options)
             existing, problem = status(pending['run_id'], pending['month'])
@@ -132,8 +144,7 @@ def tick():
             return 1
         event['status'] = existing['status']
         if existing['status'] in ('published', 'superseded', 'ingested'):
-            # In split mode the schedule advances on durable intake, independent
-            # of publication. The logged status never calls ingestion published.
+            # Advance on durable intake in split mode without relabeling ingestion as published.
             state.update(index=pending['index'] + 1 if pending['mode'] == 'rotate' else 0,
                          revision=pending['revision'], pending=None)
             save(STATE, state)
@@ -148,24 +159,36 @@ def tick():
         log(event)
 
 
+# --- CLI ENTRYPOINT ---
+
+# Function to parse --month flags into normalized YYYY-MM text for simulation config
+def _parse_month_arg(value):
+    return parse_month(value).strftime('%Y-%m')
+
+
+# Function to dispatch configure, tick, and status actions from CLI or pythonw scheduler
 def main():
     p = argparse.ArgumentParser(description='Kendali status simulasi ETL bulanan.')
     p.add_argument('action', choices=('configure', 'tick', 'status'))
     p.add_argument('--mode', choices=('rotate', 'latest', 'custom'), default='rotate')
-    p.add_argument('--month', type=lambda x: parse_month(x).strftime('%Y-%m'))
+    p.add_argument('--month', type=_parse_month_arg)
     a = p.parse_args()
     if a.action == 'configure':
-        print(json.dumps(configure(a.mode, a.month), indent=2)); return 0
+        print(json.dumps(configure(a.mode, a.month), indent=2))
+        return 0
     if a.action == 'status':
-        print(json.dumps({'configuration': load(CONFIG), 'state': load(STATE)}, indent=2)); return 0
+        print(json.dumps({'configuration': load(CONFIG), 'state': load(STATE)}, indent=2))
+        return 0
     try:
         # pythonw has no stdout; retain CLI output locally, never secrets.
         with tick_lock(), (DIRECTORY / 'runner.log').open('a', encoding='utf-8') as output, redirect_stdout(output), redirect_stderr(output):
             return tick()
     except OSError as exc:
-        log({'event': 'skipped_or_unavailable', 'error': type(exc).__name__}); return 1
-    except Exception as exc:  # noqa: BLE001 -- unattended runner records only a safe class name.
-        log({'event': 'error', 'error': type(exc).__name__}); return 1
+        log({'event': 'skipped_or_unavailable', 'error': type(exc).__name__})
+        return 1
+    except (ValueError, httpx.HTTPError, RuntimeError) as exc:
+        log({'event': 'error', 'error': type(exc).__name__})
+        return 1
 
 
 if __name__ == '__main__':

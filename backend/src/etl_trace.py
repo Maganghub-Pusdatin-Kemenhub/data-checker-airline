@@ -1,75 +1,102 @@
-"""Complete opt-in ETL action tracing; never a dashboard data source.
-
-Loops over in-memory rows are one action with counts; SQL batches are individual
-spans. Nested durations overlap: use self_ms, never sum inclusive durations.
-"""
+from collections.abc import Generator, Sequence
 from contextlib import contextmanager
-from contextvars import ContextVar
+from contextvars import ContextVar, Token
 from datetime import datetime, timezone
-from functools import wraps
-import json
 import hashlib
+import json
 from pathlib import Path
 import time
+from types import TracebackType
+from typing import Any, IO, TypedDict
 from uuid import uuid4
 
-_current = ContextVar('etl_trace', default=None)
-_stack = ContextVar('etl_spans', default=())
+
+# --- CONTEXT & TIMESTAMP HELPERS ---
+
+class _SpanItem(TypedDict):
+    id: str
+    children_ns: int
 
 
-def utc():
+_current: ContextVar["Trace | None"] = ContextVar("etl_trace", default=None)
+_stack: ContextVar[tuple[_SpanItem, ...]] = ContextVar("etl_spans", default=())
+
+
+# Function to return current UTC timestamp in ISO-8601 format, because spans record wall-clock boundaries
+def utc() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-class Trace:
-    def __init__(self, directory, month, trace_id=None, process='worker'):
-        self.trace_id = trace_id or str(uuid4())
-        self.month, self.process, self.run_id = str(month)[:7], process, None
-        self.directory = Path(directory)
-        self.events = self.logging_ns = 0
+# --- TRACE & SPAN WRITER ---
 
-    def __enter__(self):
+class Trace:
+
+    # Function to initialize trace metadata and output directory, because JSONL logs are opened on enter
+    def __init__(self, directory: str | Path, month: object, trace_id: str | None = None, process: str = "worker") -> None:
+        self.trace_id = trace_id or str(uuid4())
+        self.month = str(month)[:7]
+        self.process = process
+        self.run_id: str | None = None
+        self.exit_code: int = 0
+        self.directory = Path(directory)
+        self.events = 0
+        self.logging_ns = 0
+        self.path: Path
+        self.file: IO[str]
+        self.token: Token[Trace | None]
+        self.started: int = 0
+        self.started_utc: str = ""
+
+    # Function to open a unique trace JSONL file and activate contextvar state, because traces never overwrite
+    def __enter__(self) -> "Trace":
         self.directory.mkdir(parents=True, exist_ok=True)
-        suffix = '' if self.process == 'worker' else '-' + self.process
-        self.path = self.directory / f'{self.trace_id}{suffix}.jsonl'
-        self.file = self.path.open('x', encoding='utf-8', buffering=1)
+        suffix = "" if self.process == "worker" else "-" + self.process
+        self.path = self.directory / f"{self.trace_id}{suffix}.jsonl"
+        self.file = self.path.open("x", encoding="utf-8", buffering=1)  # line-buffered exclusive create
         self.token = _current.set(self)
         self.started = time.perf_counter_ns()
         self.started_utc = utc()
         return self
 
-    def emit(self, event):
+    # Function to append one JSONL event while tracking logging overhead, because self_ms excludes trace I/O
+    def emit(self, event: dict[str, Any]) -> None:
         before = time.perf_counter_ns()
         event.update(trace_id=self.trace_id, run_id=self.run_id, month=self.month, process=self.process)
-        self.file.write(json.dumps(event, ensure_ascii=False, allow_nan=False) + '\n')
+        self.file.write(json.dumps(event, ensure_ascii=False, allow_nan=False) + "\n")
         self.events += 1
         self.logging_ns += time.perf_counter_ns() - before
 
-    def __exit__(self, kind, exc, tb):
+    # Function to write the summary trace.complete event and close the handle, because exits must reset contextvars
+    def __exit__(self, kind: type[BaseException] | None, exc: BaseException | None, tb: TracebackType | None) -> None:
         try:
-            self.emit(dict(operation='trace.complete', span_id=str(uuid4()), parent_span_id=None,
-                           started_at_utc=self.started_utc, finished_at_utc=utc(),
-                           duration_ms=(time.perf_counter_ns()-self.started)/1e6,
-                           status='error' if kind or getattr(self, 'exit_code', 0) else 'ok', error=kind.__name__ if kind else None,
-                           events=self.events, logging_ms=self.logging_ns/1e6,
-                           boundary='through connection cleanup; excludes final event write and log close'))
+            self.emit(dict(
+                operation="trace.complete", span_id=str(uuid4()), parent_span_id=None,
+                started_at_utc=self.started_utc, finished_at_utc=utc(),
+                duration_ms=(time.perf_counter_ns() - self.started) / 1e6,
+                status="error" if kind or getattr(self, "exit_code", 0) else "ok",
+                error=kind.__name__ if kind else None,
+                events=self.events, logging_ms=self.logging_ns / 1e6,
+                boundary="through connection cleanup; excludes final event write and log close",
+            ))
         finally:
             _current.reset(self.token)
             self.file.close()
 
 
-def current():
+# Function to retrieve the active Trace context if any, because instrumentation is a no-op in un-traced runs
+def current() -> Trace | None:
     return _current.get()
 
 
+# Function to time an operation span and track exclusive self_ms, because nested spans subtract child time
 @contextmanager
-def span(operation, **counts):
+def span(operation: str, **counts: Any) -> Generator[dict[str, Any], None, None]:
     trace = current()
     if trace is None:
         yield counts
         return
     stack = _stack.get()
-    item = {'id': str(uuid4()), 'children_ns': 0}
+    item: _SpanItem = {"id": str(uuid4()), "children_ns": 0}
     token = _stack.set((*stack, item))
     started, wall, error = time.perf_counter_ns(), utc(), None
     try:
@@ -81,83 +108,93 @@ def span(operation, **counts):
         duration = time.perf_counter_ns() - started
         _stack.reset(token)
         if stack:
-            stack[-1]['children_ns'] += duration
-        trace.emit(dict(operation=operation, span_id=item['id'],
-                        parent_span_id=stack[-1]['id'] if stack else None,
-                        started_at_utc=wall, finished_at_utc=utc(), duration_ms=duration/1e6,
-                        self_ms=max(0, duration-item['children_ns'])/1e6,
-                        status='error' if error else 'ok', error=error, **counts))
+            stack[-1]["children_ns"] += duration  # deduct child duration from parent self_ms
+        trace.emit(dict(
+            operation=operation, span_id=item["id"],
+            parent_span_id=stack[-1]["id"] if stack else None,
+            started_at_utc=wall, finished_at_utc=utc(), duration_ms=duration / 1e6,
+            self_ms=max(0, duration - item["children_ns"]) / 1e6,
+            status="error" if error else "ok", error=error, **counts,
+        ))
 
 
-def action(operation):
-    def decorate(fn):
-        @wraps(fn)
-        def wrapped(*args, **kwargs):
-            with span(operation):
-                return fn(*args, **kwargs)
-        return wrapped
-    return decorate
-
+# --- TIMED MYSQL PROXIES ---
 
 class TimedCursor:
-    def __init__(self, cursor, connection):
-        self.cursor = cursor
-        self.connection = connection
+    # Omit SQL parameter values from spans so payloads and secrets stay out of trace logs.
 
-    def __getattr__(self, name):
+    # Function to wrap a raw DB cursor with span timing, because SQL timings must exclude secrets and params
+    def __init__(self, cursor: Any, conn: "TimedConnection") -> None:
+        self.cursor = cursor
+        self.connection = conn
+
+    # Function to delegate uninstrumented cursor attributes to the underlying driver cursor
+    def __getattr__(self, name: str) -> Any:
         return getattr(self.cursor, name)
 
-    def __enter__(self):
+    # Function to enter the underlying cursor context manager
+    def __enter__(self) -> "TimedCursor":
         self.cursor.__enter__()
         return self
 
-    def __exit__(self, *args):
-        with span('sql.cursor.close'):
+    # Function to time cursor exit and close, because driver cleanup can flush buffered results
+    def __exit__(self, *args: Any) -> Any:
+        with span("sql.cursor.close"):
             return self.cursor.__exit__(*args)
 
-    def execute(self, sql, params=()):
-        # Only statement kind and table names, never values or parameter strings.
+    # Function to execute one parameterized query under a hashed statement span, because raw params stay hidden
+    def execute(self, sql: str, params: Sequence[Any] = ()) -> Any:
         kind = sql.strip().split()[0].lower()
-        with span('sql.' + kind, statement_id=hashlib.sha256(sql.encode()).hexdigest()[:12]):
+        with span("sql." + kind, statement_id=hashlib.sha256(sql.encode()).hexdigest()[:12]):
             return self.cursor.execute(sql, params)
 
-    def executemany(self, sql, params):
-        table = sql.split()[2] if sql.upper().startswith('INSERT INTO ') else 'batch'
+    # Function to execute a batch insert under a counted batch span, because publish splits large tables
+    def executemany(self, sql: str, params: Sequence[Any]) -> Any:
+        table = sql.split()[2] if sql.upper().startswith("INSERT INTO ") else "batch"
         self.connection.batches += 1
-        with span('sql.insert.' + table, count=len(params), batch_no=self.connection.batches):
+        with span("sql.insert." + table, count=len(params), batch_no=self.connection.batches):
             return self.cursor.executemany(sql, params)
 
-    def fetchall(self):
-        with span('sql.fetchall') as info:
-            result = self.cursor.fetchall()
-            info['count'] = len(result)
+    # Function to fetch all cursor rows and log row count, because bulk reads dominate DB latency
+    def fetchall(self) -> list[Any]:
+        with span("sql.fetchall") as info:
+            result: list[Any] = self.cursor.fetchall()
+            info["count"] = len(result)
             return result
 
-    def fetchone(self):
-        with span('sql.fetchone'):
+    # Function to fetch one cursor row under a trace span
+    def fetchone(self) -> Any:
+        with span("sql.fetchone"):
             return self.cursor.fetchone()
 
 
 class TimedConnection:
-    def __init__(self, conn):
+
+    # Function to wrap a MySQL connection with batch counters and trace spans, because commits need clear latency tracking
+    def __init__(self, conn: Any) -> None:
         self.conn = conn
         self.batches = 0
 
-    def __getattr__(self, name):
+    # Function to delegate uninstrumented connection methods to the driver connection
+    def __getattr__(self, name: str) -> Any:
         return getattr(self.conn, name)
 
-    def cursor(self, *args, **kwargs):
-        with span('sql.cursor.open'):
+    # Function to open a TimedCursor around driver cursor creation
+    def cursor(self, *args: Any, **kwargs: Any) -> TimedCursor:
+        with span("sql.cursor.open"):
             return TimedCursor(self.conn.cursor(*args, **kwargs), self)
 
-    def commit(self):
-        with span('sql.commit', outcome_on_disconnect='unknown; inspect run_id before retry'):
+    # Function to commit the DB transaction under a timed span
+    def commit(self) -> Any:
+        with span("sql.commit", outcome_on_disconnect="unknown; inspect run_id before retry"):
             return self.conn.commit()
 
-    def rollback(self):
-        with span('sql.rollback'):
+    # Function to rollback the DB transaction under a timed span
+    def rollback(self) -> Any:
+        with span("sql.rollback"):
             return self.conn.rollback()
 
-    def close(self):
-        with span('sql.connection.close'):
+    # Function to close the DB connection under a timed span
+    def close(self) -> Any:
+        with span("sql.connection.close"):
             return self.conn.close()

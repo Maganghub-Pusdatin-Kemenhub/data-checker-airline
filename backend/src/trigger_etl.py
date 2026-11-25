@@ -1,16 +1,22 @@
-"""Start one ETL run over the private control API and poll its exact run ID."""
-
 import argparse
+from collections.abc import Callable, Sequence
 import math
 import time
+from typing import Any, cast
 from uuid import uuid4
 
-import config
 import httpx
+
+import config
 from worker import parse_month, parse_run_id
 
+# --- CONSTANTS & ARG PARSING ---
 
-def _positive_seconds(value):
+_VALID_STATUSES = {"running", "ingested", "published", "superseded", "failed"}
+
+
+# Function to validate positive finite CLI timeouts, because zero or NaN would break polling deadlines
+def _positive_seconds(value: str) -> float:
     try:
         seconds = float(value)
     except ValueError as exc:
@@ -20,12 +26,29 @@ def _positive_seconds(value):
     return seconds
 
 
-def _request_status(client, run_id, month, headers, timeout_seconds, *, stage="publication"):
+# --- HTTP POLLING & STARTUP HELPERS ---
+
+# Function to cap HTTP request timeouts by remaining run deadline, because callers must exit on budget
+def _remaining_request_timeout(deadline: float) -> float | None:
+    remaining = deadline - time.monotonic()
+    return None if remaining <= 0 else min(config.ETL_REQUEST_TIMEOUT_SECONDS, remaining)
+
+
+# Function to query run status from the ETL control API, because timeouts or 5xx responses may still leave a run active
+def _request_status(
+    client: Any,
+    run_id: str,
+    month: str,
+    headers: dict[str, str],
+    timeout_seconds: float,
+    *,
+    stage: str = "publication",
+) -> tuple[dict[str, Any] | None, str | None]:
     try:
-        options = {"headers": headers, "timeout": timeout_seconds}
         if stage == "ingest":
-            options["params"] = {"stage": "ingest"}
-        response = client.get(f"/runs/{run_id}", **options)
+            response = client.get(f"/runs/{run_id}", headers=headers, timeout=timeout_seconds, params={"stage": "ingest"})
+        else:
+            response = client.get(f"/runs/{run_id}", headers=headers, timeout=timeout_seconds)
     except httpx.RequestError:
         return None, "unreachable"
     if response.status_code == 404:
@@ -33,135 +56,141 @@ def _request_status(client, run_id, month, headers, timeout_seconds, *, stage="p
     if response.status_code != 200:
         return None, f"http-{response.status_code}"
     try:
-        status = response.json()
+        raw: Any = response.json()
     except ValueError:
         return None, "invalid-json"
-    if not isinstance(status, dict):
+    if not isinstance(raw, dict):
         return None, "invalid-json-shape"
+    status: dict[str, Any] = {str(k): v for k, v in cast(dict[Any, Any], raw).items()}
     if status.get("run_id") != run_id:
         return None, "run-id-mismatch"
     if status.get("month") != month:
         return None, "month-mismatch"
-    if status.get("status") not in {"running", "ingested", "published", "superseded", "failed"}:
+    if status.get("status") not in _VALID_STATUSES:
         return None, "unknown-status"
     if not isinstance(status.get("running"), bool):
         return None, "invalid-running-flag"
     return status, None
 
 
-def _remaining_request_timeout(deadline):
-    remaining = deadline - time.monotonic()
-    if remaining <= 0:
-        return None
-    return min(config.ETL_REQUEST_TIMEOUT_SECONDS, remaining)
+# Function to sleep up to one poll interval without overshooting the overall deadline
+def _sleep_poll(deadline: float) -> None:
+    time.sleep(min(config.ETL_POLL_INTERVAL_SECONDS, max(0.0, deadline - time.monotonic())))
 
 
-def execute(month, timeout_seconds=None, client_factory=httpx.Client, run_id=None, *, wait_for_publication=True):
+# Function to validate POST /runs acceptance payloads, because mismatched run_id or status indicates a broken server
+def _validate_start_response(response: Any, run_id: str, month: str) -> str | None:
+    try:
+        accepted: Any = response.json()
+    except ValueError:
+        accepted = None
+    if not isinstance(accepted, dict):
+        return "Layanan ETL mengembalikan respons yang tidak sah."
+    accepted_map = cast(dict[Any, Any], accepted)
+    if accepted_map.get("run_id") != run_id or accepted_map.get("month") != month:
+        return "Layanan ETL mengembalikan run_id atau bulan yang berbeda."
+    if accepted_map.get("status") not in _VALID_STATUSES:
+        return "Layanan ETL mengembalikan status yang tidak sah."
+    return None
+
+
+# Function to submit POST /runs and disambiguate transport/5xx/409 outcomes via GET /runs, because idempotency uses run_id
+def _start_attempt(
+    client: Any,
+    params: dict[str, str],
+    headers: dict[str, str],
+    deadline: float,
+    status_stage: str,
+) -> tuple[str, str | None]:
+    run_id, month = params["run_id"], params["month"]
+    request_timeout = _remaining_request_timeout(deadline)
+    if request_timeout is None:
+        return "timeout", None
+    try:
+        response = client.post("/runs", params=params, headers=headers, timeout=request_timeout)
+    except httpx.RequestError:
+        status_timeout = _remaining_request_timeout(deadline)
+        if status_timeout is None:
+            return "timeout", None
+        status, problem = _request_status(client, run_id, month, headers, status_timeout, stage=status_stage)
+        if status is not None:
+            return "polling", None
+        if problem in ("missing", "unreachable"):
+            return "retry", None
+        return "fail", f"Tidak dapat memastikan status run {run_id}: {problem}."
+
+    if response.status_code in (200, 202):
+        err = _validate_start_response(response, run_id, month)
+        return ("fail", err) if err else ("polling", None)
+    if response.status_code == 409:
+        status_timeout = _remaining_request_timeout(deadline)
+        if status_timeout is None:
+            return "timeout", None
+        status, problem = _request_status(client, run_id, month, headers, status_timeout, stage=status_stage)
+        if status is not None:
+            return "polling", None
+        if problem == "missing":
+            return "fail", f"Worker lain sedang berjalan; run {run_id} tidak dimasukkan ke antrean."
+        return "fail", f"Layanan ETL menolak run {run_id} (HTTP 409)."
+    if response.status_code >= 500:
+        status_timeout = _remaining_request_timeout(deadline)
+        if status_timeout is None:
+            return "timeout", None
+        status, problem = _request_status(client, run_id, month, headers, status_timeout, stage=status_stage)
+        if status is not None:
+            return "polling", None
+        if problem in ("missing", "unreachable"):
+            return "retry", None
+        return "fail", f"Tidak dapat memastikan status run {run_id}: {problem}."
+    return "fail", f"Layanan ETL menolak run {run_id} (HTTP {response.status_code})."
+
+
+# --- EXECUTION & ENTRYPOINT ---
+
+# Function to trigger one monthly ETL run over HTTP and wait until completion or failure, because CI/cron needs an exit code
+def execute(
+    month: str,
+    timeout_seconds: float | None = None,
+    client_factory: Callable[..., Any] = httpx.Client,
+    run_id: str | None = None,
+    *,
+    wait_for_publication: bool = True,
+) -> int:
     if not config.ETL_CONTROL_TOKEN:
         print("ETL_CONTROL_TOKEN belum dikonfigurasi.")
         return 2
     run_id = parse_run_id(run_id) if run_id else str(uuid4())
-    print(f"run_id={run_id}", flush=True)
+    print(f"run_id={run_id}", flush=True)  # emit run_id immediately so callers can trace timeouts
     deadline = time.monotonic() + (timeout_seconds or config.ETL_RUN_TIMEOUT_SECONDS)
     headers = {"Authorization": f"Bearer {config.ETL_CONTROL_TOKEN}"}
     params = {"month": month, "run_id": run_id}
-    status_options = {} if wait_for_publication else {"stage": "ingest"}
+    status_stage = "publication" if wait_for_publication else "ingest"
 
-    client_context = client_factory(
-        base_url=config.ETL_BASE_URL,
-        timeout=config.ETL_REQUEST_TIMEOUT_SECONDS,
-    )
-
-    with client_context as client:
+    # Loop between idempotent start attempts and status polling until terminal status or timeout.
+    with client_factory(base_url=config.ETL_BASE_URL, timeout=config.ETL_REQUEST_TIMEOUT_SECONDS) as client:
         needs_start = True
         while time.monotonic() < deadline:
-            request_timeout = _remaining_request_timeout(deadline)
-            if request_timeout is None:
-                break
             if needs_start:
-                try:
-                    response = client.post("/runs", params=params, headers=headers, timeout=request_timeout)
-                except httpx.RequestError:
-                    # The server may have committed the run before the reply was lost.
-                    status_timeout = _remaining_request_timeout(deadline)
-                    if status_timeout is None:
-                        break
-                    status, problem = _request_status(
-                        client, run_id, month, headers, status_timeout, **status_options,
-                    )
-                    if status is not None:
-                        needs_start = False
-                    elif problem not in ("missing", "unreachable"):
-                        print(f"Tidak dapat memastikan status run {run_id}: {problem}.")
-                        return 1
-                    else:
-                        time.sleep(min(config.ETL_POLL_INTERVAL_SECONDS, max(0, deadline - time.monotonic())))
-                        continue
-                else:
-                    if response.status_code in (200, 202):
-                        try:
-                            accepted = response.json()
-                        except ValueError:
-                            accepted = None
-                        if not isinstance(accepted, dict):
-                            print("Layanan ETL mengembalikan respons yang tidak sah.")
-                            return 1
-                        if accepted.get("run_id") != run_id or accepted.get("month") != month:
-                            print("Layanan ETL mengembalikan run_id atau bulan yang berbeda.")
-                            return 1
-                        if accepted.get("status") not in {"running", "ingested", "published", "superseded", "failed"}:
-                            print("Layanan ETL mengembalikan status yang tidak sah.")
-                            return 1
-                        needs_start = False
-                    elif response.status_code == 409:
-                        status_timeout = _remaining_request_timeout(deadline)
-                        if status_timeout is None:
-                            break
-                        status, problem = _request_status(
-                            client, run_id, month, headers, status_timeout, **status_options,
-                        )
-                        if status is not None:
-                            needs_start = False
-                        elif problem == "missing":
-                            print(f"Worker lain sedang berjalan; run {run_id} tidak dimasukkan ke antrean.")
-                            return 1
-                        else:
-                            print(f"Layanan ETL menolak run {run_id} (HTTP 409).")
-                            return 1
-                    elif response.status_code >= 500:
-                        status_timeout = _remaining_request_timeout(deadline)
-                        if status_timeout is None:
-                            break
-                        status, problem = _request_status(
-                            client, run_id, month, headers, status_timeout, **status_options,
-                        )
-                        if status is not None:
-                            needs_start = False
-                        elif problem in ("missing", "unreachable"):
-                            needs_start = True
-                            time.sleep(min(config.ETL_POLL_INTERVAL_SECONDS, max(0, deadline - time.monotonic())))
-                            continue
-                        else:
-                            print(f"Tidak dapat memastikan status run {run_id}: {problem}.")
-                            return 1
-                    else:
-                        print(f"Layanan ETL menolak run {run_id} (HTTP {response.status_code}).")
-                        return 1
+                outcome, msg = _start_attempt(client, params, headers, deadline, status_stage)
+                if outcome == "timeout":
+                    break
+                if outcome == "fail":
+                    print(msg)
+                    return 1
+                if outcome == "retry":
+                    _sleep_poll(deadline)
+                    continue
+                needs_start = False
 
             status_timeout = _remaining_request_timeout(deadline)
             if status_timeout is None:
                 break
-            status, problem = _request_status(
-                client, run_id, month, headers, status_timeout, **status_options,
-            )
+            status, problem = _request_status(client, run_id, month, headers, status_timeout, stage=status_stage)
             if status is not None:
                 state = status.get("status")
-                if state == "ingested":
-                    # A source receipt is not successful dashboard publication.
-                    needs_start = False
-                    if not wait_for_publication:
-                        print(f"Ingesti run {run_id} selesai; publikasi berjalan terpisah.")
-                        return 0
+                if state == "ingested" and not wait_for_publication:
+                    print(f"Ingesti run {run_id} selesai; publikasi berjalan terpisah.")
+                    return 0
                 if state in ("published", "superseded"):
                     print(f"Run {run_id} selesai dengan status {state}.")
                     return 0
@@ -172,19 +201,18 @@ def execute(month, timeout_seconds=None, client_factory=httpx.Client, run_id=Non
                     print(f"Status run {run_id} tidak dikenali: {state!r}.")
                     return 1
             elif problem == "missing":
-                # Re-submit the same UUID only. ETL service idempotency prevents a
-                # second run if the original POST was accepted but not yet visible.
-                needs_start = True
-            elif problem not in ("unreachable",):
+                needs_start = True  # Re-submit same UUID; control API idempotency avoids duplicates.
+            elif problem != "unreachable":
                 print(f"Tidak dapat membaca status run {run_id}: {problem}.")
                 return 1
-            time.sleep(min(config.ETL_POLL_INTERVAL_SECONDS, max(0, deadline - time.monotonic())))
+            _sleep_poll(deadline)
 
     print(f"Waktu tunggu habis; worker tidak dibatalkan. Periksa run_id {run_id}.")
     return 1
 
 
-def main(argv=None):
+# Function to parse CLI arguments and invoke execute(), because cron scripts launch trigger_etl as __main__
+def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Mulai dan pantau satu ETL bulanan melalui layanan ETL privat.")
     parser.add_argument("--month", required=True, type=parse_month)
     parser.add_argument("--timeout-seconds", type=_positive_seconds)

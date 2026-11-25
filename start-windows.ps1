@@ -287,8 +287,8 @@ function Ensure-MySqlSchemas {
     $null = Invoke-MySqlQuery -MySqlExe $mysqlExe -DefaultsFile $db1Ini -Sql "CREATE DATABASE IF NOT EXISTS airline_source CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;"
     $db1Count = [int](Invoke-MySqlQuery -MySqlExe $mysqlExe -DefaultsFile $db1Ini -Sql "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='airline_source' AND table_name IN ('source_runs', 'source_records');")
     if ($db1Count -lt 2) {
-        Write-Host "Applying source_schema.sql to DB1 (airline_source)..."
-        $null = Invoke-MySqlQuery -MySqlExe $mysqlExe -DefaultsFile $db1Ini -Sql "USE airline_source;`nSOURCE backend/src/db/source_schema.sql;"
+        Write-Host "Applying db1_source.sql to DB1 (airline_source)..."
+        $null = Invoke-MySqlQuery -MySqlExe $mysqlExe -DefaultsFile $db1Ini -Sql "USE airline_source;`nSOURCE backend/src/store/sql/split/db1_source.sql;"
     }
     $db1UsersSql = @"
 CREATE USER IF NOT EXISTS 'airline_ingest'@'127.0.0.1' IDENTIFIED BY 'demo_ingest';
@@ -304,13 +304,13 @@ FLUSH PRIVILEGES;
     $null = Invoke-MySqlQuery -MySqlExe $mysqlExe -DefaultsFile $db2Ini -Sql "CREATE DATABASE IF NOT EXISTS airline_dashboard CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;"
     $db2Count = [int](Invoke-MySqlQuery -MySqlExe $mysqlExe -DefaultsFile $db2Ini -Sql "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='airline_dashboard' AND table_name IN ('runs', 'flights', 'summaries');")
     if ($db2Count -lt 3) {
-        Write-Host "Applying dashboard_schema.sql to DB2 (airline_dashboard)..."
-        $null = Invoke-MySqlQuery -MySqlExe $mysqlExe -DefaultsFile $db2Ini -Sql "USE airline_dashboard;`nSOURCE backend/src/db/dashboard_schema.sql;"
+        Write-Host "Applying db2_dashboard.sql to DB2 (airline_dashboard)..."
+        $null = Invoke-MySqlQuery -MySqlExe $mysqlExe -DefaultsFile $db2Ini -Sql "USE airline_dashboard;`nSOURCE backend/src/store/sql/split/db2_dashboard.sql;"
     }
     $builderCount = [int](Invoke-MySqlQuery -MySqlExe $mysqlExe -DefaultsFile $db2Ini -Sql "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='airline_dashboard' AND table_name='builder_checkpoints';")
     if ($builderCount -lt 1) {
-        Write-Host "Applying builder_schema.sql to DB2 (airline_dashboard)..."
-        $null = Invoke-MySqlQuery -MySqlExe $mysqlExe -DefaultsFile $db2Ini -Sql "USE airline_dashboard;`nSOURCE backend/src/db/builder_schema.sql;"
+        Write-Host "Applying db2_builder.sql to DB2 (airline_dashboard)..."
+        $null = Invoke-MySqlQuery -MySqlExe $mysqlExe -DefaultsFile $db2Ini -Sql "USE airline_dashboard;`nSOURCE backend/src/store/sql/split/db2_builder.sql;"
     }
     $db2UsersSql = @"
 CREATE USER IF NOT EXISTS 'airline_dashboard_reader'@'127.0.0.1' IDENTIFIED BY 'demo_dashboard_reader';

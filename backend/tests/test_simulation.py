@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
-from db import read
+from store import read
 from fastapi.testclient import TestClient
 
 
@@ -18,7 +18,7 @@ def module(name):
 
 
 def test_derive_short_month_preserves_identity_offsets_and_source():
-    generate = module('generate_months')
+    generate = module('shift_export_months')
     second = int(datetime(2026, 8, 30, tzinfo=timezone.utc).timestamp())
     rows = [{'FLT_DATE': '2026-08-30T00:00:00.000', 'id': '403.ZX1.' + str(second),
              'ref_id': str((second + 86400) * 1000), 'PASSANGER': 4},
@@ -34,6 +34,15 @@ def test_derive_short_month_preserves_identity_offsets_and_source():
     assert generate.derive(rows, '2026-06') == june
     with pytest.raises(ValueError, match='tidak dikenali'):
         generate.derive([{**rows[0], 'id': 'unknown'}], '2026-06')
+
+
+def test_shift_export_months_works_across_years():
+    shift = module('shift_export_months')
+    jan_ts = int(datetime(2025, 1, 31, tzinfo=timezone.utc).timestamp())
+    rows = [{'FLT_DATE': '2025-01-31T00:00:00.000', 'id': '403.ZX1.' + str(jan_ts), 'ref_id': (jan_ts + 60) * 1000}]
+    assert shift._prior_months('2025-01', 2) == ('2024-11', '2024-12')
+    dec = shift.derive(rows, '2024-12')
+    assert len(dec) == 1 and dec[0]['FLT_DATE'] == '2024-12-31T00:00:00.000'
 
 
 @pytest.fixture
@@ -121,7 +130,7 @@ def test_split_schedule_advances_on_ingest_without_waiting_for_publication(simul
 
 def test_replaced_result_is_410_for_all_payload_routes(monkeypatch):
     from api.app import app
-    from services import report_service
+    from api import reports as report_service
     def replaced(*args, **kwargs):
         raise read.ReplacedReport('Hasil diganti.')
     for name in ('overview', 'findings', 'flight'):
@@ -137,7 +146,7 @@ def test_replaced_result_is_410_for_all_payload_routes(monkeypatch):
 
 
 def test_backup_tables_for_role_includes_legacy_db2_detail_tables_when_present(monkeypatch):
-    backup = module('backup_simulation')
+    backup = module('verify_mysql_backup')
     existing_sets = [
         [('runs',), ('flights',), ('flags',), ('nationality_entries',), ('summaries',), ('builder_checkpoints',)],
         [('runs',), ('flights',), ('summaries',), ('builder_checkpoints',)],

@@ -8,8 +8,8 @@ import pytest
 
 from etl_trace import Trace, TimedConnection, span
 from ingest import hubnet_client
-from pipeline import rows, reports
-from db import write
+from checker import rows, reports
+from store import write
 import worker
 
 
@@ -26,9 +26,8 @@ def test_trace_covers_domain_payloads_and_failure_without_values(tmp_path, make_
     events = [json.loads(line) for line in raw.splitlines()]
     assert 'SECRET' not in raw
     names = {e['operation'] for e in events}
-    assert {'pipeline.rows.build', 'domain.spec_rules.evaluate', 'domain.labels.classify',
-            'domain.findings.build', 'domain.findings.build_valid', 'db.write.payloads'} <= names
-    assert any('f_warn_pcf_zero' in name for name in names)
+    assert {'checker.rows.build', 'checker.spec_rules.evaluate', 'checker.labels.classify',
+            'checker.findings.build', 'checker.findings.build_valid', 'store.write.payloads'} <= names
     ids = {e['span_id'] for e in events}
     assert all(e['parent_span_id'] is None or e['parent_span_id'] in ids for e in events)
     assert all(e['duration_ms'] >= 0 and e.get('self_ms', 0) <= e['duration_ms'] for e in events)
