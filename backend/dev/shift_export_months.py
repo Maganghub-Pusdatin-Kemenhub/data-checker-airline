@@ -77,7 +77,7 @@ def generate(source, directory, replace=False, targets=None):
     outputs = []
     for month in months:
         rows = derive(records, month)
-        path = directory / ('simulation_' + month + '.json')
+        path = directory / ('hubnet_' + month + '.json')
         content = (json.dumps(rows, ensure_ascii=False, separators=(',', ':')) + '\n').encode('utf-8')
         if path.exists() and path.read_bytes() != content and not replace:
             raise ValueError('Keluaran berbeda sudah ada. Gunakan --replace secara eksplisit: ' + str(path))
@@ -97,6 +97,7 @@ def main():
     p.add_argument('--targets', nargs='+', help='Daftar bulan target YYYY-MM (default: 2 bulan sebelum sumber).')
     p.add_argument('--replace', action='store_true')
     a = p.parse_args()
+    config.ensure_standard_export_name(a.source.parent)
     generate(a.source, a.output_dir, a.replace, a.targets)
 
 

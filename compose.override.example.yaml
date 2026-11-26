@@ -1,0 +1,22 @@
+# Salin berkas ini menjadi `compose.override.yaml` untuk memakai data JSON lokal
+# di folder `backend/data/` (tidak ikut ter-commit ke Git).
+# Docker Compose otomatis membaca `compose.override.yaml` saat `docker compose up`.
+services:
+  fake-hubnet:
+    command:
+      - python
+      - backend/dev/fake_hubnet.py
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8100"
+      # Sesuaikan pasangan YYYY-MM=/demo/data/hubnet_YYYY-MM.json dengan berkas di backend/data/
+      - --month-file
+      - 2026-06=/demo/data/hubnet_2026-06.json
+      - --month-file
+      - 2026-07=/demo/data/hubnet_2026-07.json
+      - --month-file
+      - 2026-08=/demo/data/hubnet_2026-08.json
+    volumes:
+      # Sementara tanpa :ro untuk aturan migrasi otomatis 202508 -> hubnet_2026-08.json (kembalikan ke :ro saat aturan ini dihapus)
+      - ./backend/data:/demo/data

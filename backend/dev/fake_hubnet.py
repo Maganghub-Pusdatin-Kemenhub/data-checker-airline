@@ -29,7 +29,7 @@ app = FastAPI(title="Simulator HUBNET (pengembangan)", version="0.1")
 security = HTTPBasic(auto_error=False)
 _state = {"scenario": os.environ.get("FAKE_HUBNET_SCENARIO", "ok")}
 
-# The known export month is explicit. Filename 202508 is not a month detector.
+# Explicit default export month; filename does not auto-detect months.
 MONTH_FILES = {"2026-08": config.DATA_FILE}
 
 
@@ -247,10 +247,14 @@ def main():
                 parse_month(month)
             except argparse.ArgumentTypeError as exc:
                 parser.error(str(exc))
-            if not separator or month in MONTH_FILES or not Path(path).is_file():
+            if not separator or month in MONTH_FILES:
+                parser.error("Pemetaan ganda atau berkas tidak tersedia.")
+            config.ensure_standard_export_name(Path(path).parent)
+            if not Path(path).is_file():
                 parser.error("Pemetaan ganda atau berkas tidak tersedia.")
             MONTH_FILES[month] = Path(path)
     for path in MONTH_FILES.values():
+        config.ensure_standard_export_name(path.parent)
         if not path.is_file():
             parser.error("Berkas sumber bulanan tidak tersedia.")
     if args.scenario:

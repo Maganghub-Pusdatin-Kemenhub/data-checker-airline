@@ -38,8 +38,8 @@ _READ_ERRORS: tuple[tuple[type[Exception], int, str | None, str | None], ...] = 
     (read.ReplacedReport, 410, "RESULT_REPLACED", None),
     (read.MissingReport, 404, None, None),
     (read.InvalidQuery, 422, None, "Parameter tidak sah; periksa bulan dan versi."),
-    (mysql.connector.Error, 503, None, "MySQL tidak tersedia. Tidak ada sumber pengganti."),
-    (errors.DatabaseConfigurationError, 503, None, "Konfigurasi MySQL belum lengkap."),
+    (mysql.connector.Error, 503, None, "Layanan data sedang tidak tersedia. Silakan coba beberapa saat lagi."),
+    (errors.DatabaseConfigurationError, 503, None, "Layanan data belum siap digunakan. Silakan hubungi administrator."),
 )
 
 _ETL_ERROR_MAP = {

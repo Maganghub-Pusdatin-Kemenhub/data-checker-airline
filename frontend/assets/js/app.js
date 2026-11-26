@@ -1099,17 +1099,16 @@ async function loadData(month = activeMonth, runId = null, refreshCatalog = fals
       if (token !== overviewToken) return false;
       setSimulationMode(catalog.simulation_mode === true);
       month = month || catalog.default_month;
-      const list = document.getElementById('publishedMonths');
       const months = Array.isArray(catalog.months) ? catalog.months : [];
-      if (list) list.replaceChildren(...months.map(item => {
-        const option = document.createElement('option'); option.value = item.month; return option;
-      }));
+      publishedMonthValues = months.map(item => item.month).filter(Boolean);
+      renderMonthDropdown();
     }
     if (token !== overviewToken) return false;
     activeMonth = month;
     if (choosingInitialMonth) runButton.disabled = false;
     if (!month) return false;
     document.getElementById('dataMonth').value = month;
+    syncDateDisplays();
     activeDates = monthBounds(month);
     setMonthBounds(month);
     const params = new URLSearchParams({ month });
@@ -1441,7 +1440,7 @@ function tampilkanDataKosong() {
       banner.textContent = `Data maskapai ${PAGE_AIRLINE} belum tersedia untuk bulan yang dipilih.`;
     } else {
       const link = document.createElement('a');
-      link.href = 'mode.html';
+      link.href = 'index.html';
       link.className = 'font-semibold underline';
       link.textContent = 'Pilih maskapai';
       banner.replaceChildren(link, ' untuk membuka dashboard.');
@@ -1451,10 +1450,10 @@ function tampilkanDataKosong() {
   renderAirlineDetail();
   if (window.airlineScoreRefresh) window.airlineScoreRefresh();
   const findings = document.getElementById('findings');
-  if (findings) findings.innerHTML = '<tr><td colspan="6" class="py-4 text-center text-sm">Data tidak tersedia dari API.</td></tr>';
-  setText('findingCount', 'Data tidak tersedia dari API.');
-  setText('analysisText', 'Data tidak tersedia dari API.');
-  setText('insightText', 'Data tidak tersedia dari API.');
+  if (findings) findings.innerHTML = '<tr><td colspan="6" class="py-4 text-center text-sm">Data belum tersedia.</td></tr>';
+  setText('findingCount', 'Data belum tersedia.');
+  setText('analysisText', 'Data belum tersedia.');
+  setText('insightText', 'Data belum tersedia.');
 }
 
 // --- Start: load the live API only ---
@@ -1917,26 +1916,147 @@ function renderPesanMaskapai(row, kode) {
 const dateTrigger = document.getElementById("datePickerTrigger");
 const datePopup = document.getElementById("datePickerPopup");
 const dateLabel = document.getElementById("dateRangeLabel");
+const monthPickerWrap = document.getElementById("monthPickerWrap");
+const dataMonthTrigger = document.getElementById("dataMonthTrigger");
+const monthDropdown = document.getElementById("monthDropdown");
+const dataMonthInput = document.getElementById("dataMonth");
 const startDate = document.getElementById("startDate");
 const endDate = document.getElementById("endDate");
+const dataMonthDisplay = document.getElementById("dataMonthDisplay");
+const startDateDisplay = document.getElementById("startDateDisplay");
+const endDateDisplay = document.getElementById("endDateDisplay");
 
 const periodOptions = document.querySelectorAll(".period-option");
 const dateHint = document.getElementById("datePickerHint");
 
 let selectedPeriod = "Bulan";
 let appliedPeriod = "Bulan";
+let publishedMonthValues = [];
 
 let previousDates = {
   start: startDate.value,
   end: endDate.value,
-  month: document.getElementById('dataMonth').value
+  month: dataMonthInput.value
 };
+
+const INDO_MONTH_FORMATTER = new Intl.DateTimeFormat("id-ID", {
+  month: "long",
+  year: "numeric"
+});
+
+function formatMonthIndo(value) {
+  if (!value) return "Pilih bulan";
+  const [year, month] = value.split("-").map(Number);
+  if (!year || !month) return value;
+  return INDO_MONTH_FORMATTER.format(new Date(year, month - 1, 1));
+}
 
 function formatDate(value) {
   if (!value) return "";
   const [year, month, day] = value.split("-");
   return `${day}/${month}/${year}`;
 }
+
+function syncDateDisplays() {
+  if (dataMonthDisplay) dataMonthDisplay.textContent = formatMonthIndo(dataMonthInput?.value);
+  if (startDateDisplay) startDateDisplay.textContent = startDate.value ? formatDate(startDate.value) : "Pilih tanggal";
+  if (endDateDisplay) endDateDisplay.textContent = endDate.value ? formatDate(endDate.value) : "Pilih tanggal";
+}
+
+function closeMonthDropdown() {
+  monthDropdown?.classList.add("hidden");
+  dataMonthTrigger?.setAttribute("aria-expanded", "false");
+}
+
+function renderMonthDropdown() {
+  if (!monthDropdown) return;
+  const items = [];
+  for (const month of publishedMonthValues) {
+    const active = dataMonthInput?.value === month;
+    const option = document.createElement("button");
+    option.type = "button";
+    option.setAttribute("role", "option");
+    option.setAttribute("aria-selected", String(active));
+    option.className = `flex w-full cursor-pointer items-center justify-between px-3 py-2 text-left text-sm transition ${
+      active
+        ? "bg-blue-50 font-semibold text-blue-700"
+        : "text-navy hover:bg-blue-50 hover:text-blue-700"
+    }`;
+    option.textContent = formatMonthIndo(month);
+    option.addEventListener("click", () => {
+      dataMonthInput.value = month;
+      setMonthBounds(month);
+      setActivePeriod(selectedPeriod);
+      syncDateDisplays();
+      closeMonthDropdown();
+    });
+    items.push(option);
+  }
+  const otherBtn = document.createElement("button");
+  otherBtn.type = "button";
+  otherBtn.className = `w-full cursor-pointer px-3 py-2 text-left text-sm text-slate-600 transition hover:bg-blue-50 hover:text-blue-700 ${
+    items.length ? "border-t border-gray-100" : ""
+  }`;
+  otherBtn.textContent = "Pilih bulan lain...";
+  otherBtn.addEventListener("click", () => {
+    closeMonthDropdown();
+    try {
+      dataMonthInput?.showPicker?.();
+    } catch {
+      dataMonthInput?.click();
+    }
+  });
+  items.push(otherBtn);
+  monthDropdown.replaceChildren(...items);
+}
+
+dataMonthTrigger?.addEventListener("click", () => {
+  const opening = monthDropdown?.classList.contains("hidden");
+  if (!opening) {
+    closeMonthDropdown();
+    return;
+  }
+  renderMonthDropdown();
+  monthDropdown.classList.remove("hidden");
+  dataMonthTrigger.setAttribute("aria-expanded", "true");
+});
+
+document.addEventListener("click", event => {
+  if (!monthPickerWrap?.contains(event.target)) {
+    closeMonthDropdown();
+  }
+});
+
+function bindCardPickerOpen(input) {
+  if (!input) return;
+  let isOpen = false;
+  input.addEventListener("click", event => {
+    if (isOpen) {
+      event.preventDefault();
+      isOpen = false;
+      return;
+    }
+    try {
+      if (input.showPicker) {
+        input.showPicker();
+        isOpen = true;
+      }
+    } catch {
+      isOpen = false;
+    }
+  });
+  input.addEventListener("change", () => { isOpen = false; });
+  document.addEventListener("pointerdown", event => {
+    if (!input.parentElement?.contains(event.target)) isOpen = false;
+  });
+  document.addEventListener("keydown", event => {
+    if (event.key === "Escape") isOpen = false;
+  });
+}
+
+bindCardPickerOpen(startDate);
+bindCardPickerOpen(endDate);
+syncDateDisplays();
 
 function updateDateLabel() {
   if (startDate.value && endDate.value) {
@@ -1956,15 +2076,23 @@ function setActivePeriod(period) {
     const active = button.dataset.period === period;
 
     button.classList.toggle("bg-navy", active);
+    button.classList.toggle("border-navy", active);
     button.classList.toggle("text-white", active);
     button.classList.toggle("bg-white", !active);
+    button.classList.toggle("border-gray-200", !active);
+    button.classList.toggle("text-navy", !active);
+    button.classList.toggle("hover:border-blue-400", !active);
+    button.classList.toggle("hover:bg-blue-50/50", !active);
     button.setAttribute("aria-pressed", String(active));
   });
 
   const start = new Date(startDate.value + "T12:00:00");
   const end = new Date(startDate.value + "T12:00:00");
 
-  if (!startDate.value) return;
+  if (!startDate.value) {
+    syncDateDisplays();
+    return;
+  }
 
   if (period === "Hari") {
     endDate.value = startDate.value;
@@ -1982,7 +2110,7 @@ function setActivePeriod(period) {
     startDate.value = toLocalISODate(start);
     endDate.value = toLocalISODate(end);
 
-    const bounds = monthBounds(document.getElementById('dataMonth').value);
+    const bounds = monthBounds(dataMonthInput.value);
     startDate.value = startDate.value < bounds.start ? bounds.start : startDate.value;
     endDate.value = endDate.value > bounds.end ? bounds.end : endDate.value;
     dateHint.textContent = 'Minggu dibatasi bulan terpilih: ' + formatDate(startDate.value) + ' - ' + formatDate(endDate.value);
@@ -1997,6 +2125,8 @@ function setActivePeriod(period) {
 
     dateHint.textContent = "Pilih satu bulan kalender.";
   }
+
+  syncDateDisplays();
 }
 
 function toLocalISODate(date) {
@@ -2017,11 +2147,12 @@ dateTrigger.addEventListener("click", () => {
   previousDates = {
     start: startDate.value,
     end: endDate.value,
-    month: document.getElementById('dataMonth').value
+    month: dataMonthInput.value
   };
 
   setActivePeriod(appliedPeriod);
   startDate.value = previousDates.start; endDate.value = previousDates.end;
+  syncDateDisplays();
   datePopup.classList.remove("hidden");
   dateTrigger.setAttribute("aria-expanded", "true");
 });
@@ -2030,10 +2161,12 @@ document.getElementById("closeDatePicker").addEventListener("click", closePopup)
 document.getElementById("cancelDatePicker").addEventListener("click", closePopup);
 
 function closePopup() {
+  closeMonthDropdown();
   startDate.value = previousDates.start;
   endDate.value = previousDates.end;
-  document.getElementById('dataMonth').value = previousDates.month;
+  dataMonthInput.value = previousDates.month;
   if (previousDates.month) setMonthBounds(previousDates.month, false);
+  syncDateDisplays();
 
   datePopup.classList.add("hidden");
   dateTrigger.setAttribute("aria-expanded", "false");
@@ -2053,6 +2186,7 @@ startDate.addEventListener("change", () => {
   if (selectedPeriod === "Mingguan" || selectedPeriod === "Bulan") {
     setActivePeriod(selectedPeriod);
   }
+  syncDateDisplays();
 });
 
 endDate.addEventListener("change", () => {
@@ -2060,6 +2194,7 @@ endDate.addEventListener("change", () => {
   if (selectedPeriod === "Hari") {
     startDate.value = endDate.value;
   }
+  syncDateDisplays();
 });
 
 document.getElementById("applyDatePicker").addEventListener("click", async () => {
@@ -2632,9 +2767,11 @@ function setMonthBounds(month, reset = true) {
   startDate.min = endDate.min = bounds.start;
   startDate.max = endDate.max = bounds.end;
   if (reset) { startDate.value = bounds.start; endDate.value = bounds.end; }
+  syncDateDisplays();
 }
-document.getElementById('dataMonth').addEventListener('change', event => {
+dataMonthInput.addEventListener('change', event => {
   if (event.target.value) { setMonthBounds(event.target.value); setActivePeriod(selectedPeriod); }
+  syncDateDisplays();
 });
 
 function findingMarkup(f, i) {

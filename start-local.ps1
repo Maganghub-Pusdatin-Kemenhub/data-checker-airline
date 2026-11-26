@@ -5,7 +5,7 @@ param(
     [ValidateRange(1, 65535)][int]$EtlPort = 8001,
     [ValidateRange(1, 65535)][int]$FrontendPort = 8080,
     [ValidateRange(5, 180)][int]$StartupTimeoutSeconds = 30,
-    [string[]]$MonthFile = @("2026-08=backend/data/dummy_passanger_airlines_export_202508.json")
+    [string[]]$MonthFile = @("2026-08=backend/data/hubnet_2026-08.json")
 )
 
 Set-StrictMode -Version 2.0
@@ -126,6 +126,21 @@ try {
         throw "backend/.env is missing. Copy backend/.env.example and configure it first."
     }
     if ($MonthFile.Count -eq 0) { throw "Pass at least one explicit -MonthFile YYYY-MM=PATH mapping." }
+    $dataDir = Join-Path $repoRoot "backend\data"
+    $legacyExportPath = Join-Path $dataDir "dummy_passanger_airlines_export_202508.json"
+    $standardExportPath = Join-Path $dataDir "hubnet_2026-08.json"
+    if ((Test-Path -LiteralPath $legacyExportPath -PathType Leaf) -and -not (Test-Path -LiteralPath $standardExportPath -PathType Leaf)) {
+        Copy-Item -LiteralPath $legacyExportPath -Destination $standardExportPath
+        Write-Host "Migrasi nama ekspor: menyalin dummy_passanger_airlines_export_202508.json ke hubnet_2026-08.json"
+    }
+    foreach ($legacySim in (Get-ChildItem -LiteralPath $dataDir -Filter "simulation_*.json" -File -ErrorAction SilentlyContinue)) {
+        $standardSimName = "hubnet_" + $legacySim.Name.Substring("simulation_".Length)
+        $standardSimPath = Join-Path $dataDir $standardSimName
+        if (-not (Test-Path -LiteralPath $standardSimPath -PathType Leaf)) {
+            Copy-Item -LiteralPath $legacySim.FullName -Destination $standardSimPath
+            Write-Host "Migrasi nama ekspor: menyalin $($legacySim.Name) ke $standardSimName"
+        }
+    }
     foreach ($mapping in $MonthFile) {
         $separator = $mapping.IndexOf("=")
         if ($separator -lt 1 -or $separator -eq ($mapping.Length - 1)) {

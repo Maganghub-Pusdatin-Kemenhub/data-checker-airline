@@ -57,9 +57,10 @@ def tick_lock():
 
 # Function to validate month source files and write scheduler configuration, because tick mode reads fixed sources
 def configure(mode, custom=None):
+    config.ensure_standard_export_name(config.DATA_FILE.parent)
     mappings = {
-        '2026-06': config.BACKEND_DIR / 'data' / 'simulation_2026-06.json',
-        '2026-07': config.BACKEND_DIR / 'data' / 'simulation_2026-07.json',
+        '2026-06': config.BACKEND_DIR / 'data' / 'hubnet_2026-06.json',
+        '2026-07': config.BACKEND_DIR / 'data' / 'hubnet_2026-07.json',
         '2026-08': config.DATA_FILE,
     }
     old = load(CONFIG, {})

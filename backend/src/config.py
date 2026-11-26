@@ -2,6 +2,7 @@ from datetime import date, datetime
 import math
 import os
 from pathlib import Path
+import shutil
 from uuid import UUID
 
 SRC_DIR = Path(__file__).resolve().parent
@@ -99,7 +100,38 @@ def parse_run_id(value: object) -> str:
 
 # --- RUNTIME SETTINGS ---
 
-DATA_FILE = Path(os.environ.get("DATA_FILE") or BACKEND_DIR / "data" / "dummy_passanger_airlines_export_202508.json")
+DATA_DIR = BACKEND_DIR / "data"
+LEGACY_EXPORT_202508_NAME = "dummy_passanger_airlines_export_202508.json"
+STANDARD_EXPORT_2026_08_NAME = "hubnet_2026-08.json"
+
+
+# Function to copy legacy 202508 and simulation_* exports to hubnet_YYYY-MM.json, because teammates may still have old names
+def ensure_standard_export_name(data_dir: Path | None = None) -> list[Path]:
+    target_dir = data_dir or DATA_DIR
+    if not target_dir.is_dir():
+        return []
+
+    pairs = [(target_dir / LEGACY_EXPORT_202508_NAME, target_dir / STANDARD_EXPORT_2026_08_NAME)]
+    for legacy_sim in sorted(target_dir.glob("simulation_*.json")):
+        standard_name = "hubnet_" + legacy_sim.name.removeprefix("simulation_")
+        pairs.append((legacy_sim, target_dir / standard_name))
+
+    copied: list[Path] = []
+    for legacy_path, standard_path in pairs:
+        if standard_path.is_file() or not legacy_path.is_file():
+            continue                              # keep existing standardized files and ignore missing sources
+        try:
+            shutil.copy2(legacy_path, standard_path)   # keep the legacy file intact while standardizing the name
+        except OSError as exc:
+            print(f"Warning: gagal menyalin {legacy_path} ke {standard_path}: {exc}")
+            continue
+        print(f"Migrasi nama ekspor: menyalin {legacy_path.name} ke {standard_path.name}")
+        copied.append(standard_path)
+
+    return copied
+
+
+DATA_FILE = Path(os.environ.get("DATA_FILE") or DATA_DIR / STANDARD_EXPORT_2026_08_NAME)
 RESULTS_DIR = Path(os.environ.get("RESULTS_DIR") or BACKEND_DIR / "results")
 SCHEMA_VERSION = 5
 
