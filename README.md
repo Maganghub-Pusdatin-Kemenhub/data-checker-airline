@@ -95,12 +95,15 @@ flowchart LR
 Pilih satu dari tiga opsi di bawah (**Opsi A**, **Opsi B**, atau **Opsi C**). Jalankan seluruh perintah memakai **Windows PowerShell**.
 
 > **Catatan:** Seluruh contoh memakai `2026-08` karena hanya periode itu yang tersedia pada data sampel bawaan.
+> **Penting:** Jangan jalankan **Opsi A (Docker)** bersamaan dengan **Opsi B/C (Windows)** — keduanya memakai port yang sama (`3307`, `3308`, `8000`, `8080`). Hentikan salah satunya lebih dulu (`docker compose stop` atau `Ctrl+C`).
 
 ### Opsi A: Docker
 
 Prasyarat: [Git](https://git-scm.com/install/windows) dan [Docker Desktop](https://docs.docker.com/desktop/setup/install/windows-install/) (Linux containers, Compose 2.23.1+).
 
-1. Clone repo proyek dan masuk ke folder proyek.
+> **Catatan:** Mode Docker **tidak membaca `backend/.env`** (berkas itu khusus untuk Opsi B/C di host Windows). Konfigurasi environment Docker berada di `compose.yaml` (untuk Demo) atau `.env.prod` (untuk Produksi).
+
+1. Clone repo proyek.
 
    ```powershell
    git clone https://github.com/Maganghub-Pusdatin-Kemenhub/data-checker-airline.git
@@ -116,31 +119,138 @@ Prasyarat: [Git](https://git-scm.com/install/windows) dan [Docker Desktop](https
 
    Hasil: Prompt terminal berakhir di `data-checker-airline>`.
 
-3. Build image dan nyalakan semua container.
+Setelah langkah 2, pilih **salah satu** (**Opsi A.1** atau **Opsi A.2**) — jangan jalankan keduanya:
+
+| Opsi | Berkas Compose & Env | Sumber Data & Database |
+| --- | --- | --- |
+| **Opsi A.1 — Mode Lokal (PoC / Demo)** | `compose.yaml` *(+ `compose.override.yaml` untuk Demo data penuh)* | `fake-hubnet` (`sample_records.json` untuk PoC, atau `backend/data/hubnet_YYYY-MM.json` untuk Demo) + container `db1` & `db2` |
+| **Opsi A.2 — Mode Produksi (HUBNET asli)** | `compose.prod.yaml` + `.env.prod` | HUBNET asli (tanpa `fake-hubnet`) + DB1 & DB2 eksternal, `SIMULATION_MODE=false` |
+
+<details open>
+<summary><strong>Opsi A.1: Mode Lokal — PoC atau Demo (<code>compose.yaml</code>)</strong></summary>
+
+1. Build image aplikasi.
 
    ```powershell
-   docker compose up --build --wait
+   docker compose build
+   ```
+
+   Hasil: Image `airline-checker-demo-runtime:local` selesai dibangun tanpa error.
+
+Setelah langkah 1, pilih **salah satu** jalur (**Opsi A.1a** atau **Opsi A.1b**):
+
+<details>
+<summary><strong>Opsi A.1a: Proof of Concept (tanpa berkas data tambahan)</strong></summary>
+
+Cocok untuk sekadar mencoba alur sistem memakai 6 rekaman sintetis bawaan (`sample_records.json`).
+
+1. Nyalakan semua container.
+
+   ```powershell
+   docker compose up --wait
    ```
 
    Hasil: Seluruh container termasuk `db1` dan `db2` mencapai status `healthy`.
 
-4. Jalankan ETL untuk bulan `2026-08`.
+   > **Catatan:** Jika ingin langsung build dan menyalakan container dalam satu perintah, gabungkan langkah build dan menyalakan container sekaligus dengan `docker compose up --build --wait`.
+
+2. Jalankan ETL untuk bulan sampel `2026-08`.
 
    ```powershell
    docker compose exec etl-control python backend/src/trigger_etl.py --month 2026-08
    ```
 
-   Hasil: Output berakhir dengan `status published` lalu buka [http://localhost:8080/mode.html](http://localhost:8080/mode.html).
+   Hasil: Output berakhir dengan `status published` lalu buka [http://localhost:8080/](http://localhost:8080/).
 
-5. Hentikan container saat selesai.
+</details>
+
+<details>
+<summary><strong>Opsi A.1b: Demo Data Penuh (memiliki berkas di <code>backend/data/</code>)</strong></summary>
+
+Cocok jika Anda sudah menaruh berkas JSON ekspor di `backend/data/`. Penamaan standar berkas lokal memakai format `hubnet_YYYY-MM.json` (misalnya `hubnet_2026-06.json`, `hubnet_2026-07.json`, `hubnet_2026-08.json`). Jika berkas lama (`dummy_passanger_airlines_export_202508.json` atau `simulation_YYYY-MM.json`) ada di `backend/data/`, sistem otomatis menyalinnya menjadi `hubnet_YYYY-MM.json`.
+
+1. Salin templat override lokal (berkas hasil salinan diabaikan Git), lalu sesuaikan pasangan `--month-file YYYY-MM=/demo/data/hubnet_YYYY-MM.json` di `compose.override.yaml` bila perlu.
 
    ```powershell
-   docker compose stop
+   Copy-Item compose.override.example.yaml compose.override.yaml
    ```
 
-   Hasil: Container berhenti sambil menyimpan volume data.
+2. Nyalakan semua container (Docker Compose membaca `compose.override.yaml` secara otomatis).
 
-Untuk memulai ulang setelah pernah setup: jalankan `docker compose up --wait` lalu buka [http://localhost:8080/mode.html](http://localhost:8080/mode.html).
+   ```powershell
+   docker compose up --wait
+   ```
+
+   Hasil: Seluruh container mencapai status `healthy` dengan `fake-hubnet` membaca folder `backend/data/`.
+
+3. Jalankan ETL untuk setiap bulan yang didaftarkan pada `compose.override.yaml`.
+
+   ```powershell
+   docker compose exec etl-control python backend/src/trigger_etl.py --month 2026-06
+   docker compose exec etl-control python backend/src/trigger_etl.py --month 2026-07
+   docker compose exec etl-control python backend/src/trigger_etl.py --month 2026-08
+   ```
+
+   Hasil: Seluruh bulan berstatus `published` lalu buka [http://localhost:8080/](http://localhost:8080/).
+
+   > **Catatan:** Jika sebelumnya Anda sudah menjalankan **Opsi A.1a (PoC)** dan ingin beralih ke **Opsi A.1b (Demo)** dengan database bersih, jalankan `docker compose down -v` sebelum menyalakan ulang container.
+
+</details>
+
+**Menghentikan & Memulai Ulang (Opsi A.1a maupun Opsi A.1b):**
+
+- Hentikan container saat selesai (data di volume tetap tersimpan): `docker compose stop`
+- Mulai ulang setelah pernah setup: jalankan `docker compose up --wait` lalu buka [http://localhost:8080/](http://localhost:8080/).
+
+**Melihat Isi Database (`db1` & `db2`):**
+
+- **Via PowerShell** *(langsung masuk ke MySQL container tanpa membuka port)*:
+
+  ```powershell
+  # DB1 (JSON mentah)
+  docker compose exec db1 mysql -uroot -pdemo-db1-root airline_source
+
+  # DB2 (hasil evaluasi dashboard)
+  docker compose exec db2 mysql -uroot -pdemo-db2-root airline_dashboard
+  ```
+
+- **Via DBeaver:** hubungkan langsung memakai tabel berikut *(setel `allowPublicKeyRetrieval=true` dan `useSSL=false` di **Driver Properties**)*:
+
+  | Koneksi | Host | Port | Database | User | Password |
+  | --- | --- | --- | --- | --- | --- |
+  | **DB1** | `127.0.0.1` | `3307` | `airline_source` | `root` | `demo-db1-root` |
+  | **DB2** | `127.0.0.1` | `3308` | `airline_dashboard` | `root` | `demo-db2-root` |
+
+</details>
+
+<details>
+<summary><strong>Opsi A.2: Mode Produksi — HUBNET Asli (<code>compose.prod.yaml</code>)</strong></summary>
+
+Mode ini menghilangkan `fake-hubnet` serta container DB demo, dan menghubungkan `etl-control`, `builder`, serta `read-api` langsung ke HUBNET dan server MySQL produksi (`SIMULATION_MODE=false`).
+
+1. Pastikan skema dan akun peran pada DB1 (`db1_source.sql`) serta DB2 (`db2_dashboard.sql`, `db2_builder.sql`) sudah diterapkan di server MySQL produksi.
+
+2. Salin templat environment produksi (`.env.prod` diabaikan Git) lalu isi kredensial `HUBNET_*`, `SOURCE_DB_*`, `DASHBOARD_DB_*`, `ETL_CONTROL_TOKEN`, dan `FRONTEND_ORIGINS`.
+
+   ```powershell
+   Copy-Item .env.prod.example .env.prod
+   ```
+
+3. Build image dan jalankan service produksi di latar belakang.
+
+   ```powershell
+   docker compose -f compose.prod.yaml --env-file .env.prod up -d --build --wait
+   ```
+
+   Hasil: `etl-control`, `builder`, dan `read-api` berjalan tanpa `fake-hubnet`.
+
+4. Sajikan folder `frontend/` melalui reverse proxy organisasi (Nginx/Caddy/IIS) dengan TLS dan teruskan `/api` ke `127.0.0.1:8000`, lalu jadwalkan ETL bulanan lewat:
+
+   ```powershell
+   docker compose -f compose.prod.yaml --env-file .env.prod exec -T etl-control python backend/src/trigger_etl.py --month YYYY-MM
+   ```
+
+</details>
 
 ### Opsi B: Automatic Setup di Windows
 
@@ -170,11 +280,17 @@ Prasyarat: [Python >= 3.12](https://www.python.org/downloads/windows/) *(diuji p
 
    Hasil: Skrip menyiapkan `.venv`, path MySQL 8.4, DB1 (`3307`), DB2 (`3308`), schema, `backend\.env`, ke-5 service, serta langsung memproses data sampel `2026-08`.
 
-4. Buka [halaman pilihan dashboard](http://localhost:8080/mode.html) di browser, lalu tekan `Ctrl+C` di terminal saat selesai.
+4. Buka [halaman pilihan dashboard](http://localhost:8080/) di browser, lalu tekan `Ctrl+C` di terminal saat selesai.
 
    Hasil: Mode **Admin** menampilkan **6 penerbangan**, maskapai **ZX** menampilkan **4 penerbangan**, dan `Ctrl+C` menghentikan ke-5 service beserta DB1 dan DB2.
 
-Untuk memulai ulang setelah pernah setup: jalankan `powershell -ExecutionPolicy Bypass -File .\start-windows.ps1` lalu buka [http://localhost:8080/mode.html](http://localhost:8080/mode.html).
+Untuk memulai ulang setelah pernah setup: jalankan `powershell -ExecutionPolicy Bypass -File .\start-windows.ps1` lalu buka [http://localhost:8080/](http://localhost:8080/).
+
+> **PoC vs. Data Penuh:** Tanpa parameter, `start-windows.ps1` memuat 6 rekaman PoC (`sample_records.json`). Untuk memakai data lokal di `backend/data/` (`hubnet_2026-06.json` s.d. `hubnet_2026-08.json`), jalankan:
+>
+> ```powershell
+> powershell -ExecutionPolicy Bypass -Command "& .\start-windows.ps1 -MonthFile @('2026-06=backend/data/hubnet_2026-06.json','2026-07=backend/data/hubnet_2026-07.json','2026-08=backend/data/hubnet_2026-08.json')"
+> ```
 
 ### Opsi C: Manual Setup di Windows
 
@@ -186,6 +302,8 @@ Untuk memulai ulang setelah pernah setup: jalankan `powershell -ExecutionPolicy 
 - [DBeaver](https://dbeaver.io/download/) *(opsional, GUI untuk DB1/DB2)*
 
 #### Setup
+
+> **Catatan cepat:** Folder MySQL 8.4 harus memuat `bin\mysqld.exe`, `bin\mysql.exe`, dan `bin\mysqladmin.exe`. Jika sebelumnya pernah menjalankan **Opsi B**, hapus dulu `backend\results\mysql-demo` sebelum menjalankan langkah 9–10 (`--initialize-insecure`).
 
 Buka satu tab **Windows PowerShell** pada folder tempat Anda menyimpan repo.
 
@@ -409,7 +527,7 @@ Gunakan [DBeaver](https://dbeaver.io/download/) sebagai pengganti langkah 13 dan
 
     Hasil: Terminal mencetak `run_id=<uuid>` lalu `Run <uuid> selesai dengan status published.`.
 
-19. Buka [halaman pilihan dashboard](http://localhost:8080/mode.html) di browser.
+19. Buka [halaman pilihan dashboard](http://localhost:8080/) di browser.
 
     Hasil: Mode **Admin** menampilkan **6 penerbangan** dan maskapai **ZX** menampilkan **4 penerbangan**.
 
@@ -463,7 +581,7 @@ Jika setup sudah selesai, buka PowerShell di folder proyek lalu jalankan langkah
    Start-Process powershell.exe '-NoExit -NoProfile -ExecutionPolicy Bypass -File start-local.ps1 -Python .\.venv\Scripts\python.exe -MonthFile 2026-08=backend/tests/fixtures/sample_records.json'
    ```
 
-   Hasil: Window launcher mencetak `Local services are ready. Dashboard: http://127.0.0.1:8080/`, lalu buka [http://localhost:8080/mode.html](http://localhost:8080/mode.html).
+   Hasil: Window launcher mencetak `Local services are ready. Dashboard: http://127.0.0.1:8080/`, lalu buka [http://localhost:8080/](http://localhost:8080/).
 
 [Kembali ke atas](#data-checker-airline)
 
@@ -473,7 +591,7 @@ Jika setup sudah selesai, buka PowerShell di folder proyek lalu jalankan langkah
 
 | Folder | Fungsi |
 | --- | --- |
-| [`frontend/`](frontend/) | Halaman statis `index.html`, `maskapai.html`, `mode.html`, dan JS browser. |
+| [`frontend/`](frontend/) | Halaman statis `index.html`, `admin.html`, `maskapai.html`, dan JS browser. |
 | [`backend/src/api/`](backend/src/api/) | FastAPI `app.py` (port `8000`) dan `etl_app.py` (port `8001`). |
 | [`backend/src/ingest/`](backend/src/ingest/) | HTTP client HUBNET dan normalisasi JSON. |
 | [`backend/src/checker/`](backend/src/checker/) | Aturan kelengkapan, kesesuaian, kewajaran, duplikat, dan skor. |
@@ -499,7 +617,7 @@ Jika setup sudah selesai, buka PowerShell di folder proyek lalu jalankan langkah
   Hasil: Seluruh unit test lulus dengan ringkasan `passed`.
 
 - Tambahkan `$env:MYSQL_INTEGRATION='1'` (beserta `TEST_MYSQL_HOST`, `TEST_MYSQL_PORT`, `TEST_MYSQL_USER`, `TEST_MYSQL_PASSWORD`) sebelum `pytest` untuk menjalankan integration test MySQL penuh.
-- Ubah `<meta name="api-base-url">` pada [`frontend/index.html`](frontend/index.html), [`frontend/maskapai.html`](frontend/maskapai.html), dan [`frontend/mode.html`](frontend/mode.html) jika URL `read-api` berubah, lalu tambah origin baru ke `FRONTEND_ORIGINS` di `backend/.env`.
+- Ubah `<meta name="api-base-url">` pada [`frontend/index.html`](frontend/index.html), [`frontend/admin.html`](frontend/admin.html), dan [`frontend/maskapai.html`](frontend/maskapai.html) jika URL `read-api` berubah, lalu tambah origin baru ke `FRONTEND_ORIGINS` di `backend/.env`.
 - Buka [OpenAPI docs lokal](http://127.0.0.1:8000/docs) saat `read-api` berjalan untuk meninjau seluruh endpoint.
 
 [Kembali ke atas](#data-checker-airline)
@@ -513,18 +631,18 @@ Buka bagian di bawah sesuai kebutuhan operasi atau pengujian lanjutan.
 <details>
 <summary>Menjalankan 5 service secara manual dan memakai file ekspor lain</summary>
 
-- Untuk memakai file ekspor penuh bawaan (`backend/data/dummy_passanger_airlines_export_202508.json`), jalankan launcher tanpa `-MonthFile`:
+- Untuk memakai file ekspor penuh bawaan (`backend/data/hubnet_2026-08.json`), jalankan launcher tanpa `-MonthFile`:
 
   ```powershell
   Start-Process powershell.exe '-NoExit -NoProfile -ExecutionPolicy Bypass -File start-local.ps1 -Python .\.venv\Scripts\python.exe'
   ```
 
-  Hasil: Launcher memakai `2026-08=backend/data/dummy_passanger_airlines_export_202508.json` secara otomatis.
+  Hasil: Launcher memakai `2026-08=backend/data/hubnet_2026-08.json` secara otomatis (dan otomatis menyalin `dummy_passanger_airlines_export_202508.json` menjadi `hubnet_2026-08.json` jika file lama itu masih dipakai).
 
 - Buka 5 tab PowerShell di akar proyek. Jalankan satu perintah berikut pada setiap tab:
 
   ```powershell
-  & .\.venv\Scripts\python.exe backend\dev\fake_hubnet.py --port 8100 --month-file "2026-08=backend/data/dummy_passanger_airlines_export_202508.json"
+  & .\.venv\Scripts\python.exe backend\dev\fake_hubnet.py --port 8100 --month-file "2026-08=backend/data/hubnet_2026-08.json"
   ```
 
   ```powershell
@@ -554,6 +672,13 @@ Buka bagian di bawah sesuai kebutuhan operasi atau pengujian lanjutan.
 2. Terapkan [`db1_source.sql`](backend/src/store/sql/split/db1_source.sql) ke `airline_source` di DB1, lalu buat akun `airline_ingest` dan `airline_source_reader` dengan IP host aplikasi.
 3. Terapkan [`db2_dashboard.sql`](backend/src/store/sql/split/db2_dashboard.sql) dan [`db2_builder.sql`](backend/src/store/sql/split/db2_builder.sql) ke `airline_dashboard` di DB2, lalu buat akun `airline_dashboard_reader` dan `airline_builder` dengan IP host aplikasi.
 4. Isi `SOURCE_DB_HOST`, `DASHBOARD_DB_HOST`, `HUBNET_BASE_URL`, `HUBNET_USER`, `HUBNET_PASS`, lalu setel `SIMULATION_MODE=false` pada `backend\.env`.
+5. **Jika memakai Docker di produksi** (`compose.prod.yaml`, tanpa `fake-hubnet` dan DB demo): salin `.env.prod.example` menjadi `.env.prod`, isi kredensial produksi, lalu jalankan:
+
+   ```powershell
+   docker compose -f compose.prod.yaml --env-file .env.prod up -d --build --wait
+   ```
+
+   Sajikan folder `frontend/` lewat reverse proxy (Nginx/Caddy/IIS) yang meneruskan `/api` ke `127.0.0.1:8000`, dan jadwalkan ETL lewat `docker compose -f compose.prod.yaml --env-file .env.prod exec -T etl-control python backend/src/trigger_etl.py --month YYYY-MM`.
 
 </details>
 
@@ -561,9 +686,9 @@ Buka bagian di bawah sesuai kebutuhan operasi atau pengujian lanjutan.
 <summary>Generate data 3 bulan (2026-06 s.d. 2026-08), backup, dan rebuild DB2</summary>
 
 - **Generate 2 bulan tambahan (`2026-06` dan `2026-07`) dari data `2026-08`:**
-  File ekspor Agustus penuh (`backend/data/dummy_passanger_airlines_export_202508.json`) tidak disertakan di Git; jika Anda menerimanya secara terpisah, letakkan dulu file tersebut di folder `backend\data\` sebelum menjalankan langkah berikut. Skrip `shift_export_months.py` menyalin data Agustus tersebut dan menggeser tanggalnya mundur untuk membuat file dummy Juni (`backend/data/simulation_2026-06.json`) dan Juli (`backend/data/simulation_2026-07.json`) agar dropdown pilihan bulan di dashboard punya 3 bulan untuk diuji.
+  File ekspor Agustus penuh (`backend/data/hubnet_2026-08.json`) tidak disertakan di Git; jika Anda menerimanya secara terpisah, letakkan dulu di folder `backend\data\` dengan format `hubnet_YYYY-MM.json` sebelum menjalankan langkah berikut (jika file lama `dummy_passanger_airlines_export_202508.json` diletakkan di `backend\data\`, skrip otomatis menyalinnya menjadi `hubnet_2026-08.json`). Skrip `shift_export_months.py` menyalin data Agustus tersebut dan menggeser tanggalnya mundur untuk membuat file dummy Juni (`backend/data/hubnet_2026-06.json`) dan Juli (`backend/data/hubnet_2026-07.json`) agar dropdown pilihan bulan di dashboard punya 3 bulan untuk diuji.
 
-  1. Buat file `simulation_2026-06.json` dan `simulation_2026-07.json`:
+  1. Buat file `hubnet_2026-06.json` dan `hubnet_2026-07.json`:
 
      ```powershell
      & .\.venv\Scripts\python.exe backend\dev\shift_export_months.py
@@ -572,7 +697,7 @@ Buka bagian di bawah sesuai kebutuhan operasi atau pengujian lanjutan.
   2. Nyalakan launcher dengan memetakan ketiga bulan sekaligus memakai array PowerShell:
 
      ```powershell
-     powershell -ExecutionPolicy Bypass -Command "& .\start-windows.ps1 -MonthFile @('2026-06=backend/data/simulation_2026-06.json','2026-07=backend/data/simulation_2026-07.json','2026-08=backend/data/dummy_passanger_airlines_export_202508.json')"
+     powershell -ExecutionPolicy Bypass -Command "& .\start-windows.ps1 -MonthFile @('2026-06=backend/data/hubnet_2026-06.json','2026-07=backend/data/hubnet_2026-07.json','2026-08=backend/data/hubnet_2026-08.json')"
      ```
 
   3. Untuk memproses ketiganya secara bergantian otomatis setiap 5 menit lewat Windows Task Scheduler (`simulation.ps1`):
