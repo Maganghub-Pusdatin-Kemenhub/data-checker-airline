@@ -9,6 +9,10 @@ venv/
 
 # environment
 .env
+.env.prod
+
+# local docker override
+compose.override.yaml
 
 # runtime outputs
 backend/results/

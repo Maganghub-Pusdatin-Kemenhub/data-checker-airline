@@ -3,8 +3,7 @@ name: airline-checker-demo
 # Semua akun dan token di sini hanya untuk data sintetis pada loopback.
 x-runtime: &runtime
   image: ${COMPOSE_PROJECT_NAME:-airline-checker-demo}-runtime:local
-  build:
-    context: .
+  pull_policy: never
 
 x-db1-connection: &db1-connection
   SOURCE_DB_HOST: db1
@@ -45,6 +44,8 @@ services:
     environment:
       MYSQL_DATABASE: airline_source
       MYSQL_ROOT_PASSWORD: demo-db1-root
+    ports:
+      - "127.0.0.1:3307:3306"
     volumes:
       - db1-data:/var/lib/mysql
       - ./backend/src/store/sql/split/db1_source.sql:/docker-entrypoint-initdb.d/010-source.sql:ro
@@ -64,6 +65,8 @@ services:
     environment:
       MYSQL_DATABASE: airline_dashboard
       MYSQL_ROOT_PASSWORD: demo-db2-root
+    ports:
+      - "127.0.0.1:3308:3306"
     volumes:
       - db2-data:/var/lib/mysql
       - ./backend/src/store/sql/split/db2_dashboard.sql:/docker-entrypoint-initdb.d/010-dashboard.sql:ro
@@ -81,6 +84,8 @@ services:
 
   fake-hubnet:
     <<: *runtime
+    build:
+      context: .
     environment:
       FAKE_HUBNET_USER: demo-hubnet
       FAKE_HUBNET_PASS: demo-hubnet
@@ -169,7 +174,7 @@ services:
       - "127.0.0.1:8080:8080"
     healthcheck:
       <<: *app-health
-      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8080/mode.html', timeout=3).close()"]
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8080/', timeout=3).close()"]
 
 configs:
   db1-roles:
