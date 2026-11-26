@@ -599,6 +599,7 @@ Jika setup sudah selesai, buka PowerShell di folder proyek lalu jalankan langkah
 | [`backend/dev/`](backend/dev/) | Simulator `fake_hubnet.py`, penjadwal simulasi, generator bulan, dan alat verifikasi backup lokal. |
 
 - Baca [Panduan Backend (`backend/README.md`)](backend/README.md) untuk peta alur kerja, lokasi edit per fitur, dan fungsi utama tiap modul.
+- Baca [Kamus Skema Database (`docs/database-schema.md`)](docs/database-schema.md) untuk rincian seluruh kolom, contoh isi, dan peran 6 tabel pada DB1 & DB2.
 
 - Install dependensi dev di `.venv`:
 
