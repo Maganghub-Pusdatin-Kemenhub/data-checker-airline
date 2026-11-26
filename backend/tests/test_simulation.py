@@ -160,3 +160,16 @@ def test_backup_tables_for_role_includes_legacy_db2_detail_tables_when_present(m
         'runs', 'flights', 'summaries', 'builder_checkpoints',
     )
     assert backup.tables_for_role(object(), 'source', split=True) == ('source_runs', 'source_records')
+
+
+def test_shift_hubnet_names(tmp_path):
+    shift = module('shift_export_months')
+    second = int(datetime(2026, 8, 15, tzinfo=timezone.utc).timestamp())
+    source = tmp_path / 'hubnet_2026-08.json'
+    source.write_text(json.dumps([
+        {'FLT_DATE': '2026-08-15', 'id': '403.ZX1.' + str(second), 'ref_id': second * 1000},
+    ]), encoding='utf-8')
+
+    shift.generate(source, tmp_path)
+    assert (tmp_path / 'hubnet_2026-06.json').is_file()
+    assert (tmp_path / 'hubnet_2026-07.json').is_file()
