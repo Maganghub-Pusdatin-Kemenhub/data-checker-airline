@@ -173,3 +173,19 @@ def test_shift_hubnet_names(tmp_path):
     shift.generate(source, tmp_path)
     assert (tmp_path / 'hubnet_2026-06.json').is_file()
     assert (tmp_path / 'hubnet_2026-07.json').is_file()
+
+
+def test_configure_discovers_months_dynamically(tmp_path, monkeypatch):
+    m = module('simulation')
+    monkeypatch.setattr(m, 'DIRECTORY', tmp_path)
+    monkeypatch.setattr(m, 'CONFIG', tmp_path / 'config.json')
+    monkeypatch.setattr(m, 'STATE', tmp_path / 'state.json')
+    data_dir = tmp_path / 'data'
+    data_dir.mkdir()
+    for month in ('2026-04', '2026-05'):
+        (data_dir / f'hubnet_{month}.json').write_text('[]', encoding='utf-8')
+    monkeypatch.setattr(m.config, 'DATA_FILE', data_dir / 'hubnet_2026-05.json')
+
+    result = m.configure('rotate')
+    assert sorted(result['sources']) == ['2026-04', '2026-05']
+

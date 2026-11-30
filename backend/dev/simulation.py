@@ -1,6 +1,7 @@
 import argparse
 import json
 import os
+import re
 import sys
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from datetime import datetime, timezone
@@ -55,16 +56,24 @@ def tick_lock():
 
 # --- SCHEDULER & TICK ENGINE ---
 
-# Function to validate month source files and write scheduler configuration, because tick mode reads fixed sources
+# Function to discover month source files and write scheduler configuration, because tick mode reads fixed sources
 def configure(mode, custom=None):
-    config.ensure_standard_export_name(config.DATA_FILE.parent)
-    mappings = {
-        '2026-06': config.BACKEND_DIR / 'data' / 'hubnet_2026-06.json',
-        '2026-07': config.BACKEND_DIR / 'data' / 'hubnet_2026-07.json',
-        '2026-08': config.DATA_FILE,
-    }
+    data_dir = config.DATA_FILE.parent
+    config.ensure_standard_export_name(data_dir)
+    mappings = {}
+    for path in sorted(data_dir.glob('hubnet_*.json')):
+        match = re.fullmatch(r'hubnet_(\d{4}-\d{2})\.json', path.name)
+        if match and path.is_file():
+            mappings[match.group(1)] = path   # map each discovered YYYY-MM export file
+
     old = load(CONFIG, {})
-    mappings.update({k: Path(v) for k, v in old.get('sources', {}).items()})
+    for month_key, raw_path in old.get('sources', {}).items():
+        candidate = Path(raw_path)
+        if month_key not in mappings and candidate.is_file():
+            mappings[month_key] = candidate   # preserve previously registered valid sources
+
+    if not mappings:
+        raise ValueError('Sumber simulasi belum tersedia di: ' + str(data_dir))
     if mode == 'custom' and custom not in mappings:
         raise ValueError('Bulan pilihan belum memiliki pemetaan sumber.')
     for path in mappings.values():
