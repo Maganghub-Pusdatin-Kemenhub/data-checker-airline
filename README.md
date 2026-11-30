@@ -83,6 +83,7 @@ flowchart LR
     - [Setup](#setup)
     - [Opsi GUI: DBeaver](#opsi-gui-dbeaver)
     - [Memulai Ulang](#memulai-ulang)
+- [Task Scheduler (Simulasi ETL Otomatis)](#task-scheduler-simulasi-etl-otomatis)
 - [Untuk Developer](#untuk-developer)
 - [Panduan Tambahan](#panduan-tambahan)
 
@@ -193,7 +194,7 @@ Cocok jika Anda sudah menaruh berkas JSON ekspor di `backend/data/`. Penamaan st
 
    Hasil: Seluruh bulan berstatus `published` lalu buka [http://localhost:8080/](http://localhost:8080/).
 
-   > **Ingin otomatis tanpa mengetik ulang per bulan?** Gunakan Windows Task Scheduler lewat `.\simulation.ps1 -Target Docker` — lihat bagian [Panduan Tambahan → Generate data 3 bulan & Penjadwalan ETL Otomatis](#panduan-tambahan) di bawah.
+   > **Ingin otomatis tanpa mengetik ulang per bulan?** Gunakan Windows Task Scheduler lewat `.\simulation.ps1 -Target Docker` — lihat bagian [Task Scheduler (Simulasi ETL Otomatis)](#task-scheduler-simulasi-etl-otomatis).
 
    > **Catatan:** Jika sebelumnya Anda sudah menjalankan **Opsi A.1a (PoC)** dan ingin beralih ke **Opsi A.1b (Demo)** dengan database bersih, jalankan `docker compose down -v` sebelum menyalakan ulang container.
 
@@ -589,6 +590,43 @@ Jika setup sudah selesai, buka PowerShell di folder proyek lalu jalankan langkah
 
 ---
 
+## Task Scheduler (Simulasi ETL Otomatis)
+
+Gunakan [`simulation.ps1`](simulation.ps1) untuk menjalankan ETL otomatis setiap **5 menit** lewat Windows Task Scheduler — tersedia untuk **Docker** maupun **Lokal Windows**.
+
+**Cara kerja:**
+1. Windows Task Scheduler menjalankan `simulation.ps1` setiap **5 menit** (tidak akan bertumpuk karena `MultipleInstances IgnoreNew`).
+2. Skrip membaca semua file `backend\data\hubnet_YYYY-MM.json` secara otomatis dan mengurutkannya naik (mis. `2026-06` → `2026-07` → `2026-08` → berulang di mode `rotate`; tersedia juga mode `latest` dan `custom`).
+3. Setiap tick mengirim satu bulan ke alur: `trigger_etl.py` → `etl-control` → `fake-hubnet` → **DB1** → `builder` → **DB2** → Dashboard (`http://localhost:8080/`).
+4. Urutan rotasi hanya maju **jika run sukses (`exit 0`)**; kalau gagal, tick berikutnya mengulang bulan yang sama supaya tidak ada bulan yang terlewat.
+5. Skrip `simulation.ps1` ikut ter-commit di Git, sedangkan state rotasi dan log runtime disimpan di `backend\results\simulation\` (diabaikan Git lewat `.gitignore`).
+
+- **Mode Docker (`-Target Docker`, task `HUBNET-Docker-ETL`)** — pastikan container sudah berjalan (`docker compose up --wait`); tidak butuh Python lokal:
+
+  ```powershell
+  .\simulation.ps1 -Target Docker -Action Install
+  .\simulation.ps1 -Target Docker -Action Mode -Mode rotate
+  .\simulation.ps1 -Target Docker -Action Start
+  ```
+
+  Pantau log live: `Get-Content backend\results\simulation\docker-ticks.log -Wait` · Cek status: `.\simulation.ps1 -Target Docker -Action Status` · Stop: `.\simulation.ps1 -Target Docker -Action Stop` · Hapus task: `.\simulation.ps1 -Target Docker -Action Uninstall`.
+
+- **Mode Lokal Windows (`-Target Local`, task `HUBNET-ETL-Simulation`)** — pastikan layanan Windows (`start-windows.ps1`) berjalan; `.venv\Scripts\python.exe` terdeteksi otomatis (parameter `-Python` opsional):
+
+  ```powershell
+  .\simulation.ps1 -Target Local -Action Install
+  .\simulation.ps1 -Target Local -Action Mode -Mode rotate
+  .\simulation.ps1 -Target Local -Action Start
+  ```
+
+  Cek status: `.\simulation.ps1 -Target Local -Action Status` · Log runtime: `backend\results\simulation\ticks.jsonl` · Stop: `.\simulation.ps1 -Target Local -Action Stop` · Hapus task: `.\simulation.ps1 -Target Local -Action Uninstall`.
+
+> **Catatan produksi:** `simulation.ps1` hanya untuk simulasi/demo lokal. Di produksi (`compose.prod.yaml`), penjadwal server menjalankan `trigger_etl.py --month YYYY-MM` memakai bulan kalender berjalan.
+
+[Kembali ke atas](#data-checker-airline)
+
+---
+
 ## Untuk Developer
 
 | Folder | Fungsi |
@@ -703,42 +741,7 @@ Buka bagian di bawah sesuai kebutuhan operasi atau pengujian lanjutan.
      powershell -ExecutionPolicy Bypass -Command "& .\start-windows.ps1 -MonthFile @('2026-06=backend/data/hubnet_2026-06.json','2026-07=backend/data/hubnet_2026-07.json','2026-08=backend/data/hubnet_2026-08.json')"
      ```
 
-  3. **Penjadwalan ETL Otomatis (Windows Task Scheduler via `simulation.ps1`):**
-
-     **Cara kerja Task Scheduler:**
-     1. Windows Task Scheduler menjalankan `simulation.ps1` setiap **5 menit** (tidak akan bertumpuk karena `MultipleInstances IgnoreNew`).
-     2. Skrip membaca semua file `backend\data\hubnet_YYYY-MM.json` secara otomatis dan mengurutkannya naik (mis. `2026-06` → `2026-07` → `2026-08` → berulang di mode `rotate`; tersedia juga mode `latest` dan `custom`).
-     3. Setiap tick mengirim satu bulan ke alur: `trigger_etl.py` → `etl-control` → `fake-hubnet` → **DB1** → `builder` → **DB2** → Dashboard (`http://localhost:8080/`).
-     4. Urutan rotasi hanya maju **jika run sukses (`exit 0`)**; kalau gagal, tick berikutnya mengulang bulan yang sama supaya tidak ada bulan yang terlewat.
-     5. Skrip `simulation.ps1` ikut ter-commit di Git, sedangkan state rotasi dan log runtime disimpan di folder `backend\results\simulation\` yang diabaikan Git (`.gitignore`).
-
-     - **Mode Docker (`-Target Docker`, task `HUBNET-Docker-ETL`)** — pastikan container sudah berjalan (`docker compose up --wait`); tidak butuh Python lokal:
-
-       ```powershell
-       .\simulation.ps1 -Target Docker -Action Install
-       .\simulation.ps1 -Target Docker -Action Mode -Mode rotate
-       .\simulation.ps1 -Target Docker -Action Start
-       ```
-
-       Pantau log live: `Get-Content backend\results\simulation\docker-ticks.log -Wait` 
-
-       Cek status: `.\simulation.ps1 -Target Docker -Action Status` 
-
-       Stop: `.\simulation.ps1 -Target Docker -Action Stop` · Hapus task: `.\simulation.ps1 -Target Docker -Action Uninstall`.
-     
-     - **Mode Lokal Windows (`-Target Local`, task `HUBNET-ETL-Simulation`)** — pastikan layanan Windows (`start-windows.ps1`) berjalan; `.venv\Scripts\python.exe` terdeteksi otomatis (parameter `-Python` opsional):
-     
-       ```powershell
-       .\simulation.ps1 -Target Local -Action Install
-       .\simulation.ps1 -Target Local -Action Mode -Mode rotate
-       .\simulation.ps1 -Target Local -Action Start
-       ```
-     
-       Cek status: `.\simulation.ps1 -Target Local -Action Status` 
-       
-       Log runtime: `backend\results\simulation\ticks.jsonl` · Stop: `.\simulation.ps1 -Target Local -Action Stop` 
-       
-       Hapus task: `.\simulation.ps1 -Target Local -Action Uninstall`.
+  3. Untuk menjalankan rotasi ke-3 bulan tersebut otomatis setiap 5 menit lewat Windows Task Scheduler, ikuti bagian [Task Scheduler (Simulasi ETL Otomatis)](#task-scheduler-simulasi-etl-otomatis) di atas (`-Target Local`).
   
 - **Backup kedua database:** Hentikan penjadwal dan layanan aplikasi (`Ctrl+C`), lalu pastikan DB1 (`3307`) dan DB2 (`3308`) tetap berjalan (jika memakai `start-windows.ps1`, hentikan launcher dengan `Ctrl+C` lalu jalankan `powershell -ExecutionPolicy Bypass -File .\start-windows.ps1 -SetupOnly` agar hanya kedua MySQL yang menyala). Pakai akun admin sementara di `backend\.env`, lalu jalankan (tambahkan `--mysql-bin "C:\mysql-8.4.13-winx64\bin"` sesuai folder bin MySQL Anda jika tidak terpasang di `C:\Program Files\MySQL\MySQL Server 8.4`):
 
