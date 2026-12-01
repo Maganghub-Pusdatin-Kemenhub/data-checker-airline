@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="api-base-url" content="http://localhost:8000" />
-  <meta name="api-request-timeout-ms" content="5000" />
+  <meta name="api-request-timeout-ms" content="15000" />
   <meta name="run-submit-timeout-ms" content="35000" />
   <meta name="run-timeout-ms" content="300000" />
   <meta name="run-poll-interval-ms" content="1000" />
@@ -58,7 +58,7 @@
     <div class="mt-[75px] w-full rounded-[16px] border-b-4 border-slate-300 bg-navy px-4 py-3 text-center text-lg font-semibold text-white shadow-sm sm:mt-[50px] sm:max-w-[455px] sm:py-4 sm:text-xl">
         Data Checker Airline
     </div>
-    <a href="mode.html" title="Home" aria-label="Home" class="absolute right-3 top-3 flex h-9 w-9 items-center justify-center rounded-xl bg-navy text-white shadow-md transition hover:bg-blue-800 active:scale-95 sm:right-4 sm:h-11 sm:w-11 md:right-5 lg:right-6">
+    <a href="index.html" title="Home" aria-label="Home" class="absolute right-3 top-3 flex h-9 w-9 items-center justify-center rounded-xl bg-navy text-white shadow-md transition hover:bg-blue-800 active:scale-95 sm:right-4 sm:h-11 sm:w-11 md:right-5 lg:right-6">
       <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5 sm:h-6 sm:w-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
         <path d="m3 10 9-7 9 7M5 9v12h14V9M9 21v-8h6v8"/>
       </svg>
@@ -441,6 +441,7 @@
             Skor Kualitas Data
           </h2>
           <p id="gaugeScope" class="mt-0.5 text-center text-[11px] text-slate-500">Semua maskapai</p>
+          <p class="mt-0.5 text-center text-[10px] text-slate-400">Rata-rata 4 komponen skor (Tinggi &gt;= 85%, Sedang 30-84%, Rendah &lt; 30%)</p>
           <div class="mx-auto mt-2 max-w-[270px]">
             <div class="gauge">
               <div class="gauge-track"></div>
@@ -545,7 +546,7 @@
             <div class="dashboard-card md:col-span-1">
               <h2 class="section-title text-black">Insight Otomatis</h2>
               <p id="insightText" class="mt-1 text-sm leading-relaxed text-slate-600">
-                Memuat hasil pemeriksaan dari API.
+                Memuat hasil pemeriksaan...
               </p>
             </div>
 
@@ -555,7 +556,7 @@
       <section class="dashboard-card mt-3">
         <h2 class="section-title text-black">Analisis</h2>
         <p id="analysisText" class="mt-1 text-sm leading-relaxed text-slate-600">
-          Memuat hasil pemeriksaan dari API.
+          Memuat hasil pemeriksaan...
         </p>
       </section>   
      
@@ -642,6 +643,10 @@
             </div>
 
           </div>
+          <div class="mt-6 rounded-xl border border-blue-100 bg-blue-50/60 p-4">
+            <h3 class="text-sm font-semibold text-navy">Pesan untuk Maskapai</h3>
+            <div id="airlineMessage" class="mt-2 text-sm leading-relaxed text-slate-700"></div>
+          </div>
         </section>
 
 
@@ -668,6 +673,7 @@
               <option value="valid">Valid</option>
               <option value="tidak-sesuai">Tidak Sesuai</option>
               <option value="warning">Warning</option>
+              <option value="duplikat">Duplikat</option>
             </select>
           </div>
 

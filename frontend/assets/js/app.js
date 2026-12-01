@@ -1,6 +1,6 @@
 // Dashboard data comes only from the API backed by MySQL.
 const API_BASE = (document.querySelector('meta[name="api-base-url"]')?.content || '').trim().replace(/\/+$/, '');
-const API_REQUEST_TIMEOUT_MS = readPositiveMeta('api-request-timeout-ms', 5000);
+const API_REQUEST_TIMEOUT_MS = readPositiveMeta('api-request-timeout-ms', 15000);
 const RUN_SUBMIT_TIMEOUT_MS = readPositiveMeta('run-submit-timeout-ms', 35000);
 const RUN_TIMEOUT_MS = readPositiveMeta('run-timeout-ms', 300000);
 const RUN_POLL_INTERVAL_MS = readPositiveMeta('run-poll-interval-ms', 1000);
@@ -232,11 +232,11 @@ function renderKpis(k = D?.kpis) {
   const basis = Math.max(1, k.base);
   setText('kpiTotal', fmt(k.total));
   setText('kpiLengkap', fmt(k.lengkap));
-  setText('kpiLengkapPct', pct(k.lengkap / basis * 100));
+  setText('kpiLengkapPct', `${pct(k.lengkap / basis * 100)} dari data unik`);
   setText('kpiValid', fmt(k.valid));
-  setText('kpiValidPct', pct(k.valid / basis * 100));
+  setText('kpiValidPct', `${pct(k.valid / basis * 100)} dari data unik`);
   setText('kpiWarning', fmt(k.warning));
-  setText('kpiWarningPct', formatRate(k.warning / basis * 100));
+  setText('kpiWarningPct', `${formatRate(k.warning / basis * 100)} dari data unik`);
   setText('kpiDup', fmt(k.duplikat));
   setText('kpiDupPct', k.total > 0 ? `${formatRate(k.duplikat / k.total * 100)} dari total` : '');
 }
@@ -290,21 +290,24 @@ function renderScoreRows(m = D?.metrics) {
       if (b) b.textContent = '-';
     } else {
       if (bar) bar.style.width = `${Math.max(2, Math.min(100, v))}%`;
-      if (b) b.textContent = String(v);
+      if (b) b.textContent = `${v}%`;
     }
   });
   // Tampilkan pembilang dan penyebut yang benar-benar membentuk metrik.
   const label = {
-    kelengkapan: 'Lengkap', kesesuaian: 'Sesuai aturan tertulis',
-    kewajaran: 'Wajar', keunikan: 'Unik'
+    kelengkapan: ['Isian wajib terisi', 'data unik'],
+    kesesuaian: ['Format sesuai aturan', 'data diperiksa'],
+    kewajaran: ['Angka masuk akal', 'data diperiksa'],
+    keunikan: ['Tidak tercatat ganda', 'total data']
   };
   METRIC_KEYS.forEach((key) => {
     const count = m.metric_counts?.[key];
+    const [judul, satuan] = label[key];
     const text = !count
       ? 'Hitungan metrik belum tersedia; jalankan ulang pengecekan.'
       : Number(count.eligible) === 0
         ? 'Tidak tersedia karena tidak ada rekaman yang dapat diperiksa.'
-        : `${label[key]}: ${fmt(count.passed)} dari ${fmt(count.eligible)} rekaman`;
+        : `${judul}: ${fmt(count.passed)} dari ${fmt(count.eligible)} ${satuan}`;
     setText(`info${key[0].toUpperCase()}${key.slice(1)}`, text);
   });
 }
@@ -469,7 +472,7 @@ function renderScopeLabels() {
   const note = document.getElementById('trendNote');
   if (note) {
     if (unavailable) {
-      note.textContent = `Data maskapai ${code} belum bisa dimuat dari API.`;
+      note.textContent = `Data tren harian maskapai ${code} belum bisa dimuat.`;
       note.classList.remove('hidden');
     } else {
       note.textContent = '';
@@ -595,6 +598,20 @@ function statusField(f, kode) {
   }).join('<br>');
 }
 
+const FIELD_HINT = {
+  FLT_NUMBER: 'Nomor penerbangan',
+  FLT_DATE: 'Tanggal penerbangan',
+  ORI: 'Kode bandara asal',
+  DEST: 'Kode bandara tujuan',
+  AIRCRAFT_HOUR: 'Durasi penerbangan (HH:MM)',
+  DISTANCE: 'Jarak penerbangan (km)',
+  PCF: 'Bobot rata-rata penumpang (kg)',
+  PASSENGER_SEAT: 'Kapasitas kursi',
+  PASSENGER: 'Jumlah penumpang',
+  IS_INTERNATIONAL: 'Status rute internasional (0/1)',
+  PASSENGER_DETAIL: 'Rincian jumlah penumpang per kebangsaan'
+};
+
 function blokTeknisPanel(f) {
   const t = f.teknis || {};
   const nat = Array.isArray(t.nat) ? t.nat : [];
@@ -606,7 +623,7 @@ function blokTeknisPanel(f) {
   };
   const baris = (label, isi, kode) => `
             <tr class="border-t border-slate-200/80 align-top">
-              <td class="whitespace-nowrap py-1 pr-3 font-mono text-[10px] text-slate-500">${label}</td>
+              <td class="whitespace-nowrap py-1 pr-3 font-mono text-[10px] text-slate-500" title="${FIELD_HINT[kode] || ''}">${label}</td>
               <td class="py-1 pr-3">${isi}</td>
               <td class="whitespace-nowrap py-1">${statusField(f, kode)}</td>
             </tr>`;
@@ -648,12 +665,11 @@ function blokTeknisPanel(f) {
                   </table>
                   <div class="mt-2">
                     <div class="flex flex-wrap items-center justify-between gap-2">
-                      <span class="font-mono text-[10px] text-slate-500">PASSENGER_DETAIL</span>
+                      <span class="font-mono text-[10px] text-slate-500" title="${FIELD_HINT.PASSENGER_DETAIL}">PASSENGER_DETAIL</span>
                       <span class="flex items-center gap-2 text-[10px] text-slate-500">${nat.length} entri, jumlah terurai <span class="font-mono tabular-nums">${total}</span> ${statusField(f, 'PASSENGER_DETAIL')}</span>
                     </div>
                     ${rincian}
                   </div>
-                  ${f.dup ? blokDupPanel(f) : ''}
                   <button type="button" class="finding-salin-btn mt-3 inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-600 transition hover:border-slate-400 hover:text-slate-800 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-200">
                     <svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
                       <path stroke-linecap="round" stroke-linejoin="round" d="M8 8V5.5A1.5 1.5 0 0 1 9.5 4h9A1.5 1.5 0 0 1 20 5.5v9a1.5 1.5 0 0 1-1.5 1.5H16M5.5 8h9A1.5 1.5 0 0 1 16 9.5v9a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 4 18.5v-9A1.5 1.5 0 0 1 5.5 8Z" />
@@ -775,10 +791,10 @@ async function loadFindings() {
   try {
     page = await fetchJson(`/api/findings?${params.toString()}`);
   } catch (e) {
-    if (token === findingsState.token) {
-      wrap.innerHTML = '<tr><td colspan="6" class="py-4 text-center text-sm text-red-700">Temuan tidak dapat dimuat dari API.</td></tr>';
-      setText('findingCount', 'Temuan tidak dapat dimuat dari API.');
-    }
+    if (e?.isCancelled || token !== findingsState.token) return;
+    const msg = e?.isTimeout ? 'Permintaan melebihi batas waktu.' : 'Gagal memuat daftar temuan.';
+    wrap.innerHTML = `<tr><td colspan="6" class="py-4 text-center text-sm text-red-700">${msg} <button type="button" data-retry-findings class="ml-2 font-medium text-navy underline hover:text-blue-700">Coba Lagi</button></td></tr>`;
+    setText('findingCount', msg);
     return;
   }
   if (token !== findingsState.token) return; // permintaan lebih baru sudah jalan
@@ -1051,7 +1067,11 @@ async function fetchJson(path, options = {}, timeoutMs = API_REQUEST_TIMEOUT_MS)
   if (key !== '/api/runs' && key !== '/api/runs/status') activeRequests.get(key)?.abort();
   const ctrl = new AbortController();
   activeRequests.set(key, ctrl);
-  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    ctrl.abort();
+  }, timeoutMs);
   try {
     const r = await fetch(`${API_BASE}${path}`, { ...options, cache: 'no-store', signal: ctrl.signal });
     if (r.status === 410 && generation === overviewToken
@@ -1070,6 +1090,16 @@ async function fetchJson(path, options = {}, timeoutMs = API_REQUEST_TIMEOUT_MS)
     }
     if (!r.ok) throw new ApiRequestError(r.status, await errorMessage(r));
     return await r.json();
+  } catch (e) {
+    if (timedOut) {
+      const err = new Error('Permintaan melebihi batas waktu.');
+      err.isTimeout = true;
+      throw err;
+    }
+    if (e && e.name === 'AbortError') {
+      e.isCancelled = true;
+    }
+    throw e;
   } finally {
     clearTimeout(timer);
     if (activeRequests.get(key) === ctrl) activeRequests.delete(key);
@@ -1478,9 +1508,42 @@ function tampilkanDataKosong() {
 
 const findingsContainer = document.getElementById('findings');
 
+async function loadFlightDetail(detail, row, index, token) {
+  detail.textContent = 'Memuat rincian penerbangan...';
+  try {
+    const params = versionQuery();
+    if (IS_AIRLINE_VIEW) params.set('airline', PAGE_AIRLINE);
+    const full = await fetchJson(`/api/flights/${row.row_no}?${params}`);
+    if (token !== findingsState.token || !detail.isConnected) return;
+    findingsRowsSaatIni[index] = full;
+    const table = document.createElement('tbody');
+    table.innerHTML = findingMarkup(full, index);
+    detail.innerHTML = table.querySelector('.finding-panel').innerHTML;
+  } catch (e) {
+    if (e?.isCancelled || token !== findingsState.token || !detail.isConnected) return;
+    const msg = e?.isTimeout ? 'Permintaan melebihi batas waktu.' : 'Gagal memuat rincian penerbangan.';
+    detail.innerHTML = `<div class="py-2 text-sm text-red-700">${msg} <button type="button" data-retry-detail="${index}" class="ml-2 font-medium text-navy underline hover:text-blue-700">Coba Lagi</button></div>`;
+  }
+}
+
 // Detail hanya terbuka lewat tombol ikon info di kolom Aksi baris tabel;
 // klik di bagian lain baris tidak membuka apa pun. Satu panel terbuka.
 findingsContainer.addEventListener('click', async function (event) {
+  const retryFindingsBtn = event.target.closest('[data-retry-findings]');
+  if (retryFindingsBtn && findingsContainer.contains(retryFindingsBtn)) {
+    loadFindings();
+    return;
+  }
+
+  const retryDetailBtn = event.target.closest('[data-retry-detail]');
+  if (retryDetailBtn && findingsContainer.contains(retryDetailBtn)) {
+    const index = Number(retryDetailBtn.dataset.retryDetail);
+    const row = findingsRowsSaatIni[index];
+    const detail = retryDetailBtn.closest('.finding-panel');
+    if (detail && row) await loadFlightDetail(detail, row, index, findingsState.token);
+    return;
+  }
+
   // Tombol blok Rincian Teknis: buka tutup isinya tanpa menutup panel.
   const teknisBtn = event.target.closest('.finding-teknis-btn');
   if (teknisBtn && findingsContainer.contains(teknisBtn)) {
@@ -1533,39 +1596,32 @@ findingsContainer.addEventListener('click', async function (event) {
     button.setAttribute('aria-expanded', 'true');
     const index = Number(panelRow.dataset.row);
     const row = findingsRowsSaatIni[index];
-    const token = findingsState.token;
-    detail.textContent = 'Memuat rincian dari MySQL...';
-    try {
-      const params = versionQuery();
-      if (IS_AIRLINE_VIEW) params.set('airline', PAGE_AIRLINE);
-      const full = await fetchJson(`/api/flights/${row.row_no}?${params}`);
-      if (token !== findingsState.token || !detail.isConnected) return;
-      findingsRowsSaatIni[index] = full;
-      const table = document.createElement('tbody');
-      table.innerHTML = findingMarkup(full, index);
-      detail.innerHTML = table.querySelector('.finding-panel').innerHTML;
-    } catch (e) {
-      if (token === findingsState.token) detail.textContent = 'Rincian tidak dapat dimuat dari API.';
-    }
+    await loadFlightDetail(detail, row, index, findingsState.token);
   }
 });
 
 // --- Pencarian Detail Penerbangan: benar-benar memotong daftar ---
-// Enter di kotak cari; kosong berarti tanpa pencarian. Pencarian ikut
-// dinilai bersama status, maskapai, dan rentang tanggal.
+// Ketik langsung (debounce 300ms) atau Enter di kotak cari; kosong berarti
+// tanpa pencarian. Pencarian ikut dinilai bersama status, maskapai, dan tanggal.
 function cariTemuanBox() {
   // id findingSearch juga dipakai input lain di halaman; ambil yang di section ini.
   return document.getElementById('findings')
     ? document.getElementById('findings').closest('section').querySelector('#findingSearch')
     : null;
 }
+let cariTemuanTimer = null;
 function jalankanCariTemuan() {
+  clearTimeout(cariTemuanTimer);
   const box = cariTemuanBox();
   findingsState.q = (box?.value || '').trim().toLowerCase();
   findingsState.offset = 0;
   loadFindings();
 }
 const cariTemuanInput = cariTemuanBox();
+cariTemuanInput?.addEventListener('input', () => {
+  clearTimeout(cariTemuanTimer);
+  cariTemuanTimer = setTimeout(jalankanCariTemuan, 300);
+});
 cariTemuanInput?.addEventListener('search', jalankanCariTemuan);
 cariTemuanInput?.addEventListener('keydown', (e) => {
   if (e.key === 'Enter') {
@@ -2865,6 +2921,7 @@ function findingMarkup(f, i) {
           </div>
           <ul class="mt-2 space-y-1 list-disc pl-5 text-sm leading-relaxed text-slate-700">${daftarRek.map(r => `<li>${r}</li>`).join('')}</ul>
         </div>` : ''}
+        ${f.dup ? blokDupPanel(f) : ''}
         ${f.teknis ? blokTeknisPanel(f) : ''}
         </div>
       </td>
@@ -2880,6 +2937,12 @@ const cancelCheckButton = document.getElementById("cancelCheck");
 
 function openConfirmCheck() {
   if (!confirmCheckModal) return;
+  const desc = document.getElementById("confirmCheckDesc");
+  if (desc) {
+    const monthVal = document.getElementById("dataMonth")?.value || activeMonth;
+    const periode = monthVal ? formatMonthIndo(monthVal) : "terpilih";
+    desc.textContent = `Pengecekan simulasi akan memproses ulang data periode ${periode} dan memperbarui hasil di dashboard. Operasi rutin tetap dijalankan otomatis oleh Task Scheduler.`;
+  }
   confirmCheckModal.classList.remove("hidden");
   confirmCheckModal.classList.add("flex");
   cancelCheckButton?.focus();
@@ -2906,98 +2969,5 @@ confirmCheckModal?.addEventListener("click", (event) => {
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape" && confirmCheckModal && !confirmCheckModal.classList.contains("hidden")) {
     closeConfirmCheck();
-  }
-});
-
-const airlineBreakdownChart = new Chart(ctx, {
-  type: "bar",
-
-  data: {
-    // Pertahankan konfigurasi data yang sudah ada
-  },
-
-  options: {
-    responsive: true,
-    maintainAspectRatio: false,
-
-    // Pertahankan scales dan plugins yang sudah ada
-  }
-});     
-
-new Chart(document.getElementById("qualityTrend"), {
-  type: "line",
-  data: {
-    labels: labels,
-    datasets: datasets
-  },
-    
-options: {
-  responsive: true,
-  maintainAspectRatio: false,
-  resizeDelay: 100,
-  interaction: { mode: "index", intersect: false },
-  plugins: {
-    legend: {
-      position: "bottom",
-      labels: {
-        usePointStyle: true,
-        boxWidth: 18,
-        padding: 10,
-        font: { size: 10 }
-      }
-    },
-    tooltip: { mode: "index", intersect: false }
-  },
-  scales: {
-    x: {
-      grid: { display: false },
-      ticks: { maxTicksLimit: 7, maxRotation: 35, font: { size: 10 } }
-    },
-    y: {
-      min: 0,
-      max: 100,
-      ticks: {
-        stepSize: 20,
-        callback: value => value + "%",
-        font: { size: 10 }
-      },
-      grid: { color: "rgba(148,163,184,0.15)" }
-    }
-  }
-}
-
-  }
-);
-
-
-const qualityTrend = new Chart(document.getElementById("qualityTrend"), {
-  type: "line",
-  data: {
-    labels: labels,
-    datasets: datasets
-  },
-  options: {
-    responsive: true,
-    maintainAspectRatio: false,
-    resizeDelay: 100,
-    interaction: { mode: "index", intersect: false },
-    plugins: {
-      legend: {
-        position: "bottom",
-        labels: { usePointStyle: true, boxWidth: 18, padding: 10, font: { size: 10 } }
-      },
-      tooltip: { mode: "index", intersect: false }
-    },
-    scales: {
-      x: {
-        grid: { display: false },
-        ticks: { maxTicksLimit: 7, maxRotation: 35, font: { size: 10 } }
-      },
-      y: {
-        min: 0, max: 100,
-        ticks: { stepSize: 20, callback: value => value + "%", font: { size: 10 } },
-        grid: { color: "rgba(148,163,184,0.15)" }
-      }
-    }
   }
 });
