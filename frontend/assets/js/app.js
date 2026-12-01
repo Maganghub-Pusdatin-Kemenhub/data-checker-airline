@@ -692,10 +692,12 @@ function blokDupPanel(f) {
   const hasilBanding = !anggota.length ? '' : adaBeda
     ? 'Nilai yang berbeda antar kiriman ditandai kuning. '
     : 'Muatan identik, hanya waktu kirim yang berbeda. ';
-  const kartu = anggota.map((a, i) => `
+  const kartu = anggota.map((a, i) => {
+    const ini = Boolean(f.teknis?.id && a.id && a.id === f.teknis.id);
+    return `
             <div class="rounded-md bg-white px-2 py-1.5 ring-1 ring-amber-200/70">
               <div class="flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-500">
-                <span class="font-semibold text-amber-900">Kiriman ${i + 1}</span>
+                <span class="font-semibold text-amber-900">Kiriman ${i + 1}${ini ? ' (rekaman ini)' : ''}</span>
                 <span class="font-mono">${a.kirim || '-'}</span>
               </div>
               <div class="mt-1 font-mono text-[11px] tabular-nums text-slate-700">${field.map((k) => {
@@ -703,7 +705,8 @@ function blokDupPanel(f) {
                 return `<span class="${beda[k] ? 'text-amber-700' : ''}">${k}=${v}</span>`;
               }).join(' · ')}</div>
               <div class="mt-0.5 font-mono text-[10px] text-slate-400">${a.id || '-'}</div>
-            </div>`).join('');
+            </div>`;
+  }).join('');
   return `
           <div class="mt-3 rounded-lg border border-amber-200 bg-amber-50/70 p-2.5">
             <p class="text-[11px] font-semibold text-amber-900">Pencatatan Ganda: penerbangan ini tercatat ${d.jumlah} kali untuk kode dan tanggal yang sama.</p>
@@ -2835,6 +2838,7 @@ function findingMarkup(f, i) {
     // Semua masalah setara: dijalankan sebagai daftar, tanpa yang disebut utama.
     const masalah = Array.isArray(f.problems) && f.problems.length ? f.problems : [String(f.detail || f.isi || '')];
     const reks = (Array.isArray(f.flags) ? f.flags : []).map(k => REKOMENDASI[k]).filter(Boolean);
+    if (f.dup) reks.push('Konfirmasi kiriman yang sah dan pastikan setiap penerbangan hanya dikirim satu kali ke HUBNET.');
     const daftarRek = reks.length ? reks : (REKOMENDASI_ISI[f.isi] ? [REKOMENDASI_ISI[f.isi]] : []);
     const jumlah = masalah.length === 1 ? '1 masalah' : `${masalah.length} masalah`;
     const bersihTotal = !!f.lengkap && f.isi === 'Valid' && !f.dup;
