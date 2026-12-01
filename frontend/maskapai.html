@@ -51,7 +51,7 @@
     <main class="relative z-10 mx-auto max-w-[1100px] px-5 py-8 md:px-10">
 
      <!-- Header -->
-    <header class="mb-8 flex items-center justify-center md:justify-start">
+     <header class="relative mb-8 flex min-h-[65px] items-center justify-center px-3 sm:min-h-[80px] md:min-h-[100px]">
       <img
         src="assets/images/pudatin-logo.png"
         class="absolute left-3 top-3 h-12 w-auto object-contain sm:left-4 sm:top-3 sm:h-16 md:left-5 md:top-3 md:h-20 lg:left-6 lg:top-3 lg:h-[100px]"
@@ -62,7 +62,6 @@
       </div>
     </header>
 
-    
 
 <!-- Filter Waktu -->
 <section class="relative rounded-[24px] bg-transparent p-0 shadow-none">
@@ -566,32 +565,79 @@
             <h2 class="section-title text-black">Detail Kualitas Data Maskapai</h2>
             <p id="airlineDetailSubtitle" class="mt-1 text-xs text-slate-500">Analisis kualitas data maskapai terpilih</p>
           </div>
-          <div class="grid grid-cols-1 gap-6 md:grid-cols-2">
-            <div class="rounded-xl border border-slate-200 bg-white p-4">
-              <h3 class="text-sm font-semibold text-navy">Breakdown Jenis Masalah</h3>
-              <div id="airlineBreakdownChartBox" class="mt-3"><canvas id="airlineBreakdownChart"></canvas></div>
+          <div class="grid grid-cols-1 gap-4 sm:gap-5 lg:grid-cols-2 lg:gap-6">
+
+            <!-- Breakdown Jenis Masalah -->
+            <div class="min-w-0 overflow-hidden rounded-xl border border-slate-200 bg-white p-3 sm:p-4">
+              <h3 class="text-sm font-semibold text-navy sm:text-base">
+                Breakdown Jenis Masalah
+              </h3>
+
+              <div
+                id="airlineBreakdownChartBox"
+                class="relative mt-3 h-[190px] w-full min-w-0 sm:h-[220px] lg:h-[200px]"
+              >
+                <canvas id="airlineBreakdownChart"></canvas>
+              </div>
+
               <div id="airlineBreakdown" class="mt-3 space-y-2"></div>
             </div>
-            <div class="rounded-xl border border-slate-200 bg-white p-4">
-              <h3 class="text-sm font-semibold text-navy">Perbandingan dengan Rata-rata Semua Maskapai</h3>
-              <div id="airlineVsFleetChartBox" class="mt-3"><canvas id="airlineVsFleetChart"></canvas></div>
-              <div id="airlineVsFleet" class="mt-3"></div>
+
+            <!-- Perbandingan Rata-rata -->
+            <div class="min-w-0 overflow-hidden rounded-xl border border-slate-200 bg-white p-3 sm:p-4">
+              <h3 class="text-sm font-semibold leading-relaxed text-navy sm:text-base">
+                Perbandingan dengan Rata-rata Semua Maskapai
+              </h3>
+
+              <div
+                id="airlineVsFleetChartBox"
+                class="relative mt-3 h-[220px] w-full min-w-0 sm:h-[250px] lg:h-[230px]"
+              >
+                <canvas id="airlineVsFleetChart"></canvas>
+              </div>
+
+              <div id="airlineVsFleet" class="mt-3 min-w-0"></div>
             </div>
-            <div class="rounded-xl border border-slate-200 bg-white p-4">
-              <h3 class="text-sm font-semibold text-navy">Kemunculan Masalah per Hari</h3>
-              <p id="airlineCadenceNote" class="mt-3 hidden text-xs text-slate-500">Kemunculan masalah per hari membutuhkan server pemeriksaan yang hidup.</p>
-              <div id="airlineCadenceChartBox" class="mt-3 hidden"><canvas id="airlineCadenceChart"></canvas></div>
+
+            <!-- Kemunculan Masalah per Hari -->
+            <div class="min-w-0 overflow-hidden rounded-xl border border-slate-200 bg-white p-3 sm:p-4">
+              <h3 class="text-sm font-semibold text-navy sm:text-base">
+                Kemunculan Masalah per Hari
+              </h3>
+
+              <p
+                id="airlineCadenceNote"
+                class="mt-3 hidden text-xs text-slate-500"
+              >
+                Kemunculan masalah per hari membutuhkan server pemeriksaan yang hidup.
+              </p>
+
+              <div
+                id="airlineCadenceChartBox"
+                class="relative mt-3 hidden h-[200px] w-full min-w-0 sm:h-[230px]"
+              >
+                <canvas id="airlineCadenceChart"></canvas>
+              </div>
+
               <div id="airlineCadence" class="mt-3 space-y-2"></div>
             </div>
-            <div class="rounded-xl border border-slate-200 bg-white p-4">
-              <h3 class="text-sm font-semibold text-navy">Kode Kebangsaan Paling Sering Salah</h3>
-              <div id="airlineNatChartBox" class="mt-3"><canvas id="airlineNatChart"></canvas></div>
+
+            <!-- Kode Kebangsaan -->
+            <div class="min-w-0 overflow-hidden rounded-xl border border-slate-200 bg-white p-3 sm:p-4">
+              <h3 class="text-sm font-semibold text-navy sm:text-base">
+                Kode Kebangsaan Paling Sering Salah
+              </h3>
+
+              <div
+                id="airlineNatChartBox"
+                class="relative mt-3 h-[200px] w-full min-w-0 sm:h-[230px]"
+              >
+                <canvas id="airlineNatChart"></canvas>
+              </div>
+
               <div id="airlineNat" class="mt-3 space-y-2"></div>
             </div>
-          </div>
-          <div class="mt-6 rounded-xl border border-blue-100 bg-blue-50/60 p-4">
-            <h3 class="text-sm font-semibold text-navy">Pesan untuk Maskapai</h3>
-            <div id="airlineMessage" class="mt-2 text-sm leading-relaxed text-slate-700"></div>
+
           </div>
         </section>
 
@@ -691,12 +737,24 @@
                   text-xs text-slate-800">
       <thead>
         <tr class="border-b border-slate-300 text-[12px] text-slate-600">
-          <th class="w-[10%] px-2 py-2 font-medium">Kode Penerbangan</th>
-          <th class="w-[11%] px-2 py-2 font-medium">Tanggal</th>
-          <th class="w-[7%] px-2 py-2 font-medium">Kode Maskapai</th>
-          <th class="w-[47%] px-2 py-2 font-medium">Ringkasan</th>
-          <th class="w-[16%] px-2 py-2 font-medium">Keterangan Data</th>
-          <th class="w-[9%] px-2 py-2 font-medium">Aksi</th>
+          <th class="w-[11%] whitespace-nowrap px-3 py-3 font-medium">
+            Kode Penerbangan
+          </th>
+          <th class="w-[12%] whitespace-nowrap px-3 py-3 font-medium">
+            Tanggal
+          </th>
+          <th class="w-[10%] whitespace-nowrap px-3 py-3 font-medium">
+            Kode Maskapai
+          </th>
+          <th class="w-[42%] px-3 py-3 font-medium">
+            Ringkasan
+          </th>
+          <th class="w-[16%] px-3 py-3 font-medium">
+            Keterangan Data
+          </th>
+          <th class="w-[9%] whitespace-nowrap px-3 py-3 font-medium">
+            Aksi
+          </th>
         </tr>
       </thead>
 

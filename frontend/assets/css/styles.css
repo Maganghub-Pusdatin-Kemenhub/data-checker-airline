@@ -257,3 +257,52 @@ body { overflow-x: hidden; }
     transition-duration: 0.01ms !important;
   }
 }
+
+/* Mencegah card dan diagram melewati batas container */
+#airlineBreakdownChartBox,
+#airlineVsFleetChartBox,
+#airlineCadenceChartBox,
+#airlineNatChartBox {
+  position: relative; width: 100%; min-width: 0; max-width: 100%;
+}
+
+/* Canvas mengikuti ukuran container */
+#airlineBreakdownChartBox canvas,
+#airlineVsFleetChartBox canvas,
+#airlineCadenceChartBox canvas,
+#airlineNatChartBox canvas {
+  display: block; width: 100% !important; height: 100% !important; max-width: 100%;
+}
+
+/* Mencegah teks tabel terpotong atau bertumpuk */
+#findings td {
+  padding: 10px 12px;
+  vertical-align: middle;
+}
+
+/* Kolom kode dan tanggal tidak terpecah sembarangan */
+#findings td:nth-child(1),
+#findings td:nth-child(2),
+#findings td:nth-child(3),
+#findings td:nth-child(6) {
+  white-space: nowrap;
+}
+
+/* Ringkasan boleh membungkus teks */
+#findings td:nth-child(4) {
+  white-space: normal;
+  overflow-wrap: break-word;
+  line-height: 1.5;
+}
+
+/* Status data tetap rapi */
+#findings td:nth-child(5) {
+  white-space: normal;
+}
+
+#qualityTrend {
+  display: block; width: 100% !important; height: 100% !important; max-width: 100%;
+}
+
+#qualityTrend { width: 100% !important; height: 100% !important; display: block; }
+

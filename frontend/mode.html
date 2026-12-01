@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="api-base-url" content="http://localhost:8000" />
+  <title>Pilih Akses - Data Checker Airline</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: { extend: {
+        colors: { navy: '#183B68', navyDark: '#0E1A3A', soft: '#D7DDE7' },
+        fontFamily: { poppins: ['Poppins', 'sans-serif'] }
+      }}
+    }
+  </script>
+  <link rel="icon" type="image/png" href="assets/images/logo-kemenhubb.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="assets/css/styles.css" />
+</head>
+<body class="min-h-screen bg-slate-50 font-poppins text-slate-700">
+  <div class="page-shell flex min-h-screen flex-col">
+    <div class="decor decor-left"></div>
+    <div class="decor decor-right"></div>
+    <main class="relative z-10 mx-auto flex w-full max-w-[1100px] flex-1 flex-col px-5 py-4 md:px-10 md:py-5">
+      <header class="mb-5 flex items-center justify-center">
+        <img src="assets/images/pudatin-logo.png" alt="Logo Pusdatin"
+          class="absolute left-4 top-4 h-14 w-auto object-contain md:left-6 md:top-5 md:h-20" />
+        <div class="rounded-[18px] border-b-4 border-slate-300 bg-navy px-8 py-3 text-center text-lg font-semibold text-white shadow-sm md:min-w-[455px] md:text-xl">
+          Data Checker Airline
+        </div>
+      </header>
+
+      <section class="mx-auto my-auto w-full max-w-4xl">
+        <div class="mb-5 text-center">
+          <p class="mb-2 text-sm font-semibold uppercase tracking-[.18em] text-blue-700">Portal Akses</p>
+          <h1 class="text-2xl font-bold text-navy md:text-3xl">Selamat Datang</h1>
+          <p class="mx-auto mt-3 max-w-2xl text-sm leading-6 text-slate-500 md:text-base">
+            Silakan pilih mode akses untuk melihat dashboard kualitas data penerbangan.
+          </p>
+        </div>
+
+        <div class="grid gap-5 md:grid-cols-2">
+          <a href="index.html"
+            class="group rounded-2xl border border-slate-200 bg-white p-7 shadow-sm transition hover:-translate-y-1 hover:border-blue-300 hover:shadow-lg focus:outline-none focus:ring-4 focus:ring-blue-100">
+            <div class="mb-5 flex h-14 w-14 items-center justify-center rounded-xl bg-blue-50 text-navy">
+              <svg xmlns="http://www.w3.org/2000/svg" class="h-7 w-7" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M3 21h18M5 21V7l8-4v18M19 21V11l-6-4M9 9v.01M9 12v.01M9 15v.01M9 18v.01M15 13v.01M15 16v.01M15 19v.01"/>
+              </svg>
+            </div>
+            <h2 class="text-xl font-semibold text-navy">Admin</h2>
+            <p class="mt-2 text-sm leading-6 text-slate-500">Akses dashboard utama untuk pemantauan dan pengelolaan kualitas data seluruh maskapai.</p>
+            <!-- <span class="mt-6 inline-flex items-center gap-2 text-sm font-semibold text-blue-700 group-hover:gap-3">
+              Masuk sebagai Admin <span aria-hidden="true">→</span>
+            </span> -->
+            <button" 
+              class="mt-24 flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-navy px-4 py-2 text-sm font-semibold text-white transition hover:bg-blue-900 ">
+              Masuk sebagai Admin<span aria-hidden="true">→</span>
+            </button>  
+        </a>
+
+          <div class="rounded-2xl border border-slate-200 bg-white p-7 shadow-sm transition hover:border-blue-300 hover:shadow-lg">
+            <div class="mb-5 flex h-14 w-14 items-center justify-center rounded-xl bg-blue-50 text-navy">
+              <svg xmlns="http://www.w3.org/2000/svg" class="h-7 w-7" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M3 21h18M5 21V8l7-4 7 4v13M9 21v-6h6v6M8 10h.01M12 10h.01M16 10h.01"/>
+              </svg>
+            </div>         
+            <h2 class="text-xl font-semibold text-navy">Maskapai</h2>
+            <p class="mt-2 text-sm leading-6 text-slate-500">
+              Pilih maskapai untuk melihat ringkasan dan hasil pemeriksaan data penerbangan.
+            </p>
+            <label for="airlineChoice" class="mt-4 mb-2 block text-sm font-medium text-slate-700">
+              Pilih Maskapai
+            </label>
+            <div class="relative w-full min-w-0">
+              <select
+                id="airlineChoice"
+                class="block min-h-[46px] w-full min-w-0 appearance-none
+                      rounded-xl border border-slate-300 bg-white
+                      py-2 pl-4 pr-11 text-sm font-medium text-slate-700
+                      shadow-sm transition-all duration-200
+                      hover:border-slate-400
+                      focus:border-blue-600 focus:outline-none
+                      focus:ring-4 focus:ring-blue-100
+                      cursor-pointer"
+              >
+                <option value="">Memuat daftar maskapai...</option>
+              </select>
+
+              <!-- Custom dropdown arrow -->
+              <div class="pointer-events-none absolute inset-y-0 right-0 flex items-center pr-4">
+                <svg
+                  class="h-5 w-5 text-slate-500 transition-transform duration-200"
+                  xmlns="http://www.w3.org/2000/svg"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="m7 10 5 5 5-5" />
+                </svg>
+              </div>
+            </div>
+
+            <button id="openAirline" type="button" 
+              class="mt-1 flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-navy px-4 py-2 text-sm font-semibold text-white transition hover:bg-blue-900 disabled:cursor-not-allowed disabled:opacity-50">
+              Masuk ke Dashboard Maskapai <span aria-hidden="true">→</span>
+            </button>
+            <p id="airlineStatus" role="status" class="mt-3 text-xs text-slate-500">Mengambil daftar maskapai dari data dashboard...</p>
+          </div>
+        </div>
+      </section>
+      <p class="mt-10 text-center text-xs text-slate-400">Pusat Data dan Teknologi Informasi · Kementerian Perhubungan</p>
+    </main>
+  <footer class="relative z-10 mt-8 bg-navyDark text-white">
+      <div class="mx-auto grid max-w-[1100px] gap-5 px-8 py-10 md:grid-cols-[1.25fr_.7fr_1fr]">
+        <div class="text-center md:text-left">
+        <img 
+          src="assets/images/pusdatin-footer.png" class="relative left-2 mb-2 h-[80px] w-auto object-contain" alt="Pusdatin">
+          <p class="md:right-12 text-center text-sm font-semibold leading-relaxed relative top-1">
+            Pusat Data dan Teknologi Informasi<br> 
+            KEMENTERIAN PERHUBUNGAN
+          </p>        
+        </div>
+        <div>
+          <h3 class="text-lg font-semibold">Statistik Pengunjung</h3>
+          <div class="mt-3 space-y-1 text-sm text-slate-300">
+            <p>Hari ini <span class="ml-8">:</span></p>
+            <p>Bulan ini <span class="ml-4">:</span></p>
+            <p>Total <span class="ml-10">:</span></p>
+          </div>
+        </div>
+
+        <div>
+          <h3 class="text-lg font-semibold">Hubungi Kami</h3>
+          <div class="mt-3 space-y-2 text-sm text-slate-300">
+            <p>▥ &nbsp; Jl. Medan Merdeka Barat No. 8, Jakarta</p>
+            <p>▯ &nbsp; 151</p>
+            <p>✉ &nbsp; pusdatin@kemenhub.go.id</p>
+          </div>
+          <div class="mt-4 flex gap-2">
+            <span class="social">f</span><span class="social">𝕏</span><span class="social">in</span><span class="social">◎</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="mx-auto flex max-w-[1000px] flex-col justify-between gap-2 border-t border-white/20 px-8 py-4 text-[10px] text-slate-400 md:flex-row">
+        <div><p>Terms and conditions</p><p>Privacy</p></div>
+        <p>2026 © Pusat Data dan Teknologi Informasi Kementerian Perhubungan</p>
+      </div>
+    </footer>
+  </div>
+
+  <script>
+    const API_BASE = (document.querySelector('meta[name="api-base-url"]')?.content || '').trim().replace(/\/+$/, '');
+    const airlineChoice = document.getElementById('airlineChoice');
+    const openAirline = document.getElementById('openAirline');
+    const airlineStatus = document.getElementById('airlineStatus');
+
+    async function getJson(path) {
+      const response = await fetch(`${API_BASE}${path}`, { headers: { Accept: 'application/json' } });
+      if (!response.ok) throw new Error(`Layanan API merespons ${response.status}`);
+      return response.json();
+    }
+
+    async function loadAirlines() {
+      try {
+        const catalog = await getJson('/api/months');
+        if (!catalog.default_month) throw new Error('Belum ada periode data yang tersedia.');
+        const params = new URLSearchParams({ month: catalog.default_month });
+        const overview = await getJson(`/api/overview?${params.toString()}`);
+        const airlines = Array.isArray(overview.scorecard) ? overview.scorecard : [];
+        airlineChoice.replaceChildren();
+
+        if (!airlines.length) throw new Error('Daftar maskapai belum tersedia pada periode data ini.');
+        airlines.forEach((item) => {
+          const option = document.createElement('option');
+          option.value = item.airline;
+          option.textContent = item.airline;
+          airlineChoice.appendChild(option);
+        });
+        airlineChoice.disabled = false;
+        openAirline.disabled = false;
+        airlineStatus.textContent = `${airlines.length} maskapai tersedia · Periode ${catalog.default_month}`;
+      } catch (error) {
+        airlineChoice.replaceChildren(new Option('Daftar maskapai tidak tersedia', ''));
+        airlineChoice.disabled = true;
+        openAirline.disabled = true;
+        airlineStatus.textContent = `${error.message}. Pastikan layanan backend aktif.`;
+      }
+    }
+
+    openAirline.addEventListener('click', () => {
+      const airline = airlineChoice.value;
+      if (!airline) return;
+      window.location.href = `maskapai.html?airline=${encodeURIComponent(airline)}`;
+    });
+
+    loadAirlines();
+  </script>
+</body>
+</html>

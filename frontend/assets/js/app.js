@@ -2971,3 +2971,96 @@ document.addEventListener("keydown", (event) => {
     closeConfirmCheck();
   }
 });
+
+const airlineBreakdownChart = new Chart(ctx, {
+  type: "bar",
+
+  data: {
+    // Pertahankan konfigurasi data yang sudah ada
+  },
+
+  options: {
+    responsive: true,
+    maintainAspectRatio: false,
+
+    // Pertahankan scales dan plugins yang sudah ada
+  }
+});     
+
+new Chart(document.getElementById("qualityTrend"), {
+  type: "line",
+  data: {
+    labels: labels,
+    datasets: datasets
+  },
+    
+options: {
+  responsive: true,
+  maintainAspectRatio: false,
+  resizeDelay: 100,
+  interaction: { mode: "index", intersect: false },
+  plugins: {
+    legend: {
+      position: "bottom",
+      labels: {
+        usePointStyle: true,
+        boxWidth: 18,
+        padding: 10,
+        font: { size: 10 }
+      }
+    },
+    tooltip: { mode: "index", intersect: false }
+  },
+  scales: {
+    x: {
+      grid: { display: false },
+      ticks: { maxTicksLimit: 7, maxRotation: 35, font: { size: 10 } }
+    },
+    y: {
+      min: 0,
+      max: 100,
+      ticks: {
+        stepSize: 20,
+        callback: value => value + "%",
+        font: { size: 10 }
+      },
+      grid: { color: "rgba(148,163,184,0.15)" }
+    }
+  }
+}
+
+  }
+);
+
+
+const qualityTrend = new Chart(document.getElementById("qualityTrend"), {
+  type: "line",
+  data: {
+    labels: labels,
+    datasets: datasets
+  },
+  options: {
+    responsive: true,
+    maintainAspectRatio: false,
+    resizeDelay: 100,
+    interaction: { mode: "index", intersect: false },
+    plugins: {
+      legend: {
+        position: "bottom",
+        labels: { usePointStyle: true, boxWidth: 18, padding: 10, font: { size: 10 } }
+      },
+      tooltip: { mode: "index", intersect: false }
+    },
+    scales: {
+      x: {
+        grid: { display: false },
+        ticks: { maxTicksLimit: 7, maxRotation: 35, font: { size: 10 } }
+      },
+      y: {
+        min: 0, max: 100,
+        ticks: { stepSize: 20, callback: value => value + "%", font: { size: 10 } },
+        grid: { color: "rgba(148,163,184,0.15)" }
+      }
+    }
+  }
+});
