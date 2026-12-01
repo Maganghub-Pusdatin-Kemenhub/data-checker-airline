@@ -135,7 +135,7 @@ body { overflow-x: hidden; }
   font-size:14px;
 }
 .score-row b { font-weight:400; text-align:right; }
-.score-line { height:3px; background:#f2f2f2; }
+.score-line { height:4px; background:#f2f2f2; border-radius:999px; overflow:hidden; }
 .score-line i { display:block; height:100%; background:#5b5c60; }
 
 .finding-row {
