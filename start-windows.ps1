@@ -15,16 +15,12 @@ $cacheFile = Join-Path $demoRoot "mysql-dir.txt"
 $startedInstances = New-Object System.Collections.Generic.List[hashtable]
 $seederProcess = $null
 
-function Test-MySqlDir {
-    param([string]$Candidate)
-    if ([string]::IsNullOrWhiteSpace($Candidate)) { return $false }
-    $trimmed = $Candidate.Trim().Trim('"')
-    if ([string]::IsNullOrWhiteSpace($trimmed)) { return $false }
-    if ((Split-Path -Leaf $trimmed) -ieq "bin") {
-        $trimmed = Split-Path -Parent $trimmed
-    }
+function Test-MySqlDirHasExecutables {
+    param([string]$Dir)
+    if ([string]::IsNullOrWhiteSpace($Dir)) { return $false }
+    if (-not (Test-Path -LiteralPath $Dir -PathType Container)) { return $false }
     foreach ($exe in @("mysqld.exe", "mysql.exe", "mysqladmin.exe")) {
-        $exePath = Join-Path (Join-Path $trimmed "bin") $exe
+        $exePath = Join-Path (Join-Path $Dir "bin") $exe
         if (-not (Test-Path -LiteralPath $exePath -PathType Leaf)) {
             return $false
         }
@@ -32,60 +28,278 @@ function Test-MySqlDir {
     return $true
 }
 
-function Normalize-MySqlDir {
+function Resolve-MySqlCandidatePath {
     param([string]$Candidate)
-    $trimmed = $Candidate.Trim().Trim('"')
+    if ([string]::IsNullOrWhiteSpace($Candidate)) { return $null }
+    $trimmed = $Candidate.Trim().Trim('"', "'").Trim()
+    if ([string]::IsNullOrWhiteSpace($trimmed)) { return $null }
+
+    if ($trimmed.EndsWith(".exe", [System.StringComparison]::OrdinalIgnoreCase)) {
+        $trimmed = Split-Path -Parent $trimmed
+        if ([string]::IsNullOrWhiteSpace($trimmed)) { return $null }
+    }
     if ((Split-Path -Leaf $trimmed) -ieq "bin") {
         $trimmed = Split-Path -Parent $trimmed
+        if ([string]::IsNullOrWhiteSpace($trimmed)) { return $null }
     }
-    return (Resolve-Path -LiteralPath $trimmed).Path
+
+    if (Test-MySqlDirHasExecutables -Dir $trimmed) {
+        return (Resolve-Path -LiteralPath $trimmed).Path
+    }
+
+    if (Test-Path -LiteralPath $trimmed -PathType Container) {
+        $nestedDirs = @(
+            Get-ChildItem -LiteralPath $trimmed -Directory -ErrorAction SilentlyContinue |
+                Where-Object { $_.Name -like "mysql*" -or $_.Name -like "MySQL Server*" } |
+                Sort-Object Name -Descending
+        )
+        foreach ($sub in $nestedDirs) {
+            if (Test-MySqlDirHasExecutables -Dir $sub.FullName) {
+                return (Resolve-Path -LiteralPath $sub.FullName).Path
+            }
+        }
+    }
+
+    return $null
 }
 
-function Resolve-MySqlDir {
-    param([string]$Requested)
+function Test-MySqlDir {
+    param([string]$Candidate)
+    return ($null -ne (Resolve-MySqlCandidatePath -Candidate $Candidate))
+}
+
+function Get-MySqlVersionInfo {
+    param([string]$MySqlBase)
+    $mysqldExe = Join-Path $MySqlBase "bin\mysqld.exe"
+    $priorEA = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    $output = & $mysqldExe --version 2>&1
+    $code = $LASTEXITCODE
+    $ErrorActionPreference = $priorEA
+
+    if ($code -ne 0) {
+        return @{ Valid = $false; Reason = "exec_failed"; Version = ""; Is84 = $false }
+    }
+
+    $text = ($output | ForEach-Object { $_.ToString() }) -join " "
+    if ($text -imatch "MariaDB") {
+        return @{ Valid = $false; Reason = "mariadb"; Version = ""; Is84 = $false }
+    }
+
+    if ($text -match "Ver\s+(\d+)\.(\d+)\.(\d+)") {
+        $major = [int]$matches[1]
+        $minor = [int]$matches[2]
+        $patch = [int]$matches[3]
+        $ver = "$major.$minor.$patch"
+        if ($major -lt 8) {
+            return @{ Valid = $false; Reason = "too_old"; Version = $ver; Is84 = $false }
+        }
+        return @{ Valid = $true; Reason = "ok"; Version = $ver; Is84 = ($major -eq 8 -and $minor -eq 4) }
+    }
+
+    return @{ Valid = $false; Reason = "unknown"; Version = ""; Is84 = $false }
+}
+
+function Get-AutoMySqlCandidates {
     $candidates = New-Object System.Collections.Generic.List[string]
-    if (-not [string]::IsNullOrWhiteSpace($Requested)) { $candidates.Add($Requested) }
-    if (-not [string]::IsNullOrWhiteSpace($env:MYSQL_DEMO_DIR)) { $candidates.Add($env:MYSQL_DEMO_DIR) }
+
     if (Test-Path -LiteralPath $script:cacheFile -PathType Leaf) {
         $cached = (Get-Content -LiteralPath $script:cacheFile -TotalCount 1 -ErrorAction SilentlyContinue)
         if (-not [string]::IsNullOrWhiteSpace($cached)) { $candidates.Add($cached) }
     }
+
     $mysqldCmd = Get-Command "mysqld.exe" -ErrorAction SilentlyContinue
     if ($null -ne $mysqldCmd -and -not [string]::IsNullOrWhiteSpace($mysqldCmd.Source)) {
-        $candidates.Add((Split-Path -Parent (Split-Path -Parent $mysqldCmd.Source)))
+        $candidates.Add($mysqldCmd.Source)
     }
-    foreach ($root in @("C:\", $env:ProgramFiles)) {
-        if (-not [string]::IsNullOrWhiteSpace($root) -and (Test-Path -LiteralPath $root)) {
-            Get-ChildItem -LiteralPath $root -Directory -Filter "mysql*" -ErrorAction SilentlyContinue |
-                Sort-Object Name -Descending |
-                ForEach-Object { $candidates.Add($_.FullName) }
-            $progMysql = Join-Path $root "MySQL"
-            if (Test-Path -LiteralPath $progMysql) {
-                Get-ChildItem -LiteralPath $progMysql -Directory -Filter "MySQL Server 8.4*" -ErrorAction SilentlyContinue |
+
+    foreach ($svcKey in @(Get-ChildItem "HKLM:\SYSTEM\CurrentControlSet\Services" -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -like "MySQL*" })) {
+        try {
+            $img = [string]$svcKey.GetValue("ImagePath")
+            if ($img -match '^\s*"([^"]+\.exe)"') {
+                $candidates.Add($matches[1])
+            }
+            elseif ($img -match '^\s*([^\s]+\.exe)\b') {
+                $candidates.Add($matches[1])
+            }
+        }
+        catch {
+        }
+    }
+
+    foreach ($regPath in @(
+        "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+        "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"
+    )) {
+        if (-not (Test-Path -LiteralPath $regPath)) { continue }
+        foreach ($entryKey in @(Get-ChildItem -LiteralPath $regPath -ErrorAction SilentlyContinue)) {
+            try {
+                $displayName = $entryKey.GetValue("DisplayName")
+                if ($null -ne $displayName -and [string]$displayName -like "MySQL Server*") {
+                    $loc = $entryKey.GetValue("InstallLocation")
+                    if ($null -ne $loc -and -not [string]::IsNullOrWhiteSpace([string]$loc)) {
+                        $candidates.Add([string]$loc)
+                    }
+                }
+            }
+            catch {
+            }
+        }
+    }
+
+    $drives = @([System.IO.DriveInfo]::GetDrives() | Where-Object { $_.DriveType -eq 'Fixed' -and $_.IsReady })
+    foreach ($drive in $drives) {
+        $driveRoot = $drive.RootDirectory.FullName
+
+        foreach ($pfDir in @("Program Files\MySQL", "Program Files (x86)\MySQL")) {
+            $mysqlParent = Join-Path $driveRoot $pfDir
+            if (Test-Path -LiteralPath $mysqlParent -PathType Container) {
+                if ($pfDir -eq "Program Files\MySQL") {
+                    Get-ChildItem -LiteralPath $mysqlParent -Directory -Filter "MySQL Server 8.4*" -ErrorAction SilentlyContinue |
+                        Sort-Object Name -Descending |
+                        ForEach-Object { $candidates.Add($_.FullName) }
+                }
+                Get-ChildItem -LiteralPath $mysqlParent -Directory -Filter "MySQL Server *" -ErrorAction SilentlyContinue |
+                    Sort-Object Name -Descending |
+                    ForEach-Object { $candidates.Add($_.FullName) }
+            }
+        }
+
+        Get-ChildItem -LiteralPath $driveRoot -Directory -Filter "mysql*" -ErrorAction SilentlyContinue |
+            Sort-Object Name -Descending |
+            ForEach-Object { $candidates.Add($_.FullName) }
+
+        foreach ($stackRel in @("laragon\bin\mysql", "wamp64\bin\mysql", "wamp\bin\mysql", "tools")) {
+            $stackDir = Join-Path $driveRoot $stackRel
+            if (Test-Path -LiteralPath $stackDir -PathType Container) {
+                Get-ChildItem -LiteralPath $stackDir -Directory -Filter "mysql*" -ErrorAction SilentlyContinue |
                     Sort-Object Name -Descending |
                     ForEach-Object { $candidates.Add($_.FullName) }
             }
         }
     }
 
-    foreach ($candidate in $candidates) {
-        if (Test-MySqlDir -Candidate $candidate) {
-            $resolved = Normalize-MySqlDir -Candidate $candidate
-            New-Item -ItemType Directory -Force -Path $script:demoRoot | Out-Null
-            [System.IO.File]::WriteAllText($script:cacheFile, $resolved, (New-Object System.Text.UTF8Encoding($false)))
-            return $resolved
+    if (-not [string]::IsNullOrWhiteSpace($env:USERPROFILE)) {
+        foreach ($userSub in @("Downloads", "Desktop")) {
+            $userDir = Join-Path $env:USERPROFILE $userSub
+            if (Test-Path -LiteralPath $userDir -PathType Container) {
+                Get-ChildItem -LiteralPath $userDir -Directory -Filter "mysql*" -ErrorAction SilentlyContinue |
+                    Sort-Object Name -Descending |
+                    ForEach-Object { $candidates.Add($_.FullName) }
+            }
+        }
+        $scoopMysql = Join-Path $env:USERPROFILE "scoop\apps\mysql\current"
+        if (Test-Path -LiteralPath $scoopMysql -PathType Container) {
+            $candidates.Add($scoopMysql)
         }
     }
 
+    if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+        $localMysql = Join-Path $env:LOCALAPPDATA "Programs\MySQL"
+        if (Test-Path -LiteralPath $localMysql -PathType Container) {
+            Get-ChildItem -LiteralPath $localMysql -Directory -ErrorAction SilentlyContinue |
+                Sort-Object Name -Descending |
+                ForEach-Object { $candidates.Add($_.FullName) }
+        }
+    }
+
+    if (Test-Path -LiteralPath $script:repoRoot -PathType Container) {
+        Get-ChildItem -LiteralPath $script:repoRoot -Directory -Filter "mysql*" -ErrorAction SilentlyContinue |
+            Sort-Object Name -Descending |
+            ForEach-Object { $candidates.Add($_.FullName) }
+    }
+
+    return $candidates
+}
+
+function Find-BestMySqlDir {
+    param([string[]]$Candidates)
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    $fallback = $null
+
+    foreach ($candidate in $Candidates) {
+        $resolved = Resolve-MySqlCandidatePath -Candidate $candidate
+        if ($null -eq $resolved) { continue }
+        if (-not $seen.Add($resolved)) { continue }
+
+        $info = Get-MySqlVersionInfo -MySqlBase $resolved
+        if ($info.Valid -and $info.Is84) {
+            return @{ Path = $resolved; Info = $info }
+        }
+        if ($info.Valid -and $null -eq $fallback) {
+            $fallback = @{ Path = $resolved; Info = $info }
+        }
+    }
+
+    return $fallback
+}
+
+function Save-ResolvedMySqlDir {
+    param([string]$ResolvedPath)
+    New-Item -ItemType Directory -Force -Path $script:demoRoot | Out-Null
+    [System.IO.File]::WriteAllText($script:cacheFile, $ResolvedPath, (New-Object System.Text.UTF8Encoding($false)))
+}
+
+function Resolve-MySqlDir {
+    param([string]$Requested)
+
+    $explicitList = New-Object System.Collections.Generic.List[string]
+    if (-not [string]::IsNullOrWhiteSpace($Requested)) { $explicitList.Add($Requested) }
+    if (-not [string]::IsNullOrWhiteSpace($env:MYSQL_DEMO_DIR)) { $explicitList.Add($env:MYSQL_DEMO_DIR) }
+    if ($explicitList.Count -gt 0) {
+        $explicitMatch = Find-BestMySqlDir -Candidates $explicitList.ToArray()
+        if ($null -ne $explicitMatch) {
+            Save-ResolvedMySqlDir -ResolvedPath $explicitMatch.Path
+            if (-not $explicitMatch.Info.Is84) {
+                Write-Warning "MySQL 8.4 tidak ditemukan; menggunakan MySQL $($explicitMatch.Info.Version) di $($explicitMatch.Path)."
+            }
+            return $explicitMatch.Path
+        }
+        Write-Warning "Path MySQL yang diberikan tidak valid atau tidak kompatibel ($($explicitList -join ', ')); mencoba deteksi otomatis."
+    }
+
+    $autoCandidates = @(Get-AutoMySqlCandidates)
+    $autoMatch = Find-BestMySqlDir -Candidates $autoCandidates
+    if ($null -ne $autoMatch) {
+        Save-ResolvedMySqlDir -ResolvedPath $autoMatch.Path
+        if (-not $autoMatch.Info.Is84) {
+            Write-Warning "MySQL 8.4 tidak ditemukan; menggunakan MySQL $($autoMatch.Info.Version) di $($autoMatch.Path)."
+        }
+        return $autoMatch.Path
+    }
+
+    Write-Host ""
+    Write-Host "MySQL 8.4 tidak ditemukan secara otomatis di sistem ini." -ForegroundColor Yellow
+    Write-Host "Unduh Oracle MySQL 8.4: https://dev.mysql.com/downloads/mysql/8.4.html"
+    Write-Host "Tempel path folder MySQL yang sudah ada (mis. C:\mysql-8.4.13-winx64), atau tekan Ctrl+C untuk keluar."
+
     while ($true) {
         $inputPath = Read-Host "Tempel path folder MySQL 8.4 yang berisi bin (mis. C:\mysql-8.4.13-winx64)"
-        if (Test-MySqlDir -Candidate $inputPath) {
-            $resolved = Normalize-MySqlDir -Candidate $inputPath
-            New-Item -ItemType Directory -Force -Path $script:demoRoot | Out-Null
-            [System.IO.File]::WriteAllText($script:cacheFile, $resolved, (New-Object System.Text.UTF8Encoding($false)))
+
+        $resolved = Resolve-MySqlCandidatePath -Candidate $inputPath
+        if ($null -eq $resolved) {
+            Write-Warning "Folder tidak berisi bin\mysqld.exe, bin\mysql.exe, dan bin\mysqladmin.exe. Coba lagi."
+            continue
+        }
+
+        $info = Get-MySqlVersionInfo -MySqlBase $resolved
+        if ($info.Valid) {
+            Save-ResolvedMySqlDir -ResolvedPath $resolved
+            if (-not $info.Is84) {
+                Write-Warning "MySQL 8.4 tidak ditemukan; menggunakan MySQL $($info.Version) di $resolved."
+            }
             return $resolved
         }
-        Write-Warning "Folder tidak berisi bin\mysqld.exe, bin\mysql.exe, dan bin\mysqladmin.exe. Coba lagi."
+
+        if ($info.Reason -eq "mariadb") {
+            Write-Warning "MariaDB / XAMPP tidak kompatibel. Diperlukan Oracle MySQL 8.4 (atau minimal 8.0+)."
+        }
+        elseif ($info.Reason -eq "too_old") {
+            Write-Warning "Versi MySQL $($info.Version) terlalu lama. Diperlukan MySQL 8.0+ / 8.4+."
+        }
+        else {
+            Write-Warning "Gagal menjalankan atau membaca versi dari bin\mysqld.exe di $resolved. Coba lagi."
+        }
     }
 }
 
@@ -443,7 +657,7 @@ try {
     Assert-DemoBackendEnv
     New-Item -ItemType Directory -Force -Path (Join-Path $demoRoot "tmp") | Out-Null
     $resolvedMySql = Resolve-MySqlDir -Requested $MySqlDir
-    Write-Host "Using MySQL 8.4 at: $resolvedMySql"
+    Write-Host "Using MySQL at: $resolvedMySql"
 
     $venvPython = Ensure-PythonVenv -BasePython $Python
 
