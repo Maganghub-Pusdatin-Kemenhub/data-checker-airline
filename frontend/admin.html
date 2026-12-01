@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="api-base-url" content="http://localhost:8000" />
-  <meta name="api-request-timeout-ms" content="5000" />
+  <meta name="api-request-timeout-ms" content="15000" />
   <meta name="run-submit-timeout-ms" content="35000" />
   <meta name="run-timeout-ms" content="300000" />
   <meta name="run-poll-interval-ms" content="1000" />
@@ -330,7 +330,7 @@
         Apakah Anda Yakin?
       </h3>
 
-      <p class="mb-6 text-center text-sm leading-relaxed text-gray-500">
+      <p id="confirmCheckDesc" class="mb-6 text-center text-sm leading-relaxed text-gray-500">
         Jalankan simulasi setelah mendapat persetujuan.
       </p>
 
@@ -463,6 +463,7 @@
             Skor Kualitas Data
           </h2>
           <p id="gaugeScope" class="mt-0.5 text-center text-[11px] text-slate-500">Semua maskapai</p>
+          <p class="mt-0.5 text-center text-[10px] text-slate-400">Rata-rata 4 komponen skor (Tinggi &gt;= 85%, Sedang 30-84%, Rendah &lt; 30%)</p>
           <div class="mx-auto mt-2 max-w-[270px]">
             <div class="gauge">
               <div class="gauge-track"></div>
@@ -567,7 +568,7 @@
             <div class="dashboard-card md:col-span-1">
               <h2 class="section-title text-black">Insight Otomatis</h2>
               <p id="insightText" class="mt-1 text-sm leading-relaxed text-slate-600">
-                Memuat hasil pemeriksaan dari API.
+                Memuat hasil pemeriksaan...
               </p>
             </div>
 
@@ -577,7 +578,7 @@
       <section class="dashboard-card mt-3">
         <h2 class="section-title text-black">Analisis</h2>
         <p id="analysisText" class="mt-1 text-sm leading-relaxed text-slate-600">
-          Memuat hasil pemeriksaan dari API.
+          Memuat hasil pemeriksaan...
         </p>
       </section>
 
@@ -847,6 +848,7 @@
               <option value="valid">Valid</option>
               <option value="tidak-sesuai">Tidak Sesuai</option>
               <option value="warning">Warning</option>
+              <option value="duplikat">Duplikat</option>
             </select>
           </div>
 

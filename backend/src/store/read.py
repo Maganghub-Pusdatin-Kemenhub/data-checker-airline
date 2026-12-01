@@ -315,6 +315,7 @@ def _finding_filters(
             "tidak-lengkap": "is_complete=0",
             "tidak-sesuai": "content_label='Tidak Sesuai'",
             "warning": "content_label='Warning'",
+            "duplikat": "is_duplicate=1",
         }
         if mark in mark_clauses:
             clauses.append(mark_clauses[mark])
