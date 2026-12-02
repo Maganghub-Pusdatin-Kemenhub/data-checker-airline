@@ -1,5 +1,5 @@
-from collections.abc import Sequence
-from contextlib import closing
+from collections.abc import Generator, Sequence
+from contextlib import contextmanager
 from datetime import date
 import json
 from typing import Any, cast
@@ -33,6 +33,20 @@ def _connect() -> Any:
     # Pin the whole request to one snapshot, otherwise a publish mid-request gives half old, half new data.
     conn.start_transaction(isolation_level="REPEATABLE READ", consistent_snapshot=True, readonly=True)
     return conn
+
+
+# Function to yield a read-only snapshot session and end its transaction before returning to the pool
+@contextmanager
+def _read_session() -> Generator[Any, None, None]:
+    conn = _connect()
+    try:
+        yield conn
+    finally:
+        try:
+            if getattr(conn, "in_transaction", False):
+                conn.rollback()             # release snapshot before returning connection to pool
+        finally:
+            conn.close()
 
 
 # Function to decode JSON columns when returned as raw strings or bytes, because drivers vary
@@ -115,7 +129,7 @@ def _select_run(conn: Any, month: str | None = None, run_id: str | None = None) 
 
 # Function to list published report months, because the UI selector defaults to the newest month
 def months() -> dict[str, Any]:
-    with closing(_connect()) as conn:
+    with _read_session() as conn:
         with conn.cursor() as cur:
             cur.execute("SELECT period_month,run_id,published_at FROM runs WHERE status='published' ORDER BY period_month DESC")
             items = [{"month": r[0].strftime("%Y-%m"), "run_id": r[1], "published_at": r[2].isoformat()} for r in cur.fetchall()]
@@ -140,7 +154,7 @@ def summary_report(
     airline: str | None = None,
 ) -> dict[str, Any]:
     # Query only the requested scopes, optionally narrowed to a single airline.
-    with closing(_connect()) as conn:
+    with _read_session() as conn:
         meta = _select_run(conn, month, run_id)
         where = "run_id=%s AND scope IN (" + ",".join(["%s"] * len(scopes)) + ")"
         params: tuple[Any, ...] = (meta["run_id"], *scopes)
@@ -215,7 +229,7 @@ def daily_by_airline(
 def flight(row_no: int, month: str, run_id: str, airline: str | None = None) -> dict[str, Any]:
     if airline is not None:
         airline = _required_airline(airline)
-    with closing(_connect()) as conn:
+    with _read_session() as conn:
         meta = _select_run(conn, month, run_id)
         target_run_id = meta["run_id"]
         columns = "row_result" if airline is None else "row_result,duplicate_group"
@@ -311,7 +325,7 @@ def findings(
         airline = _required_airline(airline)
     limit = max(1, min(int(limit or 25), 200))
     offset = max(0, int(offset or 0))
-    with closing(_connect()) as conn:
+    with _read_session() as conn:
         meta = _select_run(conn, month, run_id)
         where, params = _finding_filters(meta["run_id"], mark, airline, q, from_date, to_date, airline_view)
         with conn.cursor() as cur:
@@ -371,7 +385,7 @@ def _checkpoint_status(conn: Any, month: date | None, run_id: str | None = None)
 def run_status(month: str | None = None, run_id: str | None = None) -> dict[str, Any]:
     requested = _parse_month(month)
     canonical_id = _parse_run_id(run_id) if run_id is not None else None
-    with closing(_connect()) as conn:
+    with _read_session() as conn:
         with conn.cursor() as cur:
             if canonical_id is not None:
                 cur.execute(
