@@ -8,7 +8,6 @@ import httpx
 import pytest
 from store import read
 from fastapi.testclient import TestClient
-from api import reports as report_service
 
 
 @pytest.fixture
@@ -50,7 +49,6 @@ def api_report(flight_records):
         "daily_by_airline": [{"airline": "ZY", "tanggal": "2026-08-02", "total": 2}],
         "scorecard": [{"airline": "ZX", "flights": 4}, {"airline": "ZY", "flights": 2}],
         "findings": findings, "valid_rows": valid_rows,
-        "insights": ["Synthetic report for API tests"],
     }
 
 
@@ -58,7 +56,7 @@ def api_report(flight_records):
 def client(api_report, monkeypatch):
     """Exercise HTTP routes with an isolated read adapter, never local MySQL."""
     api_module = importlib.import_module("api.app")
-    monkeypatch.setattr(report_service, "_latest", lambda *args, **kwargs: api_report)
+    monkeypatch.setattr(read, "summary_report", lambda *args, **kwargs: api_report)
     monkeypatch.setattr(config, "SIMULATION_MODE", True)
     monkeypatch.setattr(config, "ETL_CONTROL_TOKEN", "synthetic-etl-token")
     state = {"running": False, "pct": 100, "fase": "Selesai",
@@ -103,8 +101,7 @@ def client(api_report, monkeypatch):
 
 
 @pytest.mark.parametrize("endpoint", [
-    "/api/kpis", "/api/metrics", "/api/trends", "/api/daily",
-    "/api/findings", "/api/scorecard", "/api/insights", "/api/runs/status",
+    "/api/months", "/api/daily", "/api/findings", "/api/runs/status",
 ])
 def test_read_endpoints_return_json_from_synthetic_report(client, endpoint):
     response = client.get(endpoint)
@@ -227,7 +224,7 @@ def test_manual_run_returns_a_run_reference_and_readable_status(client, api_repo
 
 
 def test_failed_manual_run_releases_lock_and_keeps_public_result(client, monkeypatch):
-    previous = client.get("/api/kpis").json()
+    previous = client.get("/api/overview", params={"month": "2026-08"}).json()
 
     def fail(*args, **kwargs):
         raise httpx.ConnectError("synthetic ETL connection failure")
@@ -238,7 +235,7 @@ def test_failed_manual_run_releases_lock_and_keeps_public_result(client, monkeyp
         "month": "2026-08", "run_id": "00000000-0000-4000-8000-000000000001",
     })
     assert response.status_code == 503
-    assert client.get("/api/kpis").json() == previous
+    assert client.get("/api/overview", params={"month": "2026-08"}).json() == previous
 
 
 def test_simulation_mode_is_exposed_without_an_extra_endpoint(client):
@@ -364,19 +361,17 @@ def test_exact_dashboard_status_reads_mysql_adapter_without_etl_http(client, mon
 
 def test_missing_results_return_empty_reports_without_fake_scores(client, api_report):
     api_report.clear()
-    assert client.get("/api/kpis").json() == {}
-    assert client.get("/api/metrics").json() == {}
-    assert client.get("/api/scorecard").json() == []
+    assert client.get("/api/daily").json() == []
     assert client.get("/api/findings").json()["total"] == 0
 
 
 @pytest.mark.regression
 def test_unavailable_metrics_are_serializable_api_values(client, api_report):
     api_report["metrics"].update(kesesuaian=None, kewajaran=None)
-    response = client.get("/api/metrics")
+    response = client.get("/api/overview", params={"month": "2026-08"})
     assert response.status_code == 200, "Unavailable metrics must not make JSON serialization fail"
-    assert response.json()["kesesuaian"] is None
-    assert response.json()["kewajaran"] is None
+    assert response.json()["metrics"]["kesesuaian"] is None
+    assert response.json()["metrics"]["kewajaran"] is None
 
 
 @pytest.fixture
@@ -402,7 +397,7 @@ def test_airline_overview_limits_the_response_to_scope_and_comparison(airline_ap
     cursor.fetchone.return_value = published
     cursor.fetchall.return_value = [
         ("global", {"metrics": {**fleet, "skor": 75, "metric_counts": {}},
-                    "kpis": {"total": 12}, "insights": ["Ringkasan gabungan"],
+                    "kpis": {"total": 12},
                     "scorecard": [{"airline": "OTHER", "flights": 10}]}),
         *(("airline", row) for row in scorecard),
     ]
