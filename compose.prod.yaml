@@ -71,6 +71,8 @@ services:
       DASHBOARD_DB_PASSWORD: ${DASHBOARD_DB_PASSWORD:?DASHBOARD_DB_PASSWORD wajib diisi di .env.prod}
       FRONTEND_ORIGINS: ${FRONTEND_ORIGINS:?FRONTEND_ORIGINS wajib diisi di .env.prod}
       SIMULATION_MODE: "false"
+      WEB_CONCURRENCY: ${READ_API_WORKERS:-2}
+      DASHBOARD_DB_POOL_SIZE: ${DASHBOARD_DB_POOL_SIZE:-8}
     ports:
       - "127.0.0.1:${READ_API_PORT:-8000}:8000"
     healthcheck:
