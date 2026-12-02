@@ -11,11 +11,9 @@ from checker import reports, rows
 from ingest import normalizer
 from store import build as build_store
 
-# --- CONSTANTS & COMPATIBILITY ALIASES ---
+# --- CONSTANTS ---
 
 POLL_SECONDS = 5.0
-SourceRun = build_store.SourceRun
-_choose_candidate = build_store._choose_candidate  # pyright: ignore[reportPrivateUsage] -- compatibility alias for test_split_db_schema
 
 
 # --- ORCHESTRATION & ENTRYPOINT ---

@@ -18,6 +18,7 @@ RUN_ID = "00000000-0000-4000-8000-000000000021"
 def client(monkeypatch):
     monkeypatch.setattr(config, "ETL_CONTROL_TOKEN", "synthetic-control-token")
     monkeypatch.setattr(control, "recover_idle_runs", lambda *a, **k: None)
+    monkeypatch.setattr(control, "reconcile_source_deliveries", lambda *a, **k: {"acknowledged": 0, "retired": 0})
     with TestClient(etl_app.app, raise_server_exceptions=False) as test_client:
         yield test_client
 
@@ -36,7 +37,7 @@ def test_etl_routes_require_the_shared_bearer_token(client, monkeypatch):
 def test_new_run_returns_202_only_after_worker_start_receipt(client, monkeypatch):
     accepted = {"run_id": RUN_ID, "month": "2026-08", "status": "running",
                 "running": True, "pct": 5, "fase": "Memuat sumber", "error": None}
-    monkeypatch.setattr(etl_app, "_status", lambda run_id: None)
+    monkeypatch.setattr(etl_app, "_status", lambda run_id, **k: None)
     monkeypatch.setattr(etl_app, "_spawn_worker", lambda month, run_id: JSONResponse(status_code=202, content=accepted))
     response = client.post("/runs", params={"month": "2026-08", "run_id": RUN_ID},
                            headers={"Authorization": "Bearer synthetic-control-token"})
@@ -48,7 +49,7 @@ def test_replaying_terminal_run_returns_existing_result_without_spawn(client, mo
     existing = {"run_id": RUN_ID, "month": "2026-08", "status": "failed",
                 "running": False, "pct": 5, "fase": "Gagal", "error": "ValueError"}
     spawn = Mock()
-    monkeypatch.setattr(etl_app, "_status", lambda run_id: existing)
+    monkeypatch.setattr(etl_app, "_status", lambda run_id, **k: existing)
     monkeypatch.setattr(etl_app, "_spawn_worker", spawn)
     response = client.post("/runs", params={"month": "2026-08", "run_id": RUN_ID},
                            headers={"Authorization": "Bearer synthetic-control-token"})
@@ -60,7 +61,7 @@ def test_replaying_terminal_run_returns_existing_result_without_spawn(client, mo
 def test_replaying_id_for_a_different_month_returns_conflict(client, monkeypatch):
     existing = {"run_id": RUN_ID, "month": "2026-08", "status": "failed",
                 "running": False, "pct": 0, "fase": "Gagal", "error": None}
-    monkeypatch.setattr(etl_app, "_status", lambda run_id: existing)
+    monkeypatch.setattr(etl_app, "_status", lambda run_id, **k: existing)
     response = client.post("/runs", params={"month": "2026-09", "run_id": RUN_ID},
                            headers={"Authorization": "Bearer synthetic-control-token"})
     assert response.status_code == 409
@@ -69,7 +70,7 @@ def test_replaying_id_for_a_different_month_returns_conflict(client, monkeypatch
 def test_status_route_returns_exact_run_state(client, monkeypatch):
     expected = {"run_id": RUN_ID, "month": "2026-08", "status": "superseded",
                 "running": False, "pct": 100, "fase": "Selesai", "error": None}
-    monkeypatch.setattr(etl_app, "_status", lambda run_id: expected)
+    monkeypatch.setattr(etl_app, "_status", lambda run_id, **k: expected)
     response = client.get(f"/runs/{RUN_ID}", headers={"Authorization": "Bearer synthetic-control-token"})
     assert response.status_code == 200
     assert response.json() == expected
@@ -83,7 +84,6 @@ def test_split_control_status_keeps_publication_pending_after_ingest(client, mon
         "status": "completed", "record_count": 12, "error": None,
     }
     get_run = Mock(return_value=registry)
-    monkeypatch.setattr(connection, "split_enabled", lambda: True)
     monkeypatch.setattr(source_store, "get_run", get_run)
     monkeypatch.setattr(read, "run_status", Mock(side_effect=read.MissingReport("pending")))
 
@@ -99,8 +99,7 @@ def test_split_control_status_keeps_publication_pending_after_ingest(client, mon
 
 
 def test_ingest_receipt_never_queries_dashboard(client, monkeypatch):
-    from store import connection, read, source as source_store
-    monkeypatch.setattr(connection, "split_enabled", lambda: True)
+    from store import read, source as source_store
     monkeypatch.setattr(source_store, "get_run", lambda *args, **kwargs: {
         "run_id": RUN_ID, "month": "2026-08", "status": "completed", "error": None})
     dashboard = Mock(side_effect=AssertionError("intake contacted DB2"))
@@ -116,10 +115,9 @@ def test_ingest_receipt_never_queries_dashboard(client, monkeypatch):
 
 
 def test_publication_status_does_not_require_source_when_result_is_known(client, monkeypatch):
-    from store import connection, read, source as source_store
+    from store import read, source as source_store
     expected = {"run_id": RUN_ID, "month": "2026-08", "status": "published", "running": False,
                 "pct": 100, "fase": "Selesai", "error": None, "result_available": True}
-    monkeypatch.setattr(connection, "split_enabled", lambda: True)
     monkeypatch.setattr(read, "run_status", lambda **kwargs: expected)
     source_reader = Mock(side_effect=AssertionError("published status contacted DB1"))
     monkeypatch.setattr(source_store, "get_run", source_reader)
@@ -128,10 +126,9 @@ def test_publication_status_does_not_require_source_when_result_is_known(client,
 
 
 def test_processing_status_is_available_when_source_is_down(client, monkeypatch):
-    from store import connection, read
+    from store import read
     expected = {"run_id": RUN_ID, "month": "2026-08", "status": "running", "running": True,
                 "pct": 45, "fase": "Pelabelan record", "error": None, "result_available": False}
-    monkeypatch.setattr(connection, "split_enabled", lambda: True)
     monkeypatch.setattr(read, "run_status", lambda **kwargs: expected)
     forbidden = Mock(side_effect=AssertionError("publication monitor attempted source recovery"))
     monkeypatch.setattr(control, "recover_idle_runs", forbidden)
@@ -143,8 +140,7 @@ def test_processing_status_is_available_when_source_is_down(client, monkeypatch)
 
 def test_bad_dashboard_credentials_are_not_hidden_as_pending_publication(client, monkeypatch):
     import mysql.connector
-    from store import connection, read
-    monkeypatch.setattr(connection, "split_enabled", lambda: True)
+    from store import read
     monkeypatch.setattr(read, "run_status", Mock(side_effect=mysql.connector.ProgrammingError(
         "authentication denied", errno=1045)))
     with pytest.raises(mysql.connector.ProgrammingError):
@@ -156,7 +152,6 @@ def test_split_recovery_uses_source_connection_and_registry(monkeypatch):
 
     conn = Mock()
     recover = Mock()
-    monkeypatch.setattr(connection, "split_enabled", lambda: True)
     monkeypatch.setattr(connection, "connect", Mock(return_value=conn))
     monkeypatch.setattr(write, "worker_lock", lambda _conn: nullcontext())
     monkeypatch.setattr(source_store, "recover_interrupted", recover)
@@ -176,7 +171,7 @@ def test_worker_busy_returns_conflict_when_no_requested_run_exists(monkeypatch):
             return self.returncode
 
     monkeypatch.setattr(etl_app.subprocess, "Popen", lambda *a, **k: BusyProcess())
-    monkeypatch.setattr(etl_app, "_status", lambda run_id: None)
+    monkeypatch.setattr(etl_app, "_status", lambda run_id, **k: None)
     monkeypatch.setattr(control, "recover_idle_runs", lambda *a, **k: None)
     from fastapi import HTTPException
     with pytest.raises(HTTPException) as exc:
@@ -203,7 +198,7 @@ def test_startup_receipt_is_post_commit_and_month_mismatch_is_conflict(monkeypat
     assert response.status_code == 202
     assert commands[0][-5:] == ["--month", "2026-08", "--hubnet", "--run-id", RUN_ID]
 
-    monkeypatch.setattr(etl_app, "_status", lambda run_id: running_row)
+    monkeypatch.setattr(etl_app, "_status", lambda run_id, **k: running_row)
     from fastapi import HTTPException
     with pytest.raises(HTTPException) as exc:
         etl_app._response_for_status(etl_app._status(RUN_ID), "2026-09")
@@ -211,14 +206,15 @@ def test_startup_receipt_is_post_commit_and_month_mismatch_is_conflict(monkeypat
 
 
 def test_startup_recovery_only_changes_rows_when_global_worker_lock_is_free(monkeypatch):
-    from store import connection, write
+    from store import connection, source as source_store, write
     conn = Mock()
-    monkeypatch.setattr(connection, "connect", lambda: conn)
+    monkeypatch.setattr(connection, "connect", Mock(return_value=conn))
     recover = Mock()
-    monkeypatch.setattr(write, "recover_interrupted", recover)
+    monkeypatch.setattr(source_store, "recover_interrupted", recover)
     monkeypatch.setattr(write, "worker_lock", lambda c: nullcontext())
     control.recover_idle_runs(ignore_unavailable=True)
-    recover.assert_called_once_with(conn)
+    connection.connect.assert_called_once_with("source")
+    recover.assert_called_once_with(conn, run_id=None)
     conn.close.assert_called_once()
 
     conn.reset_mock()
@@ -237,7 +233,8 @@ def test_status_poll_recovers_stale_running_row_through_etl_control(client, monk
     recover = Mock()
     monkeypatch.setattr(etl_app, "_status", status)
     monkeypatch.setattr(control, "recover_idle_runs", recover)
-    response = client.get(f"/runs/{RUN_ID}", headers={"Authorization": "Bearer synthetic-control-token"})
+    response = client.get(f"/runs/{RUN_ID}", params={"stage": "ingest"},
+                          headers={"Authorization": "Bearer synthetic-control-token"})
     assert response.status_code == 200
     assert response.json() == failed
     recover.assert_called_once_with(RUN_ID)

@@ -7,7 +7,7 @@ CREATE TABLE source_runs (
     ingest_sequence BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
     period_month DATE NOT NULL,
     source VARCHAR(32) NOT NULL,
-    status ENUM('running', 'completed', 'failed', 'metadata_only') NOT NULL,
+    status ENUM('running', 'completed', 'failed') NOT NULL,
     started_at DATETIME(6) NOT NULL,
     finished_at DATETIME(6) NULL,
     error_message TEXT NULL,
@@ -15,7 +15,6 @@ CREATE TABLE source_runs (
     payload_deleted_at DATETIME(6) NULL,
     replaced_by_run_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NULL,
     delivered_at DATETIME(6) NULL,
-    legacy_metadata JSON NULL,
     delivery_metadata JSON NULL,
     PRIMARY KEY (run_id),
     UNIQUE KEY uq_source_ingest_sequence (ingest_sequence),
@@ -26,7 +25,6 @@ CREATE TABLE source_runs (
         (status = 'running' AND finished_at IS NULL AND error_message IS NULL AND record_count = 0)
         OR (status = 'completed' AND finished_at IS NOT NULL AND error_message IS NULL AND record_count > 0)
         OR (status = 'failed' AND finished_at IS NOT NULL AND error_message IS NOT NULL AND record_count = 0)
-        OR (status = 'metadata_only' AND finished_at IS NOT NULL AND legacy_metadata IS NOT NULL)
     ),
     CONSTRAINT ck_source_payload_retirement CHECK (
         (payload_deleted_at IS NULL AND replaced_by_run_id IS NULL)

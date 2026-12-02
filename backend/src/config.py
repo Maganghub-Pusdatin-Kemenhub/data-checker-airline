@@ -42,14 +42,6 @@ def _env_bool(name: str, default: bool = False) -> bool:
     raise ValueError(f"{name} must be true/false, 1/0, yes/no, or on/off.")
 
 
-# Function to validate TCP port env vars, because out-of-range ports fail late at bind time
-def _env_port(name: str, default: int) -> int:
-    value = int(os.environ.get(name, str(default)))
-    if not 1 <= value <= 65535:
-        raise ValueError(f"{name} must be between 1 and 65535.")
-    return value
-
-
 # Function to validate positive finite duration env vars, because timeouts cannot be zero or NaN
 def _env_seconds(name: str, default: float) -> float:
     value = float(os.environ.get(name, str(default)))
@@ -152,8 +144,6 @@ SIMULATION_MODE = _env_bool("SIMULATION_MODE", False)
 FRONTEND_ORIGINS = _env_origins()
 ETL_BASE_URL = os.environ.get("ETL_BASE_URL", "http://127.0.0.1:8001").rstrip("/")
 ETL_CONTROL_TOKEN = os.environ.get("ETL_CONTROL_TOKEN", "")
-ETL_LISTEN_HOST = os.environ.get("ETL_LISTEN_HOST", "127.0.0.1")
-ETL_LISTEN_PORT = _env_port("ETL_LISTEN_PORT", 8001)
 ETL_START_TIMEOUT_SECONDS = _env_seconds("ETL_START_TIMEOUT_SECONDS", 20)
 ETL_REQUEST_TIMEOUT_SECONDS = _env_seconds("ETL_REQUEST_TIMEOUT_SECONDS", 30)
 ETL_POLL_INTERVAL_SECONDS = _env_seconds("ETL_POLL_INTERVAL_SECONDS", 1)

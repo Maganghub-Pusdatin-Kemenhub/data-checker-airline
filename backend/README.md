@@ -17,9 +17,7 @@ Layanan backend berbasis FastAPI + MySQL untuk mengambil data penerbangan bulana
 Alih-alih menghafal ratusan fungsi, cukup pahami **dua jalur utama** ini:
 
 1. **Data Masuk (ETL):**
-   `trigger_etl.py` mengirim perintah ke `api/etl_app.py`, yang menyalakan `worker.py` di latar belakang. `worker.py` mengambil dan membersihkan input lewat `ingest/`:
-   - **Split 2-DB (setup utama):** `worker.py` menyimpan data mentah ke **DB1** (`airline_source`). Proses terpisah `builder.py` melakukan polling DB1 setiap 5 detik, menjalankan `checker/`, lalu menerbitkan hasil ke **DB2** (`airline_dashboard`).
-   - **Mode 1-DB (jalur pintas lokal opsional):** `worker.py` langsung menjalankan `checker/` dan publish ke satu MySQL tanpa `builder.py` (garis putus-putus).
+   `trigger_etl.py` mengirim perintah ke `api/etl_app.py`, yang menyalakan `worker.py` di latar belakang. `worker.py` mengambil input lewat `ingest/` dan menyimpan data mentah ke **DB1** (`airline_source`). Proses terpisah `builder.py` melakukan polling DB1 setiap 5 detik, menormalkan dan menjalankan `checker/`, lalu menerbitkan hasil ke **DB2** (`airline_dashboard`).
 
 ```mermaid
 %%{init: {"flowchart": {"nodeSpacing": 20, "rankSpacing": 32, "curve": "stepAfter"}, "themeVariables": {"fontSize": "14px"}}}%%
@@ -28,7 +26,6 @@ flowchart LR
     wrk --> db1[("DB1<br/>source")]
     db1 --> bld["builder.py"]
     bld --> chk["checker/"]
-    wrk -.->|"opsional: 1-DB"| chk
     chk --> pub["store/<br/>publish"] --> db2[("DB2<br/>dashboard")]
 
     classDef db fill:#0f294a,stroke:#0b0f19,stroke-width:2px,color:#f8fafc
@@ -103,16 +100,15 @@ Setiap file punya ratusan detail internal, tetapi Anda cukup mengenal **pintu ma
 ### `store/` — Semua Akses MySQL, Lock, & Publish
 | File | Fungsi utama / kelas | Peran |
 | --- | --- | --- |
-| `store/connection.py` | `connect`, `split_enabled` | Membuka koneksi MySQL sesuai peran (`ingest`, `builder`, `reader`) |
+| `store/connection.py` | `connect` | Membuka koneksi MySQL sesuai peran (`source`, `source_read`, `read`, `dashboard_writer`) |
 | `store/errors.py` | `RunStatus`, `RunOutcome`, `WorkerBusy`, `RunAlreadyExists`, `RunIdConflict` | Tipe status hasil run yang seragam & daftar error domain |
-| `store/run.py` | `open_run_session`, `RunSession`, `ingest_source_run` | Membungkus transaksi & lock untuk `worker.py` |
 | `store/build.py` | `open_build_session`, `BuildSession`, `BuildTask` | Membungkus snapshot DB1, checkpoint, & publish DB2 untuk `builder.py` |
-| `store/control.py` | `is_split_mode`, `get_control_run_status`, `recover_idle_runs` | Pembaca status & pemulih run yatim untuk `api/etl_app.py` |
-| `store/source.py` | `ingest`, `ingest_from_loader`, `read_payloads`, `reconcile_deliveries` | Operasi tabel DB1 (`source_runs`, `source_records`) |
-| `store/write.py` | `publish`, `worker_lock`, `validate_month`, `recover_interrupted` | Lock penulis tunggal & publish atomik DB2 / single-DB |
+| `store/control.py` | `ingest_source_run`, `get_control_run_status`, `recover_idle_runs` | Wrapper ingest `worker.py`, pembaca status, & pemulih run yatim untuk `api/etl_app.py` |
+| `store/source.py` | `ingest_from_loader`, `read_payloads`, `reconcile_deliveries` | Operasi tabel DB1 (`source_runs`, `source_records`) |
+| `store/write.py` | `publish`, `worker_lock`, `validate_month` | Lock penulis tunggal & publish atomik DB2 |
 | `store/read.py` | `months`, `overview`, `flight`, `findings`, `run_status` | Pembaca snapshot dashboard (mengembalikan HTTP 410 jika tergantikan) |
 | `store/recovery.py` | `restore_history` | Membangun ulang DB2 yang kosong dari riwayat DB1 |
-| `store/sql/` | `split/*.sql`, `legacy/*.sql` | Skema DDL tabel DB1, DB2, dan mode 1-DB lokal |
+| `store/sql/` | `split/*.sql` | Skema DDL tabel DB1 dan DB2 |
 
 ### Entrypoint & Utilitas (`backend/src/`)
 | File | Fungsi utama | Peran |

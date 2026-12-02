@@ -299,7 +299,6 @@ Browser (:8080 frontend)
 </tr>
 </tbody>
 </table>
-<p>Mode tunggal 1-DB lama tetap tersedia lewat <code>backend/src/store/sql/legacy/single_db.sql</code> hanya untuk kompatibilitas pengujian lokal apabila <code>SOURCE_DB_DATABASE</code> tidak disetel.</p>
 
 <h2 id="2-di-mana-program-berjalan-dan-memakai-sumber-daya-siapa">2. Di mana program berjalan dan memakai sumber daya siapa</h2>
 <p>Dalam pengujian lokal (<code>start-windows.ps1</code> atau <code>compose.yaml</code>), ketujuh unit sistem berjalan sebagai proses terpisah agar kegagalan atau beban pada satu proses tidak mematikan proses lain. Memori pemeriksaan Pandas ditanggung proses <code>builder.py</code>, I/O HTTP ke HUBNET ditanggung <code>worker.py</code>, penyimpanan mentah ditanggung DB1, dan pembacaan cepat dashboard dilayani DB2 melalui <code>read-api</code>.</p>
@@ -3887,7 +3886,7 @@ opened. The complete license is preserved in
 <tr>
 <td><strong>DB1</strong> (<code>airline_source</code>)</td>
 <td><code>source_runs</code></td>
-<td>PK <code>run_id</code>, UK <code>ingest_sequence</code> — Registrasi ingest bulanan, status (<code>running</code>, <code>completed</code>, <code>failed</code>, <code>metadata_only</code>), dan metadata pengiriman.</td>
+<td>PK <code>run_id</code>, UK <code>ingest_sequence</code> — Registrasi ingest bulanan, status (<code>running</code>, <code>completed</code>, <code>failed</code>), dan metadata pengiriman.</td>
 </tr>
 <tr>
 <td><strong>DB1</strong> (<code>airline_source</code>)</td>
@@ -4955,9 +4954,9 @@ opened. The complete license is preserved in
           <g data-er-row="2">
             <line x1="437" y1="330" x2="702" y2="330" class="c-grid er-row-rule" stroke-width="0.5"/>
 
-            <rect x="447" y="335" width="22" height="13" rx="3" class="er-key-badge" data-er-badge="fk"/><text x="458" y="345" class="t-messagebus" font-size="9" font-weight="600">FK</text>
-            <text x="479" y="345" class="t-primary" font-size="11">result_run_id</text>
-            <text x="690" y="345" class="er-type" font-size="10.5" text-anchor="end">char(36)</text>
+
+            <text x="479" y="345" class="t-primary" font-size="11">schema_version</text>
+            <text x="690" y="345" class="er-type" font-size="10.5" text-anchor="end">smallint</text>
           </g>
           <g data-er-row="3">
             <line x1="437" y1="350" x2="702" y2="350" class="c-grid er-row-rule" stroke-width="0.5"/>
@@ -6033,7 +6032,7 @@ opened. The complete license is preserved in
 <p>Kebenaran perilaku diuji berlapis tanpa melewati tes integrasi:</p>
 <ul>
 <li><strong>Pemeriksaan statis:</strong> <code>ruff</code> pada <code>backend/</code> dan gate AST batas paket <code>store/</code> (<code>backend/tests/test_store_boundary.py</code>).</li>
-<li><strong>Uji Unit &amp; Integrasi MySQL Nyata:</strong> seluruh unit dan integration test pada mode Split 2-DB maupun legacy 1-DB di <code>backend/tests/</code> menggunakan skema MySQL 8.4 aktual.</li>
+<li><strong>Uji Unit &amp; Integrasi MySQL Nyata:</strong> seluruh unit dan integration test pada mode Split 2-DB di <code>backend/tests/</code> menggunakan skema MySQL 8.4 aktual.</li>
 </ul>
 <p>Uji beban bersamaan untuk membuktikan target tampilan &lt; 10 detik pada infrastruktur server target masih menjadi agenda verifikasi saat deployment disiapkan.</p>
 
@@ -6056,7 +6055,7 @@ opened. The complete license is preserved in
 </tr>
 <tr>
 <td>Worker atau Builder mati mendadak saat <code>running</code></td>
-<td><code>recover_interrupted</code> (di <code>source.py</code> / <code>write.py</code>) dan lifecycle <code>etl_app.py</code> menandai run yatim <code>failed</code> begitu lock bebas; Builder mencoba ulang error transien secara otomatis.</td>
+<td><code>recover_interrupted</code> (di <code>source.py</code>) dan lifecycle <code>etl_app.py</code> menandai run yatim <code>failed</code> begitu lock bebas; Builder mencoba ulang error transien secara otomatis.</td>
 </tr>
 <tr>
 <td>DB2 kosong sementara riwayat DB1 masih ada</td>
@@ -6098,16 +6097,15 @@ opened. The complete license is preserved in
 <tr><td><code>backend/src/ingest/hubnet_client.py</code></td><td>Aktif</td><td>HTTP client pengambil JSON bulanan dari sumber HUBNET</td></tr>
 <tr><td><code>backend/src/store/__init__.py</code></td><td>Paket</td><td>Penanda paket Python penyimpanan</td></tr>
 <tr><td><code>backend/src/store/build.py</code></td><td>Aktif</td><td>Sesi transaksi BuildSession DB1/DB2, checkpoint, dan pemicu recovery</td></tr>
-<tr><td><code>backend/src/store/connection.py</code></td><td>Aktif</td><td>Factory koneksi MySQL Connector/Python untuk peran Split 2-DB &amp; 1-DB</td></tr>
-<tr><td><code>backend/src/store/control.py</code></td><td>Aktif</td><td>Operasi status &amp; pemulihan run untuk FastAPI etl-control</td></tr>
+<tr><td><code>backend/src/store/connection.py</code></td><td>Aktif</td><td>Factory koneksi MySQL Connector/Python untuk peran Split 2-DB</td></tr>
+<tr><td><code>backend/src/store/control.py</code></td><td>Aktif</td><td>Delegasi ingest &amp; operasi status/pemulihan run untuk worker.py dan etl-control</td></tr>
 <tr><td><code>backend/src/store/errors.py</code></td><td>Aktif</td><td>Tipe error DB/run serta enum RunStatus dan dataclass RunOutcome</td></tr>
 <tr><td><code>backend/src/store/read.py</code></td><td>Aktif</td><td>Pembaca snapshot DB2/MySQL, pemilih run, dan deteksi HTTP 410</td></tr>
 <tr><td><code>backend/src/store/recovery.py</code></td><td>Aktif</td><td>Pemulihan otomatis DB2 kosong dari source_runs &amp; source_records DB1</td></tr>
-<tr><td><code>backend/src/store/run.py</code></td><td>Aktif</td><td>Sesi RunSession &amp; wrapper ingest DB1/1-DB untuk worker.py</td></tr>
 <tr><td><code>backend/src/store/source.py</code></td><td>Aktif</td><td>Manajemen transaksi &amp; lock DB1 (source_runs, source_records)</td></tr>
 <tr><td><code>backend/src/store/write.py</code></td><td>Aktif</td><td>Penguncian worker_lock, validasi bulan, dan publish atomik ke DB2</td></tr>
 <tr><td><code>backend/src/trigger_etl.py</code></td><td>Aktif</td><td>CLI pemicu run ETL idempoten bertoken ke etl-control</td></tr>
-<tr><td><code>backend/src/worker.py</code></td><td>Aktif</td><td>Koordinator ingest bulanan (Split 2-DB ke DB1 dan mode 1-DB lokal)</td></tr>
+<tr><td><code>backend/src/worker.py</code></td><td>Aktif</td><td>Koordinator ingest bulanan ke DB1 (Split 2-DB)</td></tr>
 <tr><td><code>backend/dev/fake_hubnet.py</code></td><td>Aktif dev</td><td>Server HTTP tiruan HUBNET lokal (:8100)</td></tr>
 <tr><td><code>backend/dev/shift_export_months.py</code></td><td>Aktif dev</td><td>Generator JSON simulasi lintas bulan/tahun dengan pergeseran tanggal</td></tr>
 <tr><td><code>backend/dev/simulation.py</code></td><td>Aktif dev</td><td>Penggerak penjadwal lokal (rotate/latest/custom) setiap 5 menit</td></tr>
@@ -6118,7 +6116,6 @@ opened. The complete license is preserved in
 <tr><td><code>backend/tests/test_hubnet_client.py</code></td><td>Uji</td><td>Pengujian unit atau integrasi MySQL; lihat backend/README.md</td></tr>
 <tr><td><code>backend/tests/test_ingest_normalization.py</code></td><td>Uji</td><td>Pengujian unit atau integrasi MySQL; lihat backend/README.md</td></tr>
 <tr><td><code>backend/tests/test_loading_and_nationalities.py</code></td><td>Uji</td><td>Pengujian unit atau integrasi MySQL; lihat backend/README.md</td></tr>
-<tr><td><code>backend/tests/test_mysql_worker_integration.py</code></td><td>Uji</td><td>Pengujian unit atau integrasi MySQL; lihat backend/README.md</td></tr>
 <tr><td><code>backend/tests/test_pipeline_and_startup.py</code></td><td>Uji</td><td>Pengujian unit atau integrasi MySQL; lihat backend/README.md</td></tr>
 <tr><td><code>backend/tests/test_rules_and_labels.py</code></td><td>Uji</td><td>Pengujian unit atau integrasi MySQL; lihat backend/README.md</td></tr>
 <tr><td><code>backend/tests/test_scores_and_findings.py</code></td><td>Uji</td><td>Pengujian unit atau integrasi MySQL; lihat backend/README.md</td></tr>
@@ -6143,7 +6140,7 @@ CREATE TABLE source_runs (
     ingest_sequence BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
     period_month DATE NOT NULL,
     source VARCHAR(32) NOT NULL,
-    status ENUM(&#x27;running&#x27;, &#x27;completed&#x27;, &#x27;failed&#x27;, &#x27;metadata_only&#x27;) NOT NULL,
+    status ENUM(&#x27;running&#x27;, &#x27;completed&#x27;, &#x27;failed&#x27;) NOT NULL,
     started_at DATETIME(6) NOT NULL,
     finished_at DATETIME(6) NULL,
     error_message TEXT NULL,
@@ -6151,7 +6148,6 @@ CREATE TABLE source_runs (
     payload_deleted_at DATETIME(6) NULL,
     replaced_by_run_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NULL,
     delivered_at DATETIME(6) NULL,
-    legacy_metadata JSON NULL,
     delivery_metadata JSON NULL,
     PRIMARY KEY (run_id),
     UNIQUE KEY uq_source_ingest_sequence (ingest_sequence),
@@ -6162,7 +6158,6 @@ CREATE TABLE source_runs (
         (status = &#x27;running&#x27; AND finished_at IS NULL AND error_message IS NULL AND record_count = 0)
         OR (status = &#x27;completed&#x27; AND finished_at IS NOT NULL AND error_message IS NULL AND record_count &gt; 0)
         OR (status = &#x27;failed&#x27; AND finished_at IS NOT NULL AND error_message IS NOT NULL AND record_count = 0)
-        OR (status = &#x27;metadata_only&#x27; AND finished_at IS NOT NULL AND legacy_metadata IS NOT NULL)
     ),
     CONSTRAINT ck_source_payload_retirement CHECK (
         (payload_deleted_at IS NULL AND replaced_by_run_id IS NULL)
@@ -6180,9 +6175,7 @@ CREATE TABLE source_records (
     CONSTRAINT ck_source_record_row CHECK (row_no &gt; 0)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;</code></pre>
 <h3>Skema fisik DB2 (<code>backend/src/store/sql/split/db2_dashboard.sql</code> &amp; <code>db2_builder.sql</code>)</h3>
-<pre><code>-- DB2: Stage 2 read model (runs, flights, summaries + builder_checkpoints).
--- Source records are owned by DB1 source_records.payload; flags and
--- nationality_entries are omitted with no compatibility views.
+<pre><code>-- DB2: Read model for published dashboard results (runs, flights, summaries + builder_checkpoints).
 -- Development schema, MySQL 8.4 LTS. Apply only to an empty development database.
 -- No DROP, ALTER, implicit upgrades, credentials, or production database selection.
 -- UTC DATETIME values; period_month is the first day of the requested month.
@@ -6199,9 +6192,6 @@ CREATE TABLE runs (
     progress_pct TINYINT UNSIGNED NOT NULL DEFAULT 0,
     error_message TEXT NULL,
     schema_version SMALLINT UNSIGNED NOT NULL,
-    input_digest BINARY(32) NULL,
-    processing_digest BINARY(32) NULL,
-    result_run_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NULL,
     payload_deleted_at DATETIME(6) NULL,
     source_stamp VARCHAR(32) NOT NULL DEFAULT &#x27;&#x27;,
     record_count BIGINT UNSIGNED NOT NULL DEFAULT 0,
@@ -6210,11 +6200,8 @@ CREATE TABLE runs (
     PRIMARY KEY (run_id),
     UNIQUE KEY uq_one_public_run (published_month),
     KEY ix_runs_month_status (period_month, status, started_at),
-    KEY ix_runs_result_run_id (result_run_id),
     CONSTRAINT ck_run_month CHECK (DAYOFMONTH(period_month) = 1),
     CONSTRAINT ck_run_status CHECK (status IN (&#x27;running&#x27;, &#x27;published&#x27;, &#x27;superseded&#x27;, &#x27;failed&#x27;)),
-    CONSTRAINT ck_run_result_not_self CHECK (result_run_id IS NULL OR result_run_id &lt;&gt; run_id),
-    CONSTRAINT fk_run_result_owner FOREIGN KEY (result_run_id) REFERENCES runs (run_id),
     CONSTRAINT ck_run_progress CHECK (progress_pct &lt;= 100),
     CONSTRAINT ck_run_finished CHECK (
         (status = &#x27;running&#x27; AND finished_at IS NULL AND published_at IS NULL)
@@ -6298,35 +6285,37 @@ CREATE TABLE builder_checkpoints (
     build_status VARCHAR(16) NOT NULL,
     attempts INT UNSIGNED NOT NULL DEFAULT 0,
     last_error VARCHAR(255) NULL,
-    migration_snapshot_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NULL,
     updated_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6)
         ON UPDATE CURRENT_TIMESTAMP(6),
     PRIMARY KEY (run_id),
     KEY ix_builder_month_state (period_month, build_status, source_finished_at, run_id),
-    CONSTRAINT ck_builder_source_status CHECK (source_status IN (&#x27;running&#x27;, &#x27;completed&#x27;, &#x27;failed&#x27;, &#x27;metadata_only&#x27;)),
+    CONSTRAINT ck_builder_source_status CHECK (source_status IN (&#x27;running&#x27;, &#x27;completed&#x27;, &#x27;failed&#x27;)),
     CONSTRAINT ck_builder_source_sequence CHECK (source_sequence &gt; 0),
     CONSTRAINT ck_builder_status CHECK (
         build_status IN (&#x27;waiting&#x27;, &#x27;pending&#x27;, &#x27;processing&#x27;, &#x27;published&#x27;, &#x27;failed&#x27;, &#x27;superseded&#x27;)
     ),
     CONSTRAINT ck_builder_source_finished CHECK (
         (source_status = &#x27;running&#x27; AND source_finished_at IS NULL)
-        OR (source_status IN (&#x27;completed&#x27;, &#x27;failed&#x27;, &#x27;metadata_only&#x27;) AND source_finished_at IS NOT NULL)
+        OR (source_status IN (&#x27;completed&#x27;, &#x27;failed&#x27;) AND source_finished_at IS NOT NULL)
     )
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;</code></pre>
 <h3>Jalur ingest Split 2-DB (<code>backend/src/worker.py</code>)</h3>
-<pre><code>def _run_split(
+<pre><code>def run(
     month: date,
     load_records: Callable[[], list[dict[str, Any]]],
-    source: str,
-    connect: Callable[[str], Any] | None,
-    run_id: str | None,
+    source: str = &quot;file&quot;,
+    connect: Callable[[str], Any] | None = None,
+    run_id: str | None = None,
 ) -&gt; errors.RunOutcome:
+    if not callable(load_records):
+        raise TypeError(&quot;load_records must be callable.&quot;)
+
     requested_id = config.parse_run_id(run_id) if run_id is not None else str(uuid4())
 
     def announce_started(_reg: dict[str, Any] | None) -&gt; None:
         print(f&quot;Started run: {requested_id}&quot;, file=sys.stderr, flush=True)
 
-    ingested = run_store.ingest_source_run(
+    ingested = control.ingest_source_run(
         load_records, month, source, requested_id, connect=connect,
         on_started=announce_started,
     )
@@ -6337,28 +6326,6 @@ CREATE TABLE builder_checkpoints (
         source=ingested.get(&quot;source&quot;),
         record_count=ingested.get(&quot;record_count&quot;),
     )
-
-
-def run(
-    month: date,
-    load_frame: Callable[[], pd.DataFrame] | None = None,
-    source: str = &quot;file&quot;,
-    connect: Callable[..., Any] | None = None,
-    run_id: str | None = None,
-    *,
-    load_records: Callable[[], list[dict[str, Any]]] | None = None,
-    normalize_records: Callable[[list[dict[str, Any]]], pd.DataFrame] | None = None,
-) -&gt; errors.RunOutcome:
-    if load_records is not None and not callable(load_records):
-        raise TypeError(&quot;load_records must be callable.&quot;)
-    if load_records is None and not callable(load_frame):
-        raise TypeError(&quot;A frame loader or raw-record loader is required.&quot;)
-    if load_records is not None and not control.is_split_mode() and not callable(normalize_records):
-        raise TypeError(&quot;normalize_records must be callable with load_records.&quot;)
-    if control.is_split_mode():
-        if load_records is None:
-            raise TypeError(&quot;Split ingestion requires raw records; the builder owns normalization and checks.&quot;)
-        return _run_split(month, load_records, source, connect, run_id)
 </code></pre>
 <h3>Siklus polling &amp; pemulihan DB2 (<code>backend/src/builder.py</code>)</h3>
 <pre><code>def run_once(*, connect: Callable[[str], Any] | None = None) -&gt; str | None:
@@ -6388,8 +6355,6 @@ def run(
     checked: CheckedRows,
     report: dict[str, Any],
     *,
-    include_source: bool = True,
-    include_detail_tables: bool = True,
     restore_published_at: object = None,
 ) -&gt; None:
     # Replace the whole month in one commit so readers never observe partial rows.
@@ -6400,50 +6365,24 @@ def run(
             raise ValueError(&quot;Run tidak ada atau sudah selesai; tidak boleh ditulis ulang.&quot;)
         month = current[0][1]
         validate_month(checked.frame, month)
-        groups = payloads(checked, report, run_id, include_source=include_source, include_detail_tables=include_detail_tables)
+        flight_rows, summary_rows = payloads(checked, report, run_id)
 
         flight_cols = (
             &quot;run_id,row_no,source_id,source_ref_id,airline_code,flight_number,flight_date,&quot;
             &quot;origin_code,destination_code,is_complete,content_label,is_duplicate,is_finding,&quot;
-            &quot;duplicate_group&quot; + (&quot;,record_payload&quot; if include_source else &quot;&quot;) + &quot;,row_result&quot;
+            &quot;duplicate_group,row_result&quot;
         )
         flight_sql = f&quot;INSERT INTO flights ({flight_cols}) VALUES ({&#x27;,&#x27;.join([&#x27;%s&#x27;] * len(flight_cols.split(&#x27;,&#x27;)))})&quot;
         summary_sql = &quot;INSERT INTO summaries (run_id,summary_key,scope,airline_code,summary_date,payload) VALUES (%s,%s,%s,%s,%s,%s)&quot;
-        targets: tuple[tuple[str, str, list[tuple[Any, ...]]], ...]
-        if include_detail_tables:
-            delete_tables: tuple[str, ...] = (&quot;flags&quot;, &quot;nationality_entries&quot;, &quot;flights&quot;, &quot;summaries&quot;)
-            targets = (
-                (&quot;flights&quot;, flight_sql, groups[0]),
-                (&quot;nationality_entries&quot;, &quot;INSERT INTO nationality_entries (run_id,row_no,entry_no,raw_code,raw_pax,mapped_code,pax_value,spec_ok,pax_present,pax_notnum,pax_negative) VALUES (&quot; + &quot;,&quot;.join([&quot;%s&quot;] * 11) + &quot;)&quot;, groups[1]),
-                (&quot;flags&quot;, &quot;INSERT INTO flags (run_id,row_no,flag_code) VALUES (%s,%s,%s)&quot;, groups[2]),
-                (&quot;summaries&quot;, summary_sql, groups[3]),
-            )
-        else:
-            delete_tables = (&quot;flights&quot;, &quot;summaries&quot;)
-            targets = ((&quot;flights&quot;, flight_sql, groups[0]), (&quot;summaries&quot;, summary_sql, groups[3]))
-
-        invalid = execute(
-            conn,
-            &quot;SELECT r.run_id FROM runs r JOIN runs owner ON owner.run_id=r.result_run_id &quot;
-            &quot;WHERE (r.period_month=%s OR owner.period_month=%s) AND r.period_month&lt;&gt;owner.period_month LIMIT 1&quot;,
-            (month, month),
+        targets: tuple[tuple[str, str, list[tuple[Any, ...]]], ...] = (
+            (&quot;flights&quot;, flight_sql, flight_rows),
+            (&quot;summaries&quot;, summary_sql, summary_rows),
         )
-        if invalid:
-            raise ValueError(&quot;Rujukan pemilik hasil lintas bulan tidak sah.&quot;)
 
         old_ids = [row[0] for row in execute(
             conn, &quot;SELECT run_id FROM runs WHERE period_month=%s AND run_id&lt;&gt;%s ORDER BY run_id&quot;, (month, run_id)
         )]
-        tables_to_delete = delete_tables
-        if old_ids and not include_detail_tables:
-            existing_tables = {
-                (row[0].decode(&quot;ascii&quot;) if isinstance(row[0], (bytes, bytearray)) else str(row[0])).lower()
-                for row in execute(conn, &quot;SELECT table_name FROM information_schema.tables WHERE table_schema=DATABASE()&quot;)
-            }
-            legacy_prefix = tuple(name for name in (&quot;flags&quot;, &quot;nationality_entries&quot;) if name in existing_tables)
-            if legacy_prefix:
-                tables_to_delete = legacy_prefix + delete_tables
-        for table in tables_to_delete:
+        for table in (&quot;flights&quot;, &quot;summaries&quot;):
             for offset in range(0, len(old_ids), 250):
                 batch = tuple(old_ids[offset:offset + 250])
                 execute(conn, f&quot;DELETE FROM {table} WHERE run_id IN ({&#x27;,&#x27;.join([&#x27;%s&#x27;] * len(batch))})&quot;, batch)
@@ -6493,55 +6432,27 @@ def run(
         params.append(parsed_month)
     with conn.cursor() as cur:
         cur.execute(
-            &quot;SELECT run_id,period_month,published_at,source_stamp,status,schema_version,result_run_id,payload_deleted_at &quot;
+            &quot;SELECT run_id,period_month,published_at,source_stamp,payload_deleted_at &quot;
             &quot;FROM runs WHERE &quot; + &quot; AND &quot;.join(clauses) + &quot; ORDER BY period_month DESC LIMIT 1&quot;,
             tuple(params),
         )
         row = cur.fetchone()
     if not row:
-        if run_id and connection.split_enabled():
+        if run_id:
             pending = _checkpoint_status(conn, parsed_month, run_id)
             if pending and pending[&quot;status&quot;] == &quot;superseded&quot;:
                 raise ReplacedReport(&quot;Versi sumber sudah digantikan sebelum publikasi.&quot;)
         raise MissingReport(&quot;Belum ada hasil terbit untuk bulan/versi ini.&quot;)
 
-    req_id, period_month, published_at, source_stamp, status, schema_ver, result_run_id, deleted_at = row
+    req_id, period_month, published_at, source_stamp, deleted_at = row
     if deleted_at is not None:
         raise ReplacedReport(&quot;Hasil pemeriksaan sudah diganti. Muat hasil terbaru untuk bulan ini.&quot;)
-    if status not in (&quot;published&quot;, &quot;superseded&quot;):
-        raise MissingReport(&quot;Run belum memiliki hasil terbit.&quot;)
-
-    owner_id = req_id if result_run_id is None else result_run_id
-    if result_run_id is not None:
-        with conn.cursor() as cur:
-            cur.execute(
-                &quot;SELECT run_id,period_month,status,schema_version,result_run_id,payload_deleted_at &quot;
-                &quot;FROM runs WHERE run_id=%s&quot;,
-                (result_run_id,),
-            )
-            owner = cur.fetchone()
-        if not owner:
-            raise MissingReport(&quot;Run hasil yang dirujuk tidak ditemukan.&quot;)
-        owner_id, owner_month, owner_status, owner_schema, owner_parent, owner_deleted = owner
-        if (
-            owner_id == req_id or owner_parent is not None
-            or owner_month != period_month or owner_schema != schema_ver
-            or owner_status not in (&quot;published&quot;, &quot;superseded&quot;)
-        ):
-            raise MissingReport(&quot;Rujukan hasil run tidak sah.&quot;)
-        if owner_deleted is not None:
-            raise ReplacedReport(&quot;Hasil pemilik versi ini sudah diganti.&quot;)
 
     return {
         &quot;run_id&quot;: req_id,
         &quot;month&quot;: period_month.strftime(&quot;%Y-%m&quot;),
         &quot;published_at&quot;: published_at.isoformat() if published_at else None,
         &quot;source_stamp&quot;: source_stamp,
-        &quot;_data_run_id&quot;: owner_id,
     }
-
-
-def _public_meta(meta: dict[str, Any]) -&gt; dict[str, Any]:
-    return {k: v for k, v in meta.items() if not k.startswith(&quot;_&quot;)}
 </code></pre>
 </main></body></html>

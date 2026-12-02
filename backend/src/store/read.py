@@ -29,7 +29,7 @@ class ReplacedReport(LookupError):
 
 # Function to open a read-only snapshot connection, because reports must stay consistent mid-publish
 def _connect() -> Any:
-    conn: Any = connection.connect("read") if connection.split_enabled() else connection.connect()
+    conn: Any = connection.connect("read")
     # Pin the whole request to one snapshot, otherwise a publish mid-request gives half old, half new data.
     conn.start_transaction(isolation_level="REPEATABLE READ", consistent_snapshot=True, readonly=True)
     return conn
@@ -70,7 +70,7 @@ def _parse_run_id(value: str) -> str:
         raise InvalidQuery("run_id harus UUID.") from exc
 
 
-# Function to resolve the target run and underlying data owner, because alias runs reuse a root run_id
+# Function to resolve the target published or superseded run metadata for read queries
 def _select_run(conn: Any, month: str | None = None, run_id: str | None = None) -> dict[str, Any]:
     # Build query filters for either the latest published month or a specific requested run_id.
     parsed_month = _parse_month(month)
@@ -87,56 +87,28 @@ def _select_run(conn: Any, month: str | None = None, run_id: str | None = None) 
         params.append(parsed_month)
     with conn.cursor() as cur:
         cur.execute(
-            "SELECT run_id,period_month,published_at,source_stamp,status,schema_version,result_run_id,payload_deleted_at "
+            "SELECT run_id,period_month,published_at,source_stamp,payload_deleted_at "
             "FROM runs WHERE " + " AND ".join(clauses) + " ORDER BY period_month DESC LIMIT 1",
             tuple(params),
         )
         row = cur.fetchone()
     if not row:
-        if run_id and connection.split_enabled():
+        if run_id:
             pending = _checkpoint_status(conn, parsed_month, run_id)
             if pending and pending["status"] == "superseded":
                 raise ReplacedReport("Versi sumber sudah digantikan sebelum publikasi.")
         raise MissingReport("Belum ada hasil terbit untuk bulan/versi ini.")
 
-    req_id, period_month, published_at, source_stamp, _status, schema_ver, result_run_id, deleted_at = row
+    req_id, period_month, published_at, source_stamp, deleted_at = row
     if deleted_at is not None:
         raise ReplacedReport("Hasil pemeriksaan sudah diganti. Muat hasil terbaru untuk bulan ini.")
-
-    # Resolve root owner row when result_run_id aliases an earlier reusable computation.
-    owner_id = req_id if result_run_id is None else result_run_id
-    if result_run_id is not None:
-        with conn.cursor() as cur:
-            cur.execute(
-                "SELECT run_id,period_month,status,schema_version,result_run_id,payload_deleted_at "
-                "FROM runs WHERE run_id=%s",
-                (result_run_id,),
-            )
-            owner = cur.fetchone()
-        if not owner:
-            raise MissingReport("Run hasil yang dirujuk tidak ditemukan.")
-        owner_id, owner_month, owner_status, owner_schema, owner_parent, owner_deleted = owner
-        if (
-            owner_id == req_id or owner_parent is not None
-            or owner_month != period_month or owner_schema != schema_ver
-            or owner_status not in ("published", "superseded")
-        ):
-            raise MissingReport("Rujukan hasil run tidak sah.")
-        if owner_deleted is not None:
-            raise ReplacedReport("Hasil pemilik versi ini sudah diganti.")
 
     return {
         "run_id": req_id,
         "month": period_month.strftime("%Y-%m"),
         "published_at": published_at.isoformat() if published_at else None,
         "source_stamp": source_stamp,
-        "_data_run_id": owner_id,              # stripped before returning metadata to callers
     }
-
-
-# Function to strip internal underscore keys from run metadata, because _data_run_id is DB-only
-def _public_meta(meta: dict[str, Any]) -> dict[str, Any]:
-    return {k: v for k, v in meta.items() if not k.startswith("_")}
 
 
 # --- REPORT QUERIES ---
@@ -171,7 +143,7 @@ def summary_report(
     with closing(_connect()) as conn:
         meta = _select_run(conn, month, run_id)
         where = "run_id=%s AND scope IN (" + ",".join(["%s"] * len(scopes)) + ")"
-        params: tuple[Any, ...] = (meta["_data_run_id"], *scopes)
+        params: tuple[Any, ...] = (meta["run_id"], *scopes)
         if airline:
             match = f"(scope='global' OR ({_AIRLINE_MATCH}))" if "global" in scopes else _AIRLINE_MATCH
             where += " AND " + match
@@ -185,7 +157,7 @@ def summary_report(
     daily_rows: list[dict[str, Any]] = []
     scorecard_rows: list[dict[str, Any]] = []
     report: dict[str, Any] = {
-        "run_id": meta["run_id"], "meta": _public_meta(meta),
+        "run_id": meta["run_id"], "meta": meta,
         "daily": daily_rows, "daily_by_airline": daily_airline_rows, "scorecard": scorecard_rows,
     }
     scope_lists = {"day": daily_rows, "day_airline": daily_airline_rows, "airline": scorecard_rows}
@@ -198,9 +170,9 @@ def summary_report(
                 report.update(payload)
         else:
             scope_lists[scope].append(payload)
-    # Keep identity bound to the requested run even if stored JSON holds legacy keys.
+    # Keep identity bound to the requested run even if stored JSON holds extra keys.
     report["run_id"] = meta["run_id"]
-    report["meta"] = _public_meta(meta)
+    report["meta"] = meta
     daily_airline_rows.sort(key=_airline_day_key)
     scorecard_rows.sort(key=_scorecard_key)
     return report
@@ -245,10 +217,10 @@ def flight(row_no: int, month: str, run_id: str, airline: str | None = None) -> 
         airline = _required_airline(airline)
     with closing(_connect()) as conn:
         meta = _select_run(conn, month, run_id)
-        owner = meta["_data_run_id"]
+        target_run_id = meta["run_id"]
         columns = "row_result" if airline is None else "row_result,duplicate_group"
         where = "run_id=%s AND row_no=%s"
-        params: tuple[Any, ...] = (owner, row_no)
+        params: tuple[Any, ...] = (target_run_id, row_no)
         if airline is not None:
             where += " AND " + _AIRLINE_MATCH
             params += (airline, airline)
@@ -270,13 +242,13 @@ def flight(row_no: int, month: str, run_id: str, airline: str | None = None) -> 
                     cur.execute(
                         f"SELECT COUNT(*), COUNT(CASE WHEN {_AIRLINE_MATCH} THEN 1 END) "
                         "FROM flights WHERE run_id=%s AND duplicate_group=%s",
-                        (airline, airline, owner, row[1]),
+                        (airline, airline, target_run_id, row[1]),
                     )
                     total, same_airline = cur.fetchone()
                     verified = total == same_airline == len(member_list) == duplicate.get("jumlah")
                 if not verified:
                     del duplicate["anggota"]  # hide other airlines' rows
-        return {**result, "row_no": row_no, "meta": _public_meta(meta)}
+        return {**result, "row_no": row_no, "meta": meta}
 
 
 # Function to build parameterized SQL filters for findings queries, because count and page selects share them
@@ -341,7 +313,7 @@ def findings(
     offset = max(0, int(offset or 0))
     with closing(_connect()) as conn:
         meta = _select_run(conn, month, run_id)
-        where, params = _finding_filters(meta["_data_run_id"], mark, airline, q, from_date, to_date, airline_view)
+        where, params = _finding_filters(meta["run_id"], mark, airline, q, from_date, to_date, airline_view)
         with conn.cursor() as cur:
             cur.execute(f"SELECT COUNT(*) FROM flights WHERE {where}", tuple(params))
             total = int(cur.fetchone()[0])
@@ -358,7 +330,7 @@ def findings(
             )
             rows = [{**_json(row[1]), "row_no": row[0]} for row in cur.fetchall()]
         return {
-            "meta": _public_meta(meta), "rows": rows, "total": total,
+            "meta": meta, "rows": rows, "total": total,
             "offset": min(offset, total), "limit": limit,
             "pages": (total + limit - 1) // limit if total else 0,
         }
@@ -366,7 +338,7 @@ def findings(
 
 # --- STATUS QUERIES ---
 
-# Function to synthesize status from builder checkpoints, because split-DB runs exist before publishing to runs
+# Function to synthesize status from builder checkpoints, because DB2 runs exist before publishing to runs
 def _checkpoint_status(conn: Any, month: date | None, run_id: str | None = None) -> dict[str, Any] | None:
     with conn.cursor() as cur:
         cur.execute(
@@ -376,9 +348,11 @@ def _checkpoint_status(conn: Any, month: date | None, run_id: str | None = None)
             (month, month, run_id, run_id),
         )
         row = cur.fetchone()
-    if not row or row[3] == "published":
+    if not row:
         return None
     identity, period, source_state, build_state, error = row
+    if build_state == "published":
+        return None
     if source_state == "failed" or build_state == "failed":
         state = "failed"
     elif build_state == "superseded":
@@ -412,20 +386,23 @@ def run_status(month: str | None = None, run_id: str | None = None) -> dict[str,
                     (requested, requested),
                 )
             row = cur.fetchone()
-        # Prefer newer or superseded split-DB checkpoints over an older or interrupted run row.
-        interrupted = row is not None and row[5] == "InterruptedBuild" and row[2] == "failed"
-        if connection.split_enabled():
-            pending = _checkpoint_status(conn, requested, canonical_id)
-            if pending and (not row or pending["run_id"] != row[0] or (interrupted and pending["status"] == "superseded")):
+        # Prefer newer or superseded checkpoints over an older or interrupted run row.
+        pending = _checkpoint_status(conn, requested, canonical_id)
+        if row is None:
+            if pending:
                 return pending
-    if not row:
-        if canonical_id is not None:
-            raise MissingReport("Run tidak ditemukan.")
-        return {
-            "running": False, "pct": 0, "fase": "", "run_id": None, "error": None,
-            "status": None, "result_available": False, "month": requested.strftime("%Y-%m") if requested else None,
-        }
-    result_id, period_month, status, phase, pct, error, deleted_at = row
+            if canonical_id is not None:
+                raise MissingReport("Run tidak ditemukan.")
+            return {
+                "running": False, "pct": 0, "fase": "", "run_id": None, "error": None,
+                "status": None, "result_available": False, "month": requested.strftime("%Y-%m") if requested else None,
+            }
+
+        result_id, period_month, status, phase, pct, error, deleted_at = row
+        interrupted = status == "failed" and error == "InterruptedBuild"
+        if pending and (pending["run_id"] != result_id or (interrupted and pending["status"] == "superseded")):
+            return pending
+
     result_month = period_month.strftime("%Y-%m")
     if requested is not None and result_month != requested.strftime("%Y-%m"):
         raise InvalidQuery("run_id tidak cocok dengan bulan.")

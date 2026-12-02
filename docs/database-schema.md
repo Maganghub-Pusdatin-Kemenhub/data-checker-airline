@@ -41,7 +41,7 @@ Definisi SQL: [`backend/src/store/sql/split/db1_source.sql`](../backend/src/stor
 | `ingest_sequence` | `3` | Nomor urut otomatis; dipakai `builder.py` untuk menentukan run mana yang lebih baru. |
 | `period_month` | `2026-08-01` | Bulan laporan target (selalu tanggal `01` sesuai constraint DB). |
 | `source` | `hubnet` | Asal input (`hubnet` lewat HTTP, atau `file` pada mode CLI lokal lama). |
-| `status` | `completed` | Status ingest: `running`, `completed`, `failed`, atau `metadata_only` (riwayat migrasi). |
+| `status` | `completed` | Status ingest: `running`, `completed`, atau `failed`. |
 | `started_at` | `2026-11-26 03:54:00.754830` | Waktu mulai ETL (UTC). |
 | `finished_at` | `2026-11-26 03:54:11.549807` | Waktu selesai ETL (UTC; `NULL` saat masih `running`). |
 | `error_message` | `NULL` / `Timeout HUBNET` | Pesan gagal (hanya terisi jika `status = 'failed'`). |
@@ -49,7 +49,6 @@ Definisi SQL: [`backend/src/store/sql/split/db1_source.sql`](../backend/src/stor
 | `payload_deleted_at` | `NULL` | Waktu penghapusan baris JSON mentah di `source_records` untuk menghemat disk saat data sudah diganti. |
 | `replaced_by_run_id` | `NULL` / `<uuid-baru>` | Menunjuk ke `run_id` lebih baru yang menggantikan run ini (diisi bersamaan dengan `payload_deleted_at`). |
 | `delivered_at` | `2026-11-26 03:56:12.104727` | Waktu konfirmasi (UTC) saat `builder.py` selesai menerbitkan run ini ke DB2. |
-| `legacy_metadata` | `NULL` | Metadata tambahan khusus riwayat `metadata_only` (bawaan migrasi lama). |
 | `delivery_metadata` | `{"status":"published",...}` | Salinan JSON status akhir run dari DB2 yang dicerminkan ke DB1 untuk pengecekan status. |
 
 ### 2. `source_records`
@@ -83,9 +82,6 @@ Definisi SQL: [`backend/src/store/sql/split/db2_dashboard.sql`](../backend/src/s
 | `progress_pct` | `100` | Persentase progres `0–100` (dipantau UI saat run berlangsung). |
 | `error_message` | `NULL` | Teks error jika `status = 'failed'`. |
 | `schema_version` | `5` | Versi skema/aturan evaluasi yang dipakai saat membangun run ini. |
-| `input_digest` | `NULL` / `<SHA256 32-byte>` | Hash input mentah (bawaan mode 1-DB lama untuk deteksi ulang/reuse). |
-| `processing_digest` | `NULL` / `<SHA256 32-byte>` | Hash kombinasi input dan versi aturan (bawaan mode 1-DB lama). |
-| `result_run_id` | `NULL` / `<uuid-lain>` | Penunjuk opsional ke run lain jika hasil dipakai ulang (mode 1-DB lama; tidak pernah ke diri sendiri). |
 | `payload_deleted_at` | `NULL` | Waktu pencerminan saat payload mentah dihapus. |
 | `source_stamp` | `2026-10-01T01:33:28Z` | Penanda waktu/versi ekspor sumber. |
 | `record_count` | `63284` | Total penerbangan yang dievaluasi pada run ini. |
@@ -132,7 +128,7 @@ Definisi SQL: [`backend/src/store/sql/split/db2_dashboard.sql`](../backend/src/s
 | `run_id` | `cd593ff2-c783-...` | Primary key UUID yang cocok dengan `source_runs.run_id` di DB1. |
 | `period_month` | `2026-08-01` | Bulan laporan dari run terkait. |
 | `source` | `hubnet` | Sumber data yang disalin dari DB1. |
-| `source_status` | `completed` | Status terakhir yang terlihat di DB1 (`running`, `completed`, `failed`, `metadata_only`). |
+| `source_status` | `completed` | Status terakhir yang terlihat di DB1 (`running`, `completed`, `failed`). |
 | `source_started_at` | `2026-11-26 03:54:00.754830` | Waktu mulai yang disalin dari DB1. |
 | `source_finished_at` | `2026-11-26 03:54:11.549807` | Waktu selesai yang disalin dari DB1 (`NULL` jika masih `running`). |
 | `source_record_count` | `63284` | Jumlah rekaman yang disalin dari DB1. |
@@ -140,7 +136,6 @@ Definisi SQL: [`backend/src/store/sql/split/db2_dashboard.sql`](../backend/src/s
 | `build_status` | `published` | Status kerja builder: `waiting` → `pending` → `processing` → `published` / `failed` / `superseded`. |
 | `attempts` | `1` | Jumlah percobaan build (untuk retry saat gangguan sementara). |
 | `last_error` | `NULL` | Ringkasan error percobaan gagal terakhir (maks. 255 karakter). |
-| `migration_snapshot_id` | `NULL` | UUID opsional khusus migrasi satu kali dari skema 1-DB lama ke Split 2-DB (tetap `NULL` pada instalasi baru). |
 | `updated_at` | `2026-11-26 03:56:12.104727` | Timestamp UTC yang diperbarui otomatis setiap kali baris checkpoint berubah. |
 
 ---
@@ -151,4 +146,3 @@ Definisi SQL: [`backend/src/store/sql/split/db2_dashboard.sql`](../backend/src/s
   - **DB1 (`source_records.payload`):** Ekspor HUBNET memiliki array bertingkat (`PASSENGER_DETAIL`) dan variasi penamaan kolom (`PASSANGER` vs. `PASSENGER`). Menyimpan JSON utuh menjaga DB1 tetap menjadi arsip mentah yang aman dari perubahan minor skema sumber.
   - **DB2 (`flights.row_result`, `summaries.payload`):** Menggunakan pola hibrid — kolom datar ter-index (`airline_code`, `flight_date`, `is_complete`, `content_label`, `is_finding`) dipakai untuk `WHERE` / filter cepat, sedangkan kolom `JSON` menyimpan detail UI agar `read-api` cukup melakukan 1 query tanpa `JOIN`.
   - Jika ruang disk menjadi kendala di produksi, tabel berisi JSON dapat memakai `ROW_FORMAT=COMPRESSED` di InnoDB tanpa mengubah kode aplikasi.
-- **Kolom bawaan skema lama (1-DB):** `input_digest`, `processing_digest`, `result_run_id`, `migration_snapshot_id`, dan `legacy_metadata` bernilai `NULL` pada alur Split 2-DB standar, namun tetap dipertahankan agar kompatibel dengan mode 1-DB lama dan suite pengujiannya.

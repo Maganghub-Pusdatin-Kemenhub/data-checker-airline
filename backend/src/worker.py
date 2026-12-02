@@ -6,30 +6,30 @@ import sys
 from typing import Any
 from uuid import UUID, uuid4
 
-import pandas as pd
-
-from checker import reports, rows
 import config
-from ingest import hubnet_client, normalizer
-from store import control, errors, run as run_store
+from ingest import hubnet_client
+from store import control, errors
 
 
-# --- SPLIT-DB MODE (DB1 INGEST ONLY) ---
+# --- SOURCE INGEST ---
 
-# Function to save raw records into DB1, because split mode hands checking and publishing off to builder.py
-def _run_split(
+# Function to validate loader and store raw records into DB1, because builder.py handles checking and publishing
+def run(
     month: date,
     load_records: Callable[[], list[dict[str, Any]]],
-    source: str,
-    connect: Callable[[str], Any] | None,
-    run_id: str | None,
+    source: str = "file",
+    connect: Callable[[str], Any] | None = None,
+    run_id: str | None = None,
 ) -> errors.RunOutcome:
+    if not callable(load_records):
+        raise TypeError("load_records must be callable.")
+
     requested_id = config.parse_run_id(run_id) if run_id is not None else str(uuid4())
 
     def announce_started(_reg: dict[str, Any] | None) -> None:
         print(f"Started run: {requested_id}", file=sys.stderr, flush=True)
 
-    ingested = run_store.ingest_source_run(
+    ingested = control.ingest_source_run(
         load_records, month, source, requested_id, connect=connect,
         on_started=announce_started,
     )
@@ -40,81 +40,6 @@ def _run_split(
         source=ingested.get("source"),
         record_count=ingested.get("record_count"),
     )
-
-
-# --- SINGLE-DB MODE (LEGACY: CHECK & PUBLISH DIRECTLY) ---
-
-# Function to run the full check-and-publish flow in one DB, because legacy mode does not use builder.py
-def _run_single(
-    month: date,
-    load_frame: Callable[[], pd.DataFrame] | None,
-    source: str,
-    connect: Callable[..., Any] | None,
-    run_id: str | None,
-    load_records: Callable[[], list[dict[str, Any]]] | None,
-    normalize_records: Callable[[list[dict[str, Any]]], pd.DataFrame] | None,
-) -> errors.RunOutcome:
-    with run_store.open_run_session(connect=connect) as session:
-        active_id = session.begin_run(month, source, run_id)
-        try:
-            print(f"Started run: {active_id}", file=sys.stderr, flush=True)
-
-            def notify(phase: str, pct: int) -> None:
-                session.report_progress(active_id, phase, pct)
-
-            notify("Memuat sumber", 5)
-            if load_records is not None:
-                assert normalize_records is not None
-                records = load_records()
-                frame = normalize_records(records)
-                del records                  # free raw dicts before checking/report memory peaks
-            else:
-                assert load_frame is not None
-                frame = load_frame()
-
-            session.validate_month(frame, month)
-            checked = rows.build(frame, notify)
-            report = reports.build(checked, notify)
-            notify("Menyimpan hasil", 90)
-            session.publish_run(active_id, checked, report)
-            return errors.RunOutcome(
-                run_id=active_id,
-                status=errors.RunStatus.PUBLISHED,
-                month=month.strftime("%Y-%m"),
-                source=source,
-            )
-        except BaseException as exc:
-            # Record only the exception class name so DB/source secrets never leak into the runs table
-            session.fail_run(active_id, type(exc).__name__)
-            raise
-
-
-# --- RUN DISPATCHER ---
-
-# Function to validate loaders and pick Split-DB or Single-DB mode, because callers use one shared entrypoint
-def run(
-    month: date,
-    load_frame: Callable[[], pd.DataFrame] | None = None,
-    source: str = "file",
-    connect: Callable[..., Any] | None = None,
-    run_id: str | None = None,
-    *,
-    load_records: Callable[[], list[dict[str, Any]]] | None = None,
-    normalize_records: Callable[[list[dict[str, Any]]], pd.DataFrame] | None = None,
-) -> errors.RunOutcome:
-    if load_records is not None and not callable(load_records):
-        raise TypeError("load_records must be callable.")
-    if load_records is None and not callable(load_frame):
-        raise TypeError("A frame loader or raw-record loader is required.")
-    if load_records is not None and not control.is_split_mode() and not callable(normalize_records):
-        raise TypeError("normalize_records must be callable with load_records.")
-
-    if control.is_split_mode():
-        if load_records is None:
-            raise TypeError("Split ingestion requires raw records; the builder owns normalization and checks.")
-        return _run_split(month, load_records, source, connect, run_id)
-
-    return _run_single(month, load_frame, source, connect, run_id, load_records, normalize_records)
 
 
 # --- CLI HELPERS ---
@@ -135,13 +60,6 @@ def parse_run_id(value: str) -> str:
         raise argparse.ArgumentTypeError("run_id harus berupa UUID.") from exc
 
 
-# Function to turn raw dicts into a checked DataFrame, because single-DB mode validates records before checking
-def _normalize_month_records(records: object, month: date, source: str) -> pd.DataFrame:
-    frame = normalizer.normalize(records)
-    origin = f"API HUBNET {month:%Y-%m}" if source == "hubnet" else f"Berkas sumber {source}"
-    return normalizer.check_ready(frame, origin=origin)
-
-
 # Function to load raw flight dicts from a JSON file, because --file feeds the same pipeline as Hubnet
 def load_file_records(path: str) -> list[dict[str, Any]]:
     with open(path, encoding="utf-8") as source_file:
@@ -149,21 +67,21 @@ def load_file_records(path: str) -> list[dict[str, Any]]:
         return data
 
 
-# Function to map an already-known run_id to an exit code, because CLI retries should be idempotent
+# Function to map an already-known DB1 run_id to an exit code, because CLI retries should be idempotent
 def _handle_existing(outcome: errors.RunOutcome) -> int:
     run_id = str(UUID(outcome.run_id))
     if outcome.status is errors.RunStatus.COMPLETED:
         print(f"Ingested run: {run_id} status=ingested")
         return 0
     print(f"Existing run: {run_id} status={outcome.status.value}")
-    return 0 if outcome.status in (errors.RunStatus.PUBLISHED, errors.RunStatus.SUPERSEDED) else 1
+    return 1
 
 
 # --- ENTRYPOINT ---
 
 # Function to run the worker CLI and translate errors to exit codes, because scripts and triggers run it as a subprocess
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Ambil dan periksa satu bulan, lalu publikasikan ke MySQL.")
+    parser = argparse.ArgumentParser(description="Ambil satu bulan sumber dan simpan ke DB1.")
     parser.add_argument("--month", required=True, type=parse_month)
     parser.add_argument("--run-id", type=parse_run_id)
     source = parser.add_mutually_exclusive_group(required=True)
@@ -176,24 +94,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.hubnet:
             def load_records() -> list[dict[str, Any]]:
                 return hubnet_client.fetch_month(args.month.strftime("%Y-%m"))
-
-            def normalize_records(records: object) -> pd.DataFrame:
-                return _normalize_month_records(records, args.month, "hubnet")
         else:
             file_path = str(args.file)
 
             def load_records() -> list[dict[str, Any]]:
                 return load_file_records(file_path)
 
-            def normalize_records(records: object) -> pd.DataFrame:
-                return _normalize_month_records(records, args.month, file_path)
-
-        result = run(args.month, None, source=source_name, run_id=args.run_id,
-                     load_records=load_records, normalize_records=normalize_records)
-        if result.status is errors.RunStatus.INGESTED:
-            print(f"Ingested run: {UUID(result.run_id)} status=ingested")
-        else:
-            print(f"Published run: {UUID(result.run_id)}")
+        result = run(args.month, load_records, source=source_name, run_id=args.run_id)
+        print(f"Ingested run: {UUID(result.run_id)} status={result.status.value}")
         return 0
     except errors.RunAlreadyExists as exc:
         return _handle_existing(exc.outcome)

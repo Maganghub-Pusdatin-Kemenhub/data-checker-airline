@@ -104,7 +104,7 @@ def isolated_runtime(tmp_path, monkeypatch):
     monkeypatch.setattr(httpx.HTTPTransport, "handle_request", forbid_real_http)
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", forbid_real_async_http)
     if os.environ.get("MYSQL_INTEGRATION") != "1":
-        def forbid_real_mysql():
+        def forbid_real_mysql(role: str = ""):
             raise AssertionError("Local MySQL requires the explicit MYSQL_INTEGRATION=1 opt-in.")
         monkeypatch.setattr(connection, "connect", forbid_real_mysql)
 

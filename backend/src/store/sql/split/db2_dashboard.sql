@@ -1,6 +1,4 @@
--- DB2: Stage 2 read model (runs, flights, summaries + builder_checkpoints).
--- Source records are owned by DB1 source_records.payload; flags and
--- nationality_entries are omitted with no compatibility views.
+-- DB2: Read model for published dashboard results (runs, flights, summaries + builder_checkpoints).
 -- Development schema, MySQL 8.4 LTS. Apply only to an empty development database.
 -- No DROP, ALTER, implicit upgrades, credentials, or production database selection.
 -- UTC DATETIME values; period_month is the first day of the requested month.
@@ -17,9 +15,6 @@ CREATE TABLE runs (
     progress_pct TINYINT UNSIGNED NOT NULL DEFAULT 0,
     error_message TEXT NULL,
     schema_version SMALLINT UNSIGNED NOT NULL,
-    input_digest BINARY(32) NULL,
-    processing_digest BINARY(32) NULL,
-    result_run_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NULL,
     payload_deleted_at DATETIME(6) NULL,
     source_stamp VARCHAR(32) NOT NULL DEFAULT '',
     record_count BIGINT UNSIGNED NOT NULL DEFAULT 0,
@@ -28,11 +23,8 @@ CREATE TABLE runs (
     PRIMARY KEY (run_id),
     UNIQUE KEY uq_one_public_run (published_month),
     KEY ix_runs_month_status (period_month, status, started_at),
-    KEY ix_runs_result_run_id (result_run_id),
     CONSTRAINT ck_run_month CHECK (DAYOFMONTH(period_month) = 1),
     CONSTRAINT ck_run_status CHECK (status IN ('running', 'published', 'superseded', 'failed')),
-    CONSTRAINT ck_run_result_not_self CHECK (result_run_id IS NULL OR result_run_id <> run_id),
-    CONSTRAINT fk_run_result_owner FOREIGN KEY (result_run_id) REFERENCES runs (run_id),
     CONSTRAINT ck_run_progress CHECK (progress_pct <= 100),
     CONSTRAINT ck_run_finished CHECK (
         (status = 'running' AND finished_at IS NULL AND published_at IS NULL)

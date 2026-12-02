@@ -24,15 +24,9 @@ def is_transient_error(error: BaseException) -> bool:
     return isinstance(error, mysql.connector.Error) and error.errno in TRANSIENT_MYSQL_ERRNOS
 
 
-# Function to detect whether Split 2-DB env variables are configured, because tests run in both 1-DB and 2-DB modes
-def split_enabled() -> bool:
-    return bool(os.environ.get("SOURCE_DB_DATABASE") or os.environ.get("DASHBOARD_DB_DATABASE"))
-
-
 # Function to open a strict UTC MySQL connection for a specific role, because each service uses least-privilege accounts
-def connect(role: str = "legacy"):
+def connect(role: str):
     prefixes = {
-        "legacy": ("MYSQL", "MYSQL"),
         "source": ("SOURCE_DB", "SOURCE_DB"),
         "source_read": ("SOURCE_DB", "SOURCE_DB_READER"),
         "read": ("DASHBOARD_DB", "DASHBOARD_DB"),
@@ -47,17 +41,13 @@ def connect(role: str = "legacy"):
         )
 
     # This part resolves host and validates TCP port before dialing MySQL
-    if role == "legacy":
-        host = os.environ.get("MYSQL_HOST", "127.0.0.1")
-        port = int(os.environ.get("MYSQL_PORT", "3306"))
-    else:
-        host = os.environ.get(f"{prefix}_HOST", "")
-        raw_port = os.environ.get(f"{prefix}_PORT", "").strip()
-        if not host:
-            raise DatabaseConfigurationError(f"Set {prefix}_HOST explicitly.")
-        port = int(raw_port) if raw_port.isascii() and raw_port.isdigit() else 0
-        if not 1 <= port <= 65535:
-            raise DatabaseConfigurationError(f"Set {prefix}_PORT explicitly to a valid TCP port.")
+    host = os.environ.get(f"{prefix}_HOST", "")
+    raw_port = os.environ.get(f"{prefix}_PORT", "").strip()
+    if not host:
+        raise DatabaseConfigurationError(f"Set {prefix}_HOST explicitly.")
+    port = int(raw_port) if raw_port.isascii() and raw_port.isdigit() else 0
+    if not 1 <= port <= 65535:
+        raise DatabaseConfigurationError(f"Set {prefix}_PORT explicitly to a valid TCP port.")
 
     return mysql.connector.connect(
         host=host, port=port, user=user, password=os.environ.get(f"{account}_PASSWORD", ""),
