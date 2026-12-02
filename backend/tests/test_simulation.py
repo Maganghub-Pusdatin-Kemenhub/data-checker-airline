@@ -75,7 +75,6 @@ def test_rotation_latest_and_custom_modes(simulation, monkeypatch):
 
 def test_split_schedule_advances_on_ingest_without_waiting_for_publication(simulation, monkeypatch):
     m = simulation
-    monkeypatch.setattr(m.connection, 'split_enabled', lambda: True)
     execute = Mock(return_value=0)
     monkeypatch.setattr(m.trigger_etl, 'execute', execute)
     assert m.tick() == 0

@@ -10,10 +10,7 @@ class RunStatus(StrEnum):
     RUNNING = "running"
     COMPLETED = "completed"
     INGESTED = "ingested"
-    PUBLISHED = "published"
-    SUPERSEDED = "superseded"
     FAILED = "failed"
-    METADATA_ONLY = "metadata_only"
 
 
 @dataclass(frozen=True)

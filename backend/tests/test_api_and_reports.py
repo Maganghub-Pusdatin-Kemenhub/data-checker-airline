@@ -302,10 +302,13 @@ def test_run_status_can_read_one_exact_superseded_run(monkeypatch):
     conn = MagicMock()
     cursor = MagicMock()
     conn.cursor.return_value.__enter__.return_value = cursor
-    cursor.fetchone.return_value = (
-        "00000000-0000-4000-8000-000000000001", date(2026, 8, 1),
-        "superseded", "Selesai", 100, None, None,
-    )
+    cursor.fetchone.side_effect = [
+        (
+            "00000000-0000-4000-8000-000000000001", date(2026, 8, 1),
+            "superseded", "Selesai", 100, None, None,
+        ),
+        None,
+    ]
     monkeypatch.setattr(read, "_connect", lambda: conn)
     status = read.run_status(run_id="00000000-0000-4000-8000-000000000001")
     assert status == {
@@ -313,7 +316,7 @@ def test_run_status_can_read_one_exact_superseded_run(monkeypatch):
         "month": "2026-08", "status": "superseded", "running": False,
         "pct": 100, "fase": "Selesai", "error": None, "result_available": True,
     }
-    sql, params = cursor.execute.call_args.args
+    sql, params = cursor.execute.call_args_list[0].args
     assert "WHERE run_id=%s" in sql
     assert params == ("00000000-0000-4000-8000-000000000001",)
     conn.close.assert_called_once()
@@ -325,14 +328,18 @@ def test_run_status_exact_id_rejects_wrong_month_and_missing_id(monkeypatch):
     conn = MagicMock()
     cursor = MagicMock()
     conn.cursor.return_value.__enter__.return_value = cursor
-    cursor.fetchone.return_value = (
-        "00000000-0000-4000-8000-000000000001", date(2026, 8, 1),
-        "published", "Selesai", 100, None, None,
-    )
+    cursor.fetchone.side_effect = [
+        (
+            "00000000-0000-4000-8000-000000000001", date(2026, 8, 1),
+            "published", "Selesai", 100, None, None,
+        ),
+        None,
+        None,
+        None,
+    ]
     monkeypatch.setattr(read, "_connect", lambda: conn)
     with pytest.raises(InvalidQuery, match="tidak cocok"):
         read.run_status(month="2026-09", run_id="00000000-0000-4000-8000-000000000001")
-    cursor.fetchone.return_value = None
     with pytest.raises(MissingReport, match="Run tidak ditemukan"):
         read.run_status(run_id="00000000-0000-4000-8000-000000000003")
 
@@ -382,7 +389,7 @@ def airline_api(monkeypatch):
     conn.cursor.return_value.__enter__.return_value = cursor
     published = (
         "00000000-0000-4000-8000-000000000001", date(2026, 8, 1),
-        None, "synthetic", "published", 1, None, None,
+        None, "synthetic", None,
     )
     monkeypatch.setattr(read, "_connect", lambda: conn)
     with TestClient(importlib.import_module("api.app").app) as test_client:

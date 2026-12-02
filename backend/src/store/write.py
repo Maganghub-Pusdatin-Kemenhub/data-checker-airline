@@ -6,14 +6,12 @@ import json
 import logging
 import math
 from typing import Any, cast
-from uuid import uuid4
 
 import mysql.connector
 import pandas as pd
 
 from checker.labels import KEY
 from checker.rows import CheckedRows
-import config
 from store.errors import (
     RunAlreadyExists as RunAlreadyExists,
     RunIdConflict as RunIdConflict,
@@ -68,51 +66,7 @@ def worker_lock(conn: Any) -> Generator[None, None, None]:
             logger.warning("Worker lock cleanup skipped (%s).", type(cleanup_exc).__name__)
 
 
-# --- RUN LIFECYCLE & FINGERPRINTS ---
-
-# Function to fail leftover running rows on startup, because live lock ownership proves no worker is active
-def recover_interrupted(conn: Any) -> None:
-    assert_lock(conn)
-    execute(
-        conn,
-        "UPDATE runs SET status='failed', finished_at=UTC_TIMESTAMP(6), "
-        "phase='Terputus', error_message='Worker sebelumnya terputus sebelum publikasi.' WHERE status='running'",
-    )
-    conn.commit()
-
-
-# Function to fetch one dashboard run status record, because workers and tests inspect progress by run_id
-def get_run(conn: Any, run_id: object) -> dict[str, Any] | None:
-    canonical_id = config.parse_run_id(run_id)
-    rows = execute(
-        conn,
-        "SELECT run_id, period_month, source, status, phase, progress_pct, error_message "
-        "FROM runs WHERE run_id=%s",
-        (canonical_id,),
-    )
-    if not rows:
-        return None
-    row = rows[0]
-    return {
-        "run_id": row[0], "month": row[1].strftime("%Y-%m"), "source": row[2],
-        "status": row[3], "phase": row[4], "pct": int(row[5]), "error": row[6],
-    }
-
-
-# Function to insert a new running row into runs, because every ETL execution starts with an auditable run_id
-def start_run(conn: Any, month: date, source: str, run_id: object = None) -> str:
-    assert_lock(conn)
-    if month.day != 1:
-        raise ValueError("Bulan harus berupa tanggal pertama bulan.")
-    canonical_id = config.parse_run_id(run_id if run_id is not None else uuid4())
-    execute(
-        conn,
-        "INSERT INTO runs (run_id, period_month, source, status, started_at, schema_version, "
-        "input_digest, processing_digest, result_run_id) VALUES (%s,%s,%s,'running',UTC_TIMESTAMP(6),%s,NULL,NULL,NULL)",
-        (canonical_id, month, source, config.SCHEMA_VERSION),
-    )
-    conn.commit()
-    return canonical_id
+# --- RUN PROGRESS & FAILURES ---
 
 
 # Function to update phase and percent on an active run, because UI status polls live progress
@@ -176,36 +130,29 @@ def validate_month(frame: pd.DataFrame, month: date) -> None:
         raise ValueError("Sumber memuat tanggal di luar bulan yang diminta.")
 
 
-# Function to align checked rows, flags, nationalities, and summaries into SQL tuples, because publish writes four tables atomically
+# Function to align checked rows and summaries into DB2 SQL tuples, because publish writes both tables atomically
 def payloads(
     checked: CheckedRows,
     report: dict[str, Any],
     run_id: str,
-    *,
-    include_source: bool = True,
-    include_detail_tables: bool = True,
-) -> tuple[list[tuple[Any, ...]], list[tuple[Any, ...]], list[tuple[Any, ...]], list[tuple[Any, ...]]]:
+) -> tuple[list[tuple[Any, ...]], list[tuple[Any, ...]]]:
     # Verify dataframe index and KPI counts match generated report arrays before building row tuples.
-    frame, flags, nat = checked.frame, checked.flags, checked.nationalities
-    submitted_codes = checked.submitted_airline_codes
+    frame, flags = checked.frame, checked.flags
     if not frame.index.equals(flags.index) or not frame.index.is_unique:
         raise ValueError("Indeks rekaman dan flag tidak sejajar.")
     is_finding = flags["IS_FINDING"]
     if report["kpis"]["total"] != len(frame) or report["kpis"]["total_findings"] != int(is_finding.sum()):
         raise ValueError("Jumlah ringkasan tidak cocok dengan rekaman.")
 
-    positions = {idx: pos for pos, idx in enumerate(frame.index, 1)}
     display: list[Any] = report["display_rows"]
     if len(display) != len(frame):
         raise ValueError("Jumlah rincian laporan tidak cocok dengan rekaman.")
 
-    # Build flight and flag rows, hashing duplicate group keys for airline-view isolation.
+    # Build flight rows, hashing duplicate group keys for airline-view isolation.
     flights: list[tuple[Any, ...]] = []
-    flag_rows: list[tuple[Any, ...]] = []
-    nationality: list[tuple[Any, ...]] = []
     finding_values = is_finding.to_numpy(copy=False)
     duplicate_groups: dict[str, str] = {}
-    for pos, (idx, row) in enumerate(frame.iterrows()):
+    for pos, (_idx, row) in enumerate(frame.iterrows()):
         f = flags.iloc[pos]
         duplicate = bool(f["DUP"])
         if duplicate:
@@ -217,33 +164,13 @@ def payloads(
                 duplicate_groups[key_json] = group
         else:
             group = None
-        values: tuple[Any, ...] = (
+        flights.append((
             run_id, pos + 1, text(row.get("id")), text(row.get("ref_id")),
             text(row.get("airlines_id")), text(row.get("FLT_NUMBER")),
             None if pd.isna(row["FLT_DATE"]) else row["FLT_DATE"].date(),
             text(row.get("ORI")), text(row.get("DEST")), bool(f["LENGKAP"]),
-            f["ISI"], duplicate, bool(finding_values[pos]), group,
-        )
-        if include_source:
-            source_record = {k: v for k, v in row.items() if not k.endswith("_N")}
-            if idx in submitted_codes:
-                source_record["airlines_id"] = submitted_codes[idx]  # preserve submitted casing/spacing
-            values += (as_json(source_record),)
-        flights.append((*values, as_json(display[pos])))
-        if include_detail_tables:
-            flag_rows.extend((run_id, pos + 1, code) for code, val in f.items()
-                             if code.startswith(("MISS_", "FORMAT_", "WARN_")) and bool(val))
-
-    if include_detail_tables:
-        entries: dict[int, int] = {}
-        for row in nat.itertuples(index=False):
-            pos = positions[row.idx]
-            entries[pos] = entries.get(pos, 0) + 1
-            nationality.append((
-                run_id, pos, entries[pos], text(row.raw), text(row.pax_raw),
-                None, clean(row.pax), bool(row.spec_ok), bool(row.pax_present),
-                bool(row.pax_notnum), bool(row.pax_negatif),
-            ))
+            f["ISI"], duplicate, bool(finding_values[pos]), group, as_json(display[pos]),
+        ))
 
     # Pack global, scorecard, daily, and daily_by_airline scopes into summaries tuples.
     summaries: list[tuple[Any, ...]] = [(run_id, "global", "global", None, None, as_json({
@@ -255,7 +182,7 @@ def payloads(
             day = row["tanggal"] if scope != "airline" else None
             suffix = ":".join(str(v) for v in (day, airline) if v is not None)
             summaries.append((run_id, f"{scope}:{suffix}", scope, airline, day, as_json(row)))
-    return flights, nationality, flag_rows, summaries
+    return flights, summaries
 
 
 # Function to atomically replace prior month data and publish a completed run, because readers expect all-or-nothing snapshots
@@ -265,8 +192,6 @@ def publish(
     checked: CheckedRows,
     report: dict[str, Any],
     *,
-    include_source: bool = True,
-    include_detail_tables: bool = True,
     restore_published_at: object = None,
 ) -> None:
     # Replace the whole month in one commit so readers never observe partial rows.
@@ -277,51 +202,25 @@ def publish(
             raise ValueError("Run tidak ada atau sudah selesai; tidak boleh ditulis ulang.")
         month = current[0][1]
         validate_month(checked.frame, month)
-        groups = payloads(checked, report, run_id, include_source=include_source, include_detail_tables=include_detail_tables)
+        flight_rows, summary_rows = payloads(checked, report, run_id)
 
         flight_cols = (
             "run_id,row_no,source_id,source_ref_id,airline_code,flight_number,flight_date,"
             "origin_code,destination_code,is_complete,content_label,is_duplicate,is_finding,"
-            "duplicate_group" + (",record_payload" if include_source else "") + ",row_result"
+            "duplicate_group,row_result"
         )
         flight_sql = f"INSERT INTO flights ({flight_cols}) VALUES ({','.join(['%s'] * len(flight_cols.split(',')))})"
         summary_sql = "INSERT INTO summaries (run_id,summary_key,scope,airline_code,summary_date,payload) VALUES (%s,%s,%s,%s,%s,%s)"
-        targets: tuple[tuple[str, str, list[tuple[Any, ...]]], ...]
-        if include_detail_tables:
-            delete_tables: tuple[str, ...] = ("flags", "nationality_entries", "flights", "summaries")
-            targets = (
-                ("flights", flight_sql, groups[0]),
-                ("nationality_entries", "INSERT INTO nationality_entries (run_id,row_no,entry_no,raw_code,raw_pax,mapped_code,pax_value,spec_ok,pax_present,pax_notnum,pax_negative) VALUES (" + ",".join(["%s"] * 11) + ")", groups[1]),
-                ("flags", "INSERT INTO flags (run_id,row_no,flag_code) VALUES (%s,%s,%s)", groups[2]),
-                ("summaries", summary_sql, groups[3]),
-            )
-        else:
-            delete_tables = ("flights", "summaries")
-            targets = (("flights", flight_sql, groups[0]), ("summaries", summary_sql, groups[3]))
-
-        invalid = execute(
-            conn,
-            "SELECT r.run_id FROM runs r JOIN runs owner ON owner.run_id=r.result_run_id "
-            "WHERE (r.period_month=%s OR owner.period_month=%s) AND r.period_month<>owner.period_month LIMIT 1",
-            (month, month),
+        targets: tuple[tuple[str, str, list[tuple[Any, ...]]], ...] = (
+            ("flights", flight_sql, flight_rows),
+            ("summaries", summary_sql, summary_rows),
         )
-        if invalid:
-            raise ValueError("Rujukan pemilik hasil lintas bulan tidak sah.")
 
         # Purge prior run payloads for this month and mark superseded rows before inserting new batches.
         old_ids = [row[0] for row in execute(
             conn, "SELECT run_id FROM runs WHERE period_month=%s AND run_id<>%s ORDER BY run_id", (month, run_id)
         )]
-        tables_to_delete = delete_tables
-        if old_ids and not include_detail_tables:
-            existing_tables = {
-                (row[0].decode("ascii") if isinstance(row[0], (bytes, bytearray)) else str(row[0])).lower()
-                for row in execute(conn, "SELECT table_name FROM information_schema.tables WHERE table_schema=DATABASE()")
-            }
-            legacy_prefix = tuple(name for name in ("flags", "nationality_entries") if name in existing_tables)
-            if legacy_prefix:
-                tables_to_delete = legacy_prefix + delete_tables
-        for table in tables_to_delete:
+        for table in ("flights", "summaries"):
             for offset in range(0, len(old_ids), 250):
                 batch = tuple(old_ids[offset:offset + 250])
                 execute(conn, f"DELETE FROM {table} WHERE run_id IN ({','.join(['%s'] * len(batch))})", batch)

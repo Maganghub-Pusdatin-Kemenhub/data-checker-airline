@@ -40,23 +40,20 @@ def _source_maintenance(stop: threading.Event) -> None:
         stop.wait(5)                            # wait 5s between reconciliation passes
 
 
-# Function to recover idle interrupted runs at startup and run split maintenance, because clean boots heal state
+# Function to recover idle interrupted runs at startup and run background maintenance, because clean boots heal state
 @asynccontextmanager
 async def _lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
     control.recover_idle_runs(ignore_unavailable=True)
     stop = threading.Event()
-    maintenance: threading.Thread | None = None
-    if control.is_split_mode():
-        maintenance = threading.Thread(
-            target=_source_maintenance, args=(stop,), name="source-delivery-reconciliation", daemon=True,
-        )
-        maintenance.start()
+    maintenance = threading.Thread(
+        target=_source_maintenance, args=(stop,), name="source-delivery-reconciliation", daemon=True,
+    )
+    maintenance.start()
     try:
         yield
     finally:
         stop.set()
-        if maintenance is not None:
-            maintenance.join(timeout=12)      # give in-flight DB batch up to 12s to finish cleanly
+        maintenance.join(timeout=12)          # give in-flight DB batch up to 12s to finish cleanly
 
 
 # --- APP & ERROR HANDLERS ---
@@ -108,11 +105,6 @@ def _response_for_status(status: dict[str, Any], expected_month: str) -> JSONRes
     return JSONResponse(status_code=202 if status["running"] else 200, content=status)
 
 
-# Function to fetch startup receipt status for either split ingest or legacy run
-def _intake_receipt(run_id: str) -> dict[str, Any] | None:
-    return _status(run_id, ingest_only=True) if control.is_split_mode() else _status(run_id)
-
-
 # Function to launch worker subprocess and poll MySQL until it registers or exits, because 202 must follow commit
 def _spawn_worker(month: str, run_id: str) -> JSONResponse:
     worker_path = Path(__file__).resolve().parents[1] / "worker.py"
@@ -147,12 +139,12 @@ def _spawn_worker(month: str, run_id: str) -> JSONResponse:
     threading.Thread(target=watch_exit, name=f"etl-watch-{run_id}", daemon=True).start()
     deadline = time.monotonic() + config.ETL_START_TIMEOUT_SECONDS
     while True:
-        status = _intake_receipt(run_id)
+        status = _status(run_id, ingest_only=True)
         if status is not None:
             return _response_for_status(status, month)
 
         if finished.is_set():
-            status = _intake_receipt(run_id)  # final check after watch_exit completes
+            status = _status(run_id, ingest_only=True)  # final check after watch_exit completes
             if status is not None:
                 return _response_for_status(status, month)
             if process.returncode == 2:
@@ -180,7 +172,7 @@ def start_run(month: str, run_id: UUID, authorization: str | None = Header(defau
     except ValueError as exc:
         raise HTTPException(status_code=422, detail="Gunakan bulan YYYY-MM, misalnya 2026-08.") from exc
     canonical_id = str(run_id)
-    existing = _intake_receipt(canonical_id)
+    existing = _status(canonical_id, ingest_only=True)
     if existing is not None:
         if existing["month"] != requested_month:
             raise HTTPException(status_code=409, detail="run_id sudah dipakai untuk bulan lain.")
@@ -200,12 +192,13 @@ def get_run(
 ) -> dict[str, Any]:
     _authenticate(authorization)
     canonical_id = str(run_id)
-    status = _intake_receipt(canonical_id) if stage == "ingest" else _status(canonical_id)
+    ingest_only = stage == "ingest"
+    status = _status(canonical_id, ingest_only=ingest_only)
     if status is None:
         raise HTTPException(status_code=404, detail="Run tidak ditemukan.")
-    if status["running"] and (stage == "ingest" or not control.is_split_mode()):
+    if status["running"] and ingest_only:
         control.recover_idle_runs(canonical_id)
-        status = _intake_receipt(canonical_id) if stage == "ingest" else _status(canonical_id)
+        status = _status(canonical_id, ingest_only=True)
         if status is None:
             raise HTTPException(status_code=404, detail="Run tidak ditemukan.")
     return status

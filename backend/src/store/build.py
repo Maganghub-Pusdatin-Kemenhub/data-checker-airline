@@ -8,7 +8,6 @@ from datetime import date
 from datetime import datetime
 import json
 import logging
-import time
 from typing import Any, cast
 
 import mysql.connector
@@ -21,7 +20,7 @@ from store import connection, errors, recovery, source as source_store, write
 # --- CONSTANTS & DATA TYPES ---
 
 logger = logging.getLogger(__name__)
-SOURCE_STATUSES = {"running", "completed", "failed", "metadata_only"}
+SOURCE_STATUSES = {"running", "completed", "failed"}
 TERMINAL_BUILD_STATUSES = {"published", "failed", "superseded"}
 ACTIVE_BUILD_STATUSES = {"pending", "processing"}
 RETRYABLE_ERRORS = (mysql.connector.Error, errors.WorkerBusy, OSError)
@@ -44,7 +43,6 @@ class SourceRun:
     error_message: str | None = None
     payload_deleted_at: datetime | None = None
     delivered_at: datetime | None = None
-    legacy_metadata: dict[str, Any] | None = None
     delivery_metadata: dict[str, Any] | None = None
 
 
@@ -62,7 +60,6 @@ class BuildTask:
     source: str
     delivered_at: datetime | None
     records: tuple[dict[str, Any], ...]
-    source_read_ms: float
     already_published: bool = False
 
     # Function to release raw JSON record objects once normalized, because checking peaks pandas memory
@@ -104,7 +101,6 @@ def _as_source_run(row: dict[str, Any]) -> SourceRun:
         record_count=int(row["record_count"]), ingest_sequence=int(row["ingest_sequence"]),
         error_message=row.get("error_message"), payload_deleted_at=row["payload_deleted_at"],
         delivered_at=row["delivered_at"],
-        legacy_metadata=source_store.decode_legacy_metadata(row["legacy_metadata"]),
         delivery_metadata=source_store.decode_run_metadata(row["delivery_metadata"]),
     )
 
@@ -124,19 +120,18 @@ def _read_build_state(conn: Any) -> tuple[dict[str, dict[str, Any]], dict[str, s
     cp_rows = write.execute(
         conn,
         "SELECT run_id,period_month,source_status,source_finished_at,build_status,"
-        "last_error,source_sequence,migration_snapshot_id FROM builder_checkpoints",
+        "last_error,source_sequence FROM builder_checkpoints",
     )
-    checkpoint_map = {
-        r[0]: {
-            "period_month": r[1], "source_status": r[2], "source_finished_at": r[3],
-            "build_status": r[4], "last_error": r[5],
-            "source_sequence": int(r[6]), "migration_snapshot_id": r[7],
+    checkpoint_map: dict[str, dict[str, Any]] = {}
+    for run_id, period_month, source_status, source_finished_at, build_status, last_error, source_sequence in cp_rows:
+        checkpoint_map[run_id] = {
+            "period_month": period_month, "source_status": source_status,
+            "source_finished_at": source_finished_at, "build_status": build_status,
+            "last_error": last_error, "source_sequence": int(source_sequence),
         }
-        for r in cp_rows
-    }
 
     run_rows = write.execute(conn, "SELECT run_id,status FROM runs")
-    run_map = {r[0]: str(r[1]) for r in run_rows}
+    run_map = {run_id: str(status) for run_id, status in run_rows}
     return checkpoint_map, run_map
 
 
@@ -145,16 +140,14 @@ def _next_build_status(source_run: SourceRun, prior: dict[str, Any] | None) -> s
     if prior is None:
         if source_run.delivery_metadata is not None and source_run.delivery_metadata["status"] == "failed":
             return "failed"
-        if source_run.status == "metadata_only" or source_run.payload_deleted_at is not None:
-            if source_run.legacy_metadata and source_run.legacy_metadata["run"].get("status") == "failed":
-                return "failed"
+        if source_run.payload_deleted_at is not None:
             return "superseded"
         return {"running": "waiting", "completed": "pending", "failed": "failed"}[source_run.status]
 
     state = str(prior["build_status"])
     if state in TERMINAL_BUILD_STATUSES:  # terminal states stay locked forever
         return state
-    if source_run.status == "metadata_only" or source_run.payload_deleted_at is not None:
+    if source_run.payload_deleted_at is not None:
         return "superseded"
     if source_run.status == "failed":
         return "failed"
@@ -199,17 +192,6 @@ def _decode_record(value: Any) -> dict[str, Any]:
     return {str(k): v for k, v in raw_dict.items()}
 
 
-# Function to detect whether DB2 needs history recovery from DB1 receipts, because blank or stale DB2 restores first
-def _needs_history_restore(registry: tuple[SourceRun, ...], checkpoints: dict[str, dict[str, Any]], no_runs: bool) -> bool:
-    for item in registry:
-        if item.legacy_metadata is not None:
-            saved = checkpoints.get(item.run_id)
-            if saved is None or saved["migration_snapshot_id"] != item.legacy_metadata["migration_id"]:
-                return True
-
-    return no_runs and any(item.delivery_metadata is not None for item in registry)
-
-
 # Function to read a consistent snapshot of source registry and candidate rows, because checking runs outside DB1 locks
 def _source_snapshot(
     checkpoints: dict[str, dict[str, Any]],
@@ -225,34 +207,19 @@ def _source_snapshot(
         try:
             cur.execute(
                 "SELECT run_id,period_month,source,status,started_at,finished_at,record_count,error_message,"
-                "ingest_sequence,payload_deleted_at,delivered_at,legacy_metadata,delivery_metadata "
+                "ingest_sequence,payload_deleted_at,delivered_at,delivery_metadata "
                 "FROM source_runs ORDER BY period_month,ingest_sequence DESC"
             )
             registry = tuple(_as_source_run(row) for row in cur.fetchall())
 
-            if _needs_history_restore(registry, checkpoints, no_runs):
+            if no_runs and any(item.delivery_metadata is not None for item in registry):
                 return SourceSnapshot(registry, None, ())
 
             # This part fetches and verifies payloads for the chosen candidate, because corrupt counts abort early
             candidate = _choose_candidate(registry, checkpoints)
             records: tuple[dict[str, Any], ...] = ()
             if candidate is not None:
-                by_id = {item.run_id: item for item in registry}
-
-                def ref(item: SourceRun | None) -> dict[str, Any] | None:
-                    if item is None:
-                        return None
-                    return {
-                        "run_id": item.run_id, "month": item.period_month.strftime("%Y-%m"),
-                        "status": item.status, "record_count": item.record_count,
-                        "payload_deleted_at": item.payload_deleted_at, "legacy_metadata": item.legacy_metadata,
-                    }
-
-                def lookup_ref(key: str) -> dict[str, Any] | None:
-                    return ref(by_id.get(key))
-
-                owner_id = source_store.payload_owner(cast(dict[str, Any], ref(candidate)), lookup_ref)
-                cur.execute("SELECT row_no,payload FROM source_records WHERE run_id=%s ORDER BY row_no", (owner_id,))
+                cur.execute("SELECT row_no,payload FROM source_records WHERE run_id=%s ORDER BY row_no", (candidate.run_id,))
                 source_rows = cur.fetchall()
 
                 if len(source_rows) != candidate.record_count:
@@ -302,7 +269,6 @@ def _sync_registry(conn: Any, registry: tuple[SourceRun, ...], checkpoint_map: d
             "period_month": item.period_month, "source_status": item.status,
             "source_finished_at": item.finished_at, "build_status": state, "last_error": last_error,
             "source_sequence": item.ingest_sequence,
-            "migration_snapshot_id": prior["migration_snapshot_id"] if prior else None,
         }
 
 
@@ -370,19 +336,18 @@ class BuildSession:
     def __init__(
         self, dashboard: Any, connect: Callable[[str], Any],
         checkpoint_map: dict[str, dict[str, Any]], run_map: dict[str, str],
-        snapshot: SourceSnapshot, source_read_ms: float,
+        snapshot: SourceSnapshot,
     ) -> None:
         self._dashboard = dashboard
         self._connect = connect
         self._checkpoint_map = checkpoint_map
         self._run_map = run_map
         self._snapshot = snapshot
-        self._source_read_ms = source_read_ms
         self._claimed_run: SourceRun | None = None
 
-    # Function to restore empty or unmigrated DB2 from DB1 history when needed, reusing the taken DB1 snapshot
+    # Function to restore an empty DB2 from DB1 delivery receipts when needed, reusing the taken DB1 snapshot
     def restore_history_if_needed(self) -> bool:
-        if not _needs_history_restore(self._snapshot.registry, self._checkpoint_map, not self._run_map):
+        if self._run_map or not any(item.delivery_metadata is not None for item in self._snapshot.registry):
             return False
 
         recovery.restore_history(self._dashboard, connect=self._connect)
@@ -415,8 +380,7 @@ class BuildSession:
                 return None
             return BuildTask(
                 run_id=candidate.run_id, period_month=candidate.period_month, source=candidate.source,
-                delivered_at=candidate.delivered_at, records=(), source_read_ms=self._source_read_ms,
-                already_published=True,
+                delivered_at=candidate.delivered_at, records=(), already_published=True,
             )
 
         if checkpoint["build_status"] not in ACTIVE_BUILD_STATUSES:
@@ -454,7 +418,7 @@ class BuildSession:
         self._claimed_run = candidate
         task = BuildTask(
             run_id=candidate.run_id, period_month=candidate.period_month, source=candidate.source,
-            delivered_at=candidate.delivered_at, records=self._snapshot.records, source_read_ms=self._source_read_ms,
+            delivered_at=candidate.delivered_at, records=self._snapshot.records,
         )
         self._snapshot = SourceSnapshot((), None, ())  # release duplicate reference before checking
         return task
@@ -472,10 +436,7 @@ class BuildSession:
         if self._claimed_run is None or self._claimed_run.run_id != task.run_id:
             raise BuilderError("Build task was not claimed on this session.")
 
-        write.publish(
-            self._dashboard, task.run_id, checked, report,
-            include_source=False, include_detail_tables=False, restore_published_at=task.delivered_at,
-        )
+        write.publish(self._dashboard, task.run_id, checked, report, restore_published_at=task.delivered_at)
         write.execute(
             self._dashboard,
             "UPDATE builder_checkpoints SET build_status='published',last_error=NULL,updated_at=UTC_TIMESTAMP(6) WHERE run_id=%s",
@@ -526,10 +487,8 @@ def open_build_session(*, connect: Callable[[str], Any] | None = None) -> Genera
         with write.worker_lock(dashboard):  # serialize builder sessions across worker processes
             # This part pulls DB2 state and one consistent DB1 snapshot before selecting or restoring work
             checkpoint_map, run_map = _read_build_state(dashboard)
-            source_started = time.perf_counter()
             snapshot = _source_snapshot(checkpoint_map, connect=connector, no_runs=not run_map)
-            source_read_ms = (time.perf_counter() - source_started) * 1000
 
-            yield BuildSession(dashboard, connector, checkpoint_map, run_map, snapshot, source_read_ms)
+            yield BuildSession(dashboard, connector, checkpoint_map, run_map, snapshot)
     finally:
         dashboard.close()

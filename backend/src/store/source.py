@@ -18,22 +18,18 @@ from store.errors import RunAlreadyExists, RunIdConflict, SourceIntegrityError
 
 RUN_COLUMNS = (
     "run_id,period_month,source,status,started_at,finished_at,record_count,error_message,ingest_sequence,"
-    "payload_deleted_at,replaced_by_run_id,delivered_at,legacy_metadata,delivery_metadata"
+    "payload_deleted_at,replaced_by_run_id,delivered_at,delivery_metadata"
 )
 RUN_METADATA_COLUMNS = (
     "run_id", "period_month", "source", "status", "started_at", "finished_at", "published_at",
-    "phase", "progress_pct", "error_message", "schema_version", "input_digest",
-    "processing_digest", "result_run_id", "payload_deleted_at", "source_stamp", "record_count",
+    "phase", "progress_pct", "error_message", "schema_version", "payload_deleted_at",
+    "source_stamp", "record_count",
 )
 INSERT_BATCH_SIZE = 250
 logger = logging.getLogger(__name__)
 
 
-class RunNotCompleted(LookupError):
-    pass
-
-
-# --- METADATA & OWNERSHIP HELPERS ---
+# --- METADATA HELPERS ---
 
 # Function to serialize run metadata columns into JSON-safe values, because source_runs stores delivery acks
 def encode_run_metadata(values: Sequence[Any]) -> dict[str, Any]:
@@ -43,8 +39,6 @@ def encode_run_metadata(values: Sequence[Any]) -> dict[str, Any]:
     for key, value in zip(RUN_METADATA_COLUMNS, values):
         if isinstance(value, (date, datetime)):
             value = value.isoformat()
-        elif isinstance(value, (bytes, bytearray)):
-            value = bytes(value).hex()
         result[key] = value
     return result
 
@@ -63,7 +57,7 @@ def decode_run_metadata(value: Any) -> dict[str, Any] | None:
     return {str(k): v for k, v in raw_dict.items()}
 
 
-# Function to restore native Python dates and binary digests from packed metadata, because runs inserts typed values
+# Function to restore native Python dates from packed metadata, because runs inserts typed values
 def restore_run_metadata(value: Any) -> tuple[Any, ...]:
     packed = decode_run_metadata(value)
     if packed is None:
@@ -78,54 +72,8 @@ def restore_run_metadata(value: Any) -> tuple[Any, ...]:
             item = date.fromisoformat(item)
         elif key in {"started_at", "finished_at", "published_at", "payload_deleted_at"}:
             item = datetime.fromisoformat(item)
-        elif key in {"input_digest", "processing_digest"}:
-            item = bytes.fromhex(item)
         result.append(item)
     return tuple(result)
-
-
-# Function to decode migrated legacy source metadata, because historical rows reference an external payload owner
-def decode_legacy_metadata(value: Any) -> dict[str, Any] | None:
-    if value is None:
-        return None
-    if isinstance(value, (str, bytes, bytearray)):
-        try:
-            value = json.loads(value)
-        except (ValueError, TypeError) as exc:
-            raise SourceIntegrityError("Metadata migrasi sumber tidak terbaca.") from exc
-    if not isinstance(value, dict):
-        raise SourceIntegrityError("Format metadata migrasi sumber tidak dikenal.")
-    raw_dict = cast(dict[Any, Any], value)
-    if (
-        raw_dict.get("format") != "cqrs-legacy-source-v1"
-        or not isinstance(raw_dict.get("run"), dict)
-        or "payload_owner_run_id" not in raw_dict
-    ):
-        raise SourceIntegrityError("Format metadata migrasi sumber tidak dikenal.")
-    return {str(k): v for k, v in raw_dict.items()}
-
-
-# Function to resolve which completed run_id holds the source_records rows, because legacy aliases share payloads
-def payload_owner(metadata: dict[str, Any], lookup: Callable[[str], dict[str, Any] | None]) -> str:
-    if metadata["status"] != "completed" or metadata.get("payload_deleted_at") is not None:
-        raise RunNotCompleted("Payload sumber tidak tersedia pada versi ini.")
-    legacy = metadata.get("legacy_metadata")
-    owner_id = str(legacy["payload_owner_run_id"] if legacy is not None else metadata["run_id"])
-    if owner_id == metadata["run_id"]:
-        return owner_id
-    owner = lookup(owner_id)
-    if (
-        owner is None or owner["month"] != metadata["month"]
-        or owner["status"] != "completed"
-        or owner.get("payload_deleted_at") is not None
-        or owner["record_count"] != metadata["record_count"]
-    ):
-        raise SourceIntegrityError("Rujukan pemilik sumber tidak sah.")
-    # Refuse alias chains here, otherwise payload deletion turns into a mess.
-    parent = owner.get("legacy_metadata")
-    if parent is not None and parent["payload_owner_run_id"] != owner_id:
-        raise SourceIntegrityError("Rantai pemilik sumber tidak diperbolehkan.")
-    return owner_id
 
 
 # --- RETENTION & DELIVERY RECONCILIATION ---
@@ -143,11 +91,7 @@ def _apply_acknowledgement(source_db: Any, acknowledgement: Sequence[Any]) -> tu
     if meta is None or row is None:
         raise SourceIntegrityError("Konfirmasi publikasi tidak cocok dengan registry sumber.")
     raw_row = dict(zip(RUN_COLUMNS.split(","), row))
-    if meta["legacy_metadata"] is not None:
-        expected_count = meta["legacy_metadata"]["run"]["record_count"]
-    else:
-        expected_count = meta["record_count"]
-    if raw_row["period_month"] != month or meta["ingest_sequence"] != sequence or expected_count != count:
+    if raw_row["period_month"] != month or meta["ingest_sequence"] != sequence or meta["record_count"] != count:
         raise SourceIntegrityError("Konfirmasi publikasi tidak cocok dengan registry sumber.")
     if raw_row["delivered_at"] is not None and raw_row["delivered_at"] != published_at:
         raise SourceIntegrityError("Waktu publikasi UUID yang sama berubah.")
@@ -164,20 +108,15 @@ def _apply_acknowledgement(source_db: Any, acknowledgement: Sequence[Any]) -> tu
     if status != "published" or meta["status"] != "completed" or meta["payload_deleted_at"]:
         return ack_delta, 0
 
-    # Function to resolve owner metadata from the same source connection, because payload_owner takes a callback
-    def lookup_meta(key: str) -> dict[str, Any] | None:
-        return row_metadata(_registry_row(source_db, key))
-
-    owner_id = payload_owner(meta, lookup_meta)
     older = write.execute(
         source_db,
         "SELECT run_id FROM source_runs WHERE period_month=%s AND status='completed' AND ingest_sequence<%s "
-        "AND payload_deleted_at IS NULL AND run_id<>%s AND run_id<>%s",
-        (month, sequence, identity, owner_id),
+        "AND payload_deleted_at IS NULL AND run_id<>%s",
+        (month, sequence, identity),
     )
     if not older:
         return ack_delta, 0
-    available = write.execute(source_db, "SELECT COUNT(*) FROM source_records WHERE run_id=%s", (owner_id,))[0][0]
+    available = write.execute(source_db, "SELECT COUNT(*) FROM source_records WHERE run_id=%s", (identity,))[0][0]
     if available != meta["record_count"]:
         raise SourceIntegrityError("Sumber hasil terbit tidak lengkap; payload lama dipertahankan.")
 
@@ -276,7 +215,7 @@ def row_metadata(row: Any) -> dict[str, Any] | None:
         return None
     (
         run_id, month, source, status, started, finished, count, error, sequence,
-        deleted_at, replaced_by, delivered_at, legacy, delivery,
+        deleted_at, replaced_by, delivered_at, delivery,
     ) = row
     return {
         "run_id": str(UUID(str(run_id))),
@@ -291,7 +230,6 @@ def row_metadata(row: Any) -> dict[str, Any] | None:
         "payload_deleted_at": deleted_at.isoformat() + "Z" if deleted_at else None,
         "replaced_by_run_id": replaced_by,
         "delivered_at": delivered_at.isoformat() + "Z" if delivered_at else None,
-        "legacy_metadata": decode_legacy_metadata(legacy),
         "delivery_metadata": decode_run_metadata(delivery),
     }
 
@@ -324,22 +262,6 @@ def _mark_failed(conn: Any, run_id: str, error: str = "InterruptedIngest") -> No
 
 
 # --- INGEST, RECOVERY & READS ---
-
-# Function to ingest an in-memory iterable of source records, because callers may already hold parsed rows
-def ingest(
-    records: Iterable[dict[str, Any]],
-    month: object,
-    source: str,
-    run_id: object,
-    connect: Callable[[str], Any] | None = None,
-    on_started: Callable[[dict[str, Any] | None], Any] | None = None,
-) -> dict[str, Any]:
-    # Function to wrap the already-loaded iterable as a loader callback, because ingest_from_loader drives locking
-    def load_records() -> Iterable[dict[str, Any]]:
-        return records
-
-    return ingest_from_loader(load_records, month, source, run_id, connect, on_started)
-
 
 # Function to claim the worker lock, record a running receipt, and commit validated source rows, because ingest is idempotent per run_id
 def ingest_from_loader(
@@ -449,20 +371,3 @@ def read_payloads(conn: Any, run_id: str, expected_count: int) -> list[dict[str,
     if len(rows) != expected_count or any(int(row_no) != idx for idx, (row_no, _) in enumerate(rows, 1)):
         raise SourceIntegrityError("Jumlah atau urutan record sumber tidak cocok dengan registry.")
     return [json.loads(p) if isinstance(p, (str, bytes, bytearray)) else p for _, p in rows]
-
-
-# Function to fetch one completed run and its payloads inside a repeatable snapshot, because builder reads consistent slices
-def get_completed(run_id: object, connect: Callable[[str], Any] | None = None) -> tuple[dict[str, Any], list[dict[str, Any]]] | None:
-    identity = config.parse_run_id(run_id)
-    with closing(_connect(connect)) as conn:
-        conn.start_transaction(isolation_level="REPEATABLE READ", consistent_snapshot=True, readonly=True)
-        metadata = row_metadata(_registry_row(conn, identity))
-        if metadata is None or metadata["status"] != "completed" or metadata["payload_deleted_at"] is not None:
-            return None
-
-        # Function to resolve owner metadata from the active snapshot transaction, because payload_owner needs a callback
-        def lookup_meta(key: str) -> dict[str, Any] | None:
-            return row_metadata(_registry_row(conn, key))
-
-        owner = payload_owner(metadata, lookup_meta)
-        return metadata, read_payloads(conn, owner, metadata["record_count"])

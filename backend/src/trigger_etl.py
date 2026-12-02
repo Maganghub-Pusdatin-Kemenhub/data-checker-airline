@@ -120,50 +120,32 @@ def _start_attempt(
     if request_timeout is None:
         return "timeout", None
 
-    # This part sends POST /runs and checks GET /runs if the network drops before a response arrives
+    # This part handles normal 200/202 acceptance and explicit 4xx client errors before uncertain-state probing
     try:
         response = client.post("/runs", params=params, headers=headers, timeout=request_timeout)
+        if response.status_code in (200, 202):
+            err = _validate_start_response(response, run_id, month)
+            return ("fail", err) if err else ("polling", None)
+        if response.status_code < 500 and response.status_code != 409:
+            return "fail", f"Layanan ETL menolak run {run_id} (HTTP {response.status_code})."
+        status_code: int | None = response.status_code
     except httpx.RequestError:
-        status_timeout = _remaining_request_timeout(deadline)
-        if status_timeout is None:
-            return "timeout", None
-        status, problem = _request_status(client, run_id, month, headers, status_timeout, stage=status_stage)
-        if status is not None:
-            return "polling", None               # POST actually succeeded before the socket dropped
-        if problem in ("missing", "unreachable"):
-            return "retry", None
-        return "fail", f"Tidak dapat memastikan status run {run_id}: {problem}."
+        status_code = None
 
-    # This part handles normal 200/202 acceptance immediately
-    if response.status_code in (200, 202):
-        err = _validate_start_response(response, run_id, month)
-        return ("fail", err) if err else ("polling", None)
-
-    # This part resolves HTTP 409 conflicts, because 409 can mean either "this run_id exists" or "another worker is busy"
-    if response.status_code == 409:
-        status_timeout = _remaining_request_timeout(deadline)
-        if status_timeout is None:
-            return "timeout", None
-        status, problem = _request_status(client, run_id, month, headers, status_timeout, stage=status_stage)
-        if status is not None:
-            return "polling", None
+    # This part probes GET /runs on network drop, HTTP 409, or 5xx, because POST may have registered the run
+    status_timeout = _remaining_request_timeout(deadline)
+    if status_timeout is None:
+        return "timeout", None
+    status, problem = _request_status(client, run_id, month, headers, status_timeout, stage=status_stage)
+    if status is not None:
+        return "polling", None
+    if status_code == 409:
         if problem == "missing":
             return "fail", f"Worker lain sedang berjalan; run {run_id} tidak dimasukkan ke antrean."
         return "fail", f"Layanan ETL menolak run {run_id} (HTTP 409)."
-
-    # This part resolves 5xx server errors via GET /runs, because the worker may still have started
-    if response.status_code >= 500:
-        status_timeout = _remaining_request_timeout(deadline)
-        if status_timeout is None:
-            return "timeout", None
-        status, problem = _request_status(client, run_id, month, headers, status_timeout, stage=status_stage)
-        if status is not None:
-            return "polling", None
-        if problem in ("missing", "unreachable"):
-            return "retry", None
-        return "fail", f"Tidak dapat memastikan status run {run_id}: {problem}."
-
-    return "fail", f"Layanan ETL menolak run {run_id} (HTTP {response.status_code})."
+    if problem in ("missing", "unreachable"):
+        return "retry", None
+    return "fail", f"Tidak dapat memastikan status run {run_id}: {problem}."
 
 
 # --- EXECUTION & ENTRYPOINT ---

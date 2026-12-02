@@ -10,7 +10,6 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 import config
 import trigger_etl
-from store import connection
 from worker import parse_month
 
 
@@ -125,8 +124,7 @@ def tick():
 
     start = time.monotonic()
     try:
-        wait_for_pub = not connection.split_enabled()
-        exit_code = trigger_etl.execute(month, wait_for_publication=wait_for_pub)
+        exit_code = trigger_etl.execute(month, wait_for_publication=False)
         event['exit_code'] = exit_code
 
         if exit_code == 0:

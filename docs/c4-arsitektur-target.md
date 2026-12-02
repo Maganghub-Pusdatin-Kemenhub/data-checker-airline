@@ -27,7 +27,7 @@ Tujuan penerapan adalah menjalankan ETL otomatis, memuat dashboard dalam kurang 
 | Sudah ada | Builder & pemulihan (`builder.py`) | Polling DB1 tiap 5 detik (portabel ke interval terkonfigurasi), menjalankan `checker/rows.py` dan `checker/reports.py`, lalu menerbitkan hasil ke DB2 (`store/write.py`) sambil mencatat `builder_checkpoints`. Jika DB2 kosong sementara DB1 berisi riwayat, `store/recovery.py` membangun ulang DB2 otomatis. | Menentukan pemicu/kebijakan penempatan proses daemon `builder.py` pada server target. |
 | Sudah ada | API baca (`read-api`) | FastAPI (`api/app.py :8000`) membaca DB2 melalui `store/read.py`, hanya menyajikan JSON. `POST /api/runs` hanya meneruskan pemicu saat `SIMULATION_MODE=true`. | Batas jaringan, CORS produksi, dan terminasi TLS belum ditetapkan. |
 | Sudah ada | Penyaji halaman | Server berkas statis terpisah mengirim `frontend/` (`:8080` lokal / Nginx di `compose.yaml`). | Hosting statis dan cara halaman terbuka berganti otomatis ke run terbaru belum ditetapkan. |
-| Sudah ada | Skema Split 2-DB | `store/sql/split/db1_source.sql` (2 tabel), `db2_dashboard.sql` (3 tabel), `db2_builder.sql` (1 tabel `builder_checkpoints`), dengan akun DB berhak minimum per peran. `store/sql/legacy/single_db.sql` tersedia untuk kompatibilitas 1-DB lokal. | Host, penyimpanan persisten, backup terenkripsi, dan retensi data jangka panjang pada server produksi. |
+| Sudah ada | Skema Split 2-DB | `store/sql/split/db1_source.sql` (2 tabel), `db2_dashboard.sql` (3 tabel), `db2_builder.sql` (1 tabel `builder_checkpoints`), dengan akun DB berhak minimum per peran. | Host, penyimpanan persisten, backup terenkripsi, dan retensi data jangka panjang pada server produksi. |
 | Sudah ada (lokal/demo) | Kemasan container & skrip setup | `compose.yaml` (Docker Compose multi-container untuk DB1, DB2, `fake_hubnet`, `etl-control`, `builder`, `read-api`, `frontend`) dan `start-windows.ps1` tersedia dan terverifikasi lokal. | Host produksi, volume persisten, hak akses operator, dan uji beban bersamaan target `< 10` detik. |
 
 `fake_hubnet.py`, `simulation.py`, dan `shift_export_months.py` di `backend/dev/` hanya mendukung simulasi dan pengujian pengembangan, bukan komponen arsitektur produksi.
@@ -116,13 +116,13 @@ flowchart TB
 
 ### Skema penyimpanan Split 2-DB
 
-Dalam skema Split 2-DB, rincian temuan (`flags`) dan kebangsaan (`nationality_entries`) disimpan di dalam `flights.row_result` JSON alih-alih tabel terpisah, sementara JSON sumber asli hanya dimiliki DB1 (`source_records.payload`). Untuk kompatibilitas pengujian 1-DB lokal tanpa `builder.py`, skema lama tetap tersedia di `backend/src/store/sql/legacy/single_db.sql`.
+Dalam skema Split 2-DB, seluruh rincian temuan dan kebangsaan tiap penerbangan disimpan di dalam `flights.row_result` JSON, sementara JSON sumber asli hanya dimiliki DB1 (`source_records.payload`).
 
 | Database | Tabel | Sumber DDL & Tujuan |
 | --- | --- | --- |
-| DB1 | `source_runs` | `db1_source.sql` — Identitas `run_id`, `ingest_sequence`, status (`running`, `completed`, `failed`, `metadata_only`), jumlah rekaman, dan metadata pengiriman/pemulihan. |
+| DB1 | `source_runs` | `db1_source.sql` — Identitas `run_id`, `ingest_sequence`, status (`running`, `completed`, `failed`), jumlah rekaman, dan metadata pengiriman/pemulihan. |
 | DB1 | `source_records` | `db1_source.sql` — Salinan objek JSON mentah per baris (`run_id`, `row_no`, `payload JSON`). |
-| DB2 | `runs` | `db2_dashboard.sql` — Metadata versi run (`running`, `published`, `superseded`, `failed`), `published_month` unik per bulan aktif, `payload_deleted_at`, serta `result_run_id` opsional. |
+| DB2 | `runs` | `db2_dashboard.sql` — Metadata versi run (`running`, `published`, `superseded`, `failed`), `published_month` unik per bulan aktif, dan `payload_deleted_at`. |
 | DB2 | `flights` | `db2_dashboard.sql` — Rekaman penerbangan terperiksa, penanda `is_complete`, `content_label`, `is_duplicate`, `is_finding`, dan `row_result JSON`. |
 | DB2 | `summaries` | `db2_dashboard.sql` — Agregasi pra-hitung untuk scope `global`, `airline`, `day`, dan `day_airline`. |
 | DB2 | `builder_checkpoints` | `db2_builder.sql` — Status sinkronisasi tiap `source_run` (`waiting`, `pending`, `processing`, `published`, `failed`, `superseded`) dan jumlah percobaan (`attempts`). |
@@ -141,7 +141,7 @@ flowchart TB
 
     subgraph worker["Container: Worker ingest | worker.py"]
         direction TB
-        w_ctrl["Component: Koordinator ingest<br/>worker.py::_run_split & run<br/>Validasi bulan & siklus run DB1"]
+        w_ctrl["Component: Koordinator ingest<br/>worker.py::run & main<br/>Validasi bulan & siklus run DB1"]
         w_ingest["Component: Pengambil sumber<br/>ingest/hubnet_client.py<br/>Permintaan HTTP bulanan"]
         w_src["Component: Penulis sumber DB1<br/>store/source.py<br/>Lock worker, simpan JSON & metadata"]
     end
@@ -177,9 +177,9 @@ flowchart TB
 
 | Komponen | Lokasi kode saat ini | Peran dalam sistem |
 | --- | --- | --- |
-| Koordinator ingest | `backend/src/worker.py` (`main`, `run`, `_run_split`) | Memilih jalur Split 2-DB (`_run_split`) atau legacy 1-DB, mendelegasikan sesi DB ke `store/run.py`, dan mengembalikan `store/errors.py::RunOutcome` (`RunStatus`). |
+| Koordinator ingest | `backend/src/worker.py` (`main`, `run`) | Menyimpan payload sumber mentah ke DB1 via `store/control.py::ingest_source_run` dan mengembalikan `store/errors.py::RunOutcome` (`RunStatus`). |
 | Pengambil & penormal sumber | `ingest/hubnet_client.py` (`fetch_month`), `ingest/normalizer.py` (`normalize`, `check_ready`) | `hubnet_client` mengambil JSON bulanan via HTTPX; `normalizer` memetakan variasi header `PASSANGER`/`details` sekali di batas sistem. |
-| Penyimpan sumber & sesi control/run | `store/source.py`, `store/run.py`, `store/control.py`, `store/errors.py` | Mengelola `source_runs` & `source_records`, membungkus siklus run worker (`open_run_session`), status & pemulihan `etl_app.py` (`control.py`), serta enum/dataclass `RunStatus` & `RunOutcome`. |
+| Penyimpan sumber & control | `store/source.py`, `store/control.py`, `store/errors.py` | Mengelola `source_runs` & `source_records`, delegasi ingest `worker.py`, status & pemulihan `etl_app.py` (`control.py`), serta enum/dataclass `RunStatus` & `RunOutcome`. |
 | Builder & checkpoint | `backend/src/builder.py` (`main`, `run_once`, `_build`), `store/build.py` (`open_build_session`, `BuildSession`) | Memilih run DB1 yang menunggu publikasi, menyinkronkan `builder_checkpoints`, dan menjalankan evaluasi via `BuildSession`. |
 | Pemulihan DB2 kosong | `store/recovery.py` (`restore_history`), dipicu via `store/build.py::restore_history_if_needed` | Dipanggil otomatis oleh `builder.py` ketika `runs`/`flights`/`summaries` di DB2 kosong tetapi DB1 sudah memiliki riwayat metadata pengiriman. |
 | Pemeriksa baris | `checker/rows.py`, `checker/spec_rules.py`, `checker/labels.py` | Menghasilkan penanda `Kelengkapan`, `Isi`, flag `MISS_*`/`FORMAT_*`/`WARN_*`, validasi ISO kebangsaan, dan hash duplikat per penerbangan. |
@@ -260,7 +260,7 @@ flowchart TB
     sim["backend/dev/simulation.py::tick"]
     cli["trigger_etl.execute"]
     etl["api.etl_app::start_run & _spawn_worker"]
-    worker["worker.run -> worker._run_split"]
+    worker["worker.run -> store.control.ingest_source_run"]
     hubnet["ingest.hubnet_client::fetch_month"]
     src["store.source::ingest_from_loader"]
     db1[("DB1: source_runs & source_records")]
@@ -282,13 +282,13 @@ flowchart TB
 flowchart TB
     loop["builder.main (loop tiap poll-seconds)"]
     once["builder.run_once"]
-    snap["builder._source_snapshot (RO DB1)"]
-    check{"_needs_history_restore?"}
+    snap["store.build._source_snapshot (RO DB1)"]
+    check{"restore_history_if_needed?"}
     rec["store.recovery.restore_history"]
-    sync["builder._sync_registry & _mirror_source_run"]
+    sync["store.build._sync_registry & claim_next_build"]
     pick["Candidate run completed?"]
     norm["ingest.normalizer.normalize & check_ready"]
-    build["builder._build & _mark_published"]
+    build["builder._build & publish_build"]
 
     loop -->|"Tiap siklus poll"| once
     once -->|"Ambil worker_lock DB2"| snap
@@ -324,21 +324,18 @@ flowchart TB
 flowchart TB
     prep["store.write.publish: assert_lock, status running, validate_month"]
     ins["INSERT flights & summaries baru (payloads)"]
-    ref["Cek larangan rujukan owner lintas bulan"]
     del["DELETE flights & summaries lama bulan yang sama"]
     mark["Tandai payload_deleted_at & status=superseded lama; ubah run baru ke published"]
-    chk["builder._mark_published: update builder_checkpoints"]
+    chk["BuildSession.publish_build: update builder_checkpoints"]
     com["COMMIT: seluruh perubahan terlihat bersama"]
     rb["ROLLBACK: hasil aktif sebelumnya tetap utuh"]
 
     prep --> ins
-    ins -->|"Jumlah cocok"| ref
-    ref -->|"Rujukan sah"| del
+    ins -->|"Jumlah cocok"| del
     del --> mark
     mark --> chk
     chk --> com
     ins -->|"Error"| rb
-    ref -->|"Error"| rb
     del -->|"Error"| rb
     mark -->|"Error"| rb
 ```
@@ -375,7 +372,7 @@ flowchart TB
     auth["api.etl_app._authenticate"]
     start["POST /runs -> start_run"]
     stat["GET /runs/{run_id} -> get_run"]
-    chk["_split_source_status / _status"]
+    chk["_source_status / _status"]
     spawn["_spawn_worker -> worker.py"]
     ans["202 Accepted / 200 Status / 409 Conflict / 504 Timeout"]
 
@@ -423,14 +420,14 @@ Split 2-DB memisahkan risiko kegagalan HTTP/ingest dari pemrosesan dan pembacaan
 | Skenario | Perilaku yang terjamin di kode |
 | --- | --- |
 | HUBNET gagal atau data tidak lengkap | `worker.py` menandai `source_runs` sebagai `failed` di DB1; `builder.py` menandai `runs`/`builder_checkpoints` `failed`; hasil aktif bulan tersebut di DB2 tetap utuh. |
-| Worker mati mendadak saat `running` | `recover_idle_runs` (`store/control.py`) dan `recover_interrupted` (`source.py` / `write.py`) menandai run yatim menjadi `failed` hanya ketika lock tersedia. |
+| Worker mati mendadak saat `running` | `recover_idle_runs` (`store/control.py`) dan `recover_interrupted` (`store/source.py`) menandai run yatim menjadi `failed` hanya ketika lock tersedia. |
 | Worker lain memegang lock atau UUID bentrok bulan | `api/etl_app.py` mengembalikan HTTP `409` tanpa membuat run baru atau merusak run yang sedang berjalan. |
 | Builder gagal di tengah pemrosesan DB2 | Error sementara memicu `ROLLBACK` dan percobaan ulang pada siklus poll berikutnya; error non-transien menandai `builder_checkpoints` `failed` sambil mempertahankan versi `published` lama di DB2. |
-| DB2 hilang / dikosongkan total sementara DB1 masih ada | Pada siklus `builder.run_once` berikutnya, `_needs_history_restore` mendeteksi kondisi tersebut dan `store/recovery.py::restore_history` membangun ulang `runs`, `flights`, `summaries`, dan `builder_checkpoints` langsung dari `source_runs` dan `source_records` di DB1. |
+| DB2 hilang / dikosongkan total sementara DB1 masih ada | Pada siklus `builder.run_once` berikutnya, `restore_history_if_needed` mendeteksi kondisi tersebut dan `store/recovery.py::restore_history` membangun ulang `runs`, `flights`, `summaries`, dan `builder_checkpoints` langsung dari `source_runs` dan `source_records` di DB1. |
 | Builder menerbitkan versi baru saat pengguna membaca | Pasangan `month` + `run_id` menjaga tampilan konsisten pada versi lama sampai payload bulan itu dihapus bersama commit baru; request ke payload terhapus menerima HTTP `410` dan UI menampilkan tombol muat ulang terbaru. |
 | Belum ada hasil untuk bulan tertentu | API mengembalikan status kosong/404 sesuai rute; UI tidak memakai file JSON statis atau angka contoh. |
 
-Konsistensi perilaku dan aturan pemeriksaan diuji melalui uji unit, gate AST batas paket `store/` (`test_store_boundary.py`), serta uji integrasi MySQL nyata pada Split 2-DB maupun legacy 1-DB di `backend/tests/`.
+Konsistensi perilaku dan aturan pemeriksaan diuji melalui uji unit, gate AST batas paket `store/` (`test_store_boundary.py`), serta uji integrasi MySQL nyata pada Split 2-DB di `backend/tests/test_split_db_mysql.py`.
 
 ## 9. Hal yang belum diputuskan untuk produksi
 

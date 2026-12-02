@@ -169,22 +169,11 @@ if not config.ETL_CONTROL_TOKEN:
     raise SystemExit(3)
 try:
     import mysql.connector
-    from store.connection import connect, split_enabled, DatabaseConfigurationError
+    from store.connection import connect, DatabaseConfigurationError
 except ImportError:
     raise SystemExit(4)
-if split_enabled():
-    print("split")
-else:
-    try:
-        connection = connect()
-        connection.close()
-        print("legacy")
-    except mysql.connector.Error:
-        raise SystemExit(1)
-    except (DatabaseConfigurationError, ValueError, TypeError):
-        raise SystemExit(6)
-    except Exception:
-        raise SystemExit(7)
+if not os.environ.get("SOURCE_DB_DATABASE") or not os.environ.get("DASHBOARD_DB_DATABASE"):
+    raise SystemExit(6)
 print("\n".join(config.FRONTEND_ORIGINS))
 '@
     $probePath = Join-Path ([System.IO.Path]::GetTempPath()) ("airline-launcher-" + [Guid]::NewGuid().ToString("N") + ".py")
@@ -203,18 +192,10 @@ print("\n".join(config.FRONTEND_ORIGINS))
     }
     if ($probeResult -eq 3) { throw "ETL_CONTROL_TOKEN is empty in backend/.env or the process environment." }
     if ($probeResult -eq 4) { throw "Required Python dependencies are unavailable to the selected interpreter. Check backend/requirements.txt." }
-    if ($probeResult -eq 6) { throw "MySQL settings are incomplete or invalid in backend/.env or the process environment." }
-    if ($probeResult -eq 1) { throw "MySQL did not accept the connection. Start MySQL separately and check the connection settings." }
+    if ($probeResult -eq 6) { throw "Split 2-DB MySQL settings are incomplete or invalid in backend/.env or the process environment." }
     if ($probeResult -ne 0) { throw "The local configuration preflight failed. Check Python and backend/.env." }
-    $probeLines = @($probeOutput | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
-    $splitMode = $probeLines.Count -gt 0 -and $probeLines[0] -eq "split"
-    $configuredOrigins = @($probeLines | Select-Object -Skip 1)
-    if ($splitMode) {
-        Write-Host "Split database mode detected. Database connections are checked by their own services."
-    }
-    else {
-        Write-Host "MySQL connection is ready. No database rows were changed."
-    }
+    $configuredOrigins = @($probeOutput | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    Write-Host "Split 2-DB mode ready. Database connections are checked by their own services."
 
     Assert-PortAvailable -Port $HubnetPort -Name "Fake HUBNET"
     Assert-PortAvailable -Port $EtlPort -Name "ETL control service"
@@ -230,8 +211,6 @@ print("\n".join(config.FRONTEND_ORIGINS))
     Set-LauncherEnvironment -Name "HUBNET_PASS" -Value "simulasi"
     Set-LauncherEnvironment -Name "FAKE_HUBNET_USER" -Value "simulasi"
     Set-LauncherEnvironment -Name "FAKE_HUBNET_PASS" -Value "simulasi"
-    Set-LauncherEnvironment -Name "ETL_LISTEN_HOST" -Value "127.0.0.1"
-    Set-LauncherEnvironment -Name "ETL_LISTEN_PORT" -Value "$EtlPort"
     Set-LauncherEnvironment -Name "ETL_BASE_URL" -Value "http://127.0.0.1:$EtlPort"
     if ($FrontendPort -ne 8080) {
         $extraOrigins = "http://localhost:$FrontendPort,http://127.0.0.1:$FrontendPort"
@@ -248,21 +227,14 @@ print("\n".join(config.FRONTEND_ORIGINS))
         -LogPrefix "etl-control"
     Wait-ForHttp -Process $etl -Url "http://127.0.0.1:$EtlPort/docs" -Name "ETL control service"
 
-    if ($splitMode) {
-        $builder = Start-LocalProcess -Name "dashboard builder" `
-            -Arguments @("-m", "builder") -LogPrefix "dashboard-builder" `
-            -WorkingDirectory (Join-Path $repoRoot "backend/src")
-    }
+    $builder = Start-LocalProcess -Name "dashboard builder" `
+        -Arguments @("-m", "builder") -LogPrefix "dashboard-builder" `
+        -WorkingDirectory (Join-Path $repoRoot "backend/src")
 
     $api = Start-LocalProcess -Name "read API" `
         -Arguments @("-m", "uvicorn", "api.app:app", "--app-dir", "backend/src", "--host", "127.0.0.1", "--port", "8000") `
         -LogPrefix "read-api"
-    if ($splitMode) {
-        Wait-ForHttp -Process $api -Url "http://127.0.0.1:8000/docs" -Name "Read API process"
-    }
-    else {
-        Wait-ForHttp -Process $api -Url "http://127.0.0.1:8000/api/months" -Name "Read API and MySQL"
-    }
+    Wait-ForHttp -Process $api -Url "http://127.0.0.1:8000/docs" -Name "Read API process"
 
     $frontend = Start-LocalProcess -Name "static frontend" `
         -Arguments @("-m", "http.server", "$FrontendPort", "--bind", "127.0.0.1", "--directory", "frontend") `
@@ -270,7 +242,7 @@ print("\n".join(config.FRONTEND_ORIGINS))
     Wait-ForHttp -Process $frontend -Url "http://127.0.0.1:$FrontendPort/" -Name "Static frontend"
 
     Write-Host "Local services are ready. Dashboard: http://127.0.0.1:$FrontendPort/"
-    if ($splitMode) { Write-Host "Dashboard builder is running separately and retries database errors. Apply backend/src/store/sql/split/db2_builder.sql to the dashboard database before using split mode." }
+    Write-Host "Dashboard builder is running separately and retries database errors. Apply backend/src/store/sql/split/db2_builder.sql to the dashboard database before starting."
     Write-Host "No ETL run was started. In a second terminal, run python backend/src/trigger_etl.py --month YYYY-MM when ready."
     Write-Host "Press Ctrl+C to stop only this launcher's services."
     while ($true) {
