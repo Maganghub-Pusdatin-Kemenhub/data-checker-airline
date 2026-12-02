@@ -8,9 +8,7 @@ import time
 from typing import Any
 
 from checker import reports, rows
-import config
-from etl_trace import Trace, span
-from ingest import file_loader
+from ingest import normalizer
 from store import build as build_store
 
 # --- CONSTANTS & COMPATIBILITY ALIASES ---
@@ -26,7 +24,7 @@ _choose_candidate = build_store._choose_candidate  # pyright: ignore[reportPriva
 def _build(session: build_store.BuildSession, task: build_store.BuildTask, frame: Any) -> None:
     month = task.period_month
     origin = f"API HUBNET {month:%Y-%m}" if task.source == "hubnet" else f"Berkas sumber {task.source}"
-    frame = file_loader.check_ready(frame, origin=origin)
+    frame = normalizer.check_ready(frame, origin=origin)
     session.validate_month(frame, month)
 
     # Function to persist builder check percentages onto the mirrored runs row
@@ -50,14 +48,11 @@ def run_once(*, connect: Callable[[str], Any] | None = None) -> str | None:
         if task.already_published:
             return task.run_id
 
-        # Check and publish under Trace spans; roll back transient DB faults, fail permanent ones.
+        # Check and publish; roll back transient DB faults, fail permanent ones.
         try:
-            with Trace(config.RESULTS_DIR / "etl-traces", task.period_month.strftime("%Y-%m"), process="builder") as trace:
-                trace.run_id = task.run_id
-                with span("builder.build_and_publish", source_read_ms=task.source_read_ms, source_rows=len(task.records)):
-                    frame = file_loader.normalize(list(task.records))
-                    task.clear_records()      # free raw JSON objects before checking/report memory peaks
-                    _build(session, task, frame)
+            frame = normalizer.normalize(list(task.records))
+            task.clear_records()              # free raw JSON objects before checking/report memory peaks
+            _build(session, task, frame)
             return task.run_id
         except Exception as exc:  # Per-run isolation: fail only this candidate without leaking raw error text
             session.fail_build(task, exc)

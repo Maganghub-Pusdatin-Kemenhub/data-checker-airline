@@ -1,7 +1,7 @@
 """The API and builder must not fall back to credentials for another role."""
 
 import pytest
-from store import connection, read
+from store import connection, errors, read
 
 CONNECT = connection.connect
 
@@ -37,7 +37,7 @@ def test_missing_builder_reader_account_never_uses_ingest_writer(monkeypatch):
     monkeypatch.setenv("SOURCE_DB_DATABASE", "source")
     monkeypatch.setenv("SOURCE_DB_USER", "ingest-writer")
     monkeypatch.delenv("SOURCE_DB_READER_USER", raising=False)
-    with pytest.raises(connection.DatabaseConfigurationError, match="SOURCE_DB_READER_USER"):
+    with pytest.raises(errors.DatabaseConfigurationError, match="SOURCE_DB_READER_USER"):
         connection.connect("source_read")
 
 
@@ -58,5 +58,5 @@ def test_split_role_cannot_silently_fall_back_to_localhost(monkeypatch):
     monkeypatch.setenv("SOURCE_DB_DATABASE", "source")
     monkeypatch.setenv("SOURCE_DB_USER", "ingest")
     monkeypatch.delenv("SOURCE_DB_HOST", raising=False)
-    with pytest.raises(connection.DatabaseConfigurationError, match="SOURCE_DB_HOST"):
+    with pytest.raises(errors.DatabaseConfigurationError, match="SOURCE_DB_HOST"):
         connection.connect("source")

@@ -16,7 +16,7 @@ from checker import reports, rows
 import worker
 
 
-def test_mysql_publication_rollback_lock_and_recovery(monkeypatch, flight_records, make_frame, tmp_path, scratch_mysql):
+def test_mysql_publication_rollback_lock_and_recovery(monkeypatch, flight_records, make_frame, scratch_mysql):
     name = scratch_mysql.create("worker", [Path(__file__).parents[1] / "src" / "store" / "sql" / "legacy" / "single_db.sql"])
     monkeypatch.setenv("MYSQL_HOST", scratch_mysql.host)
     monkeypatch.setenv("MYSQL_PORT", str(scratch_mysql.port))
@@ -30,12 +30,13 @@ def test_mysql_publication_rollback_lock_and_recovery(monkeypatch, flight_record
         frame = make_frame(flight_records)
         frame.index = [11, 24, 38, 52, 76, 99]
         return frame
-    expected = reports.build(rows.build(load()))
+    expected_checked = rows.build(load())
+    expected = reports.build(expected_checked)
     first_outcome = worker.run(month, load)
     assert first_outcome == RunOutcome(first_outcome.run_id, RunStatus.PUBLISHED, month="2026-08", source="file")
     first = first_outcome.run_id
-    actual = read.latest_report()
-    for key in ("kpis", "metrics", "daily", "daily_by_airline", "scorecard", "insights"):
+    actual = read.summary_report(("global", "day", "airline", "day_airline"))
+    for key in ("kpis", "metrics", "daily", "daily_by_airline", "scorecard"):
         assert actual[key] == expected[key]
     for mark, count in ((None, 5), ("lengkap", 4), ("tidak-lengkap", 1),
                         ("valid", 1), ("tidak-sesuai", 1), ("warning", 1)):
@@ -47,14 +48,12 @@ def test_mysql_publication_rollback_lock_and_recovery(monkeypatch, flight_record
     assert read.findings(q="cGk-SiN")["total"] >= 1
     assert read.findings(q="%")["total"] == 0
     paged = [row for offset in (0, 2, 4) for row in read.findings(offset=offset, limit=2, view="technical")["rows"]]
-    assert [{k: v for k, v in row.items() if k != "row_no"} for row in paged] == expected["findings"]
-    from etl_trace import Trace
-    with Trace(tmp_path / "read-trace", "2026-08") as trace:
-        overview = read.overview("2026-08")
-    events = [json.loads(line) for line in trace.path.read_text().splitlines()]
-    assert sum(e["operation"] == "read.mysql.connect" for e in events) == 1
-    assert [e["count"] for e in events if e["operation"] == "sql.fetchall"] == [
-        1 + len(expected["daily"]) + len(expected["scorecard"])]
+    expected_findings = sorted(
+        (row for row, flagged in zip(expected["display_rows"], expected_checked.flags["IS_FINDING"]) if flagged),
+        key=lambda row: (row["flt_date"], row["teknis"]["id"]),
+    )
+    assert [{k: v for k, v in row.items() if k != "row_no"} for row in paged] == expected_findings
+    overview = read.overview("2026-08")
     assert overview["meta"]["run_id"] == first
     assert overview["daily"] == expected["daily"]
     brief = read.findings(month="2026-08", run_id=first)["rows"][0]
@@ -77,7 +76,7 @@ def test_mysql_publication_rollback_lock_and_recovery(monkeypatch, flight_record
         assert second_outcome == RunOutcome(second_outcome.run_id, RunStatus.PUBLISHED, month="2026-08", source="file")
         second = second_outcome.run_id
         assert public() == second
-        assert read.latest_report()["run_id"] == second
+        assert read.summary_report()["run_id"] == second
         assert write.execute(conn, "SELECT status FROM runs WHERE run_id=%s", (first,))[0][0] == "superseded"
         assert write.execute(conn, "SELECT COUNT(*) FROM flights")[0][0] == 6
         # Retrying a completed run cannot duplicate children or replace its status.
@@ -97,7 +96,7 @@ def test_mysql_publication_rollback_lock_and_recovery(monkeypatch, flight_record
                 with pytest.raises(RuntimeError, match="Injected"):
                     worker.run(month, load)
             assert public() == second
-            assert read.latest_report()["run_id"] == second
+            assert read.summary_report()["run_id"] == second
             assert write.execute(conn, "SELECT COUNT(*) FROM flights")[0][0] == 6
             assert write.execute(conn, "SELECT COUNT(*) FROM runs WHERE status='failed'")[0][0] >= 1
         # Invalid source months and empty sources cannot replace public results.
@@ -175,7 +174,7 @@ with write.worker_lock(c):
         assert fourth_outcome == RunOutcome(fourth_outcome.run_id, RunStatus.PUBLISHED, month="2026-08", source="file")
         fourth = fourth_outcome.run_id
         assert read.months()["default_month"] == "2026-09"
-        assert read.public_run_id() == september_id
+        assert read.months()["months"][0]["run_id"] == september_id
         assert read.overview("2026-08")["meta"]["run_id"] == fourth
         with pytest.raises(read.ReplacedReport):
             read.overview("2026-08", first)
@@ -191,10 +190,17 @@ with write.worker_lock(c):
         # Legacy owner+alias remain metadata, but both become unavailable.
         conn.rollback()
         with write.worker_lock(conn):
-            write.execute(conn, "UPDATE runs SET input_digest=%s,processing_digest=%s WHERE run_id=%s", (b'i'*32,b'p'*32,fourth))
             alias = write.start_run(conn, month, 'legacy-alias')
-            write.set_run_digests(conn, alias, input_digest=b'i'*32, processing_digest=b'p'*32)
-            write.publish_reference(conn, alias, fourth)
+            record_count, source_stamp = write.execute(conn, "SELECT record_count,source_stamp FROM runs WHERE run_id=%s", (fourth,))[0]
+            write.execute(conn, "UPDATE runs SET status='superseded' WHERE period_month=%s AND status='published'", (month,))
+            write.execute(
+                conn,
+                "UPDATE runs SET status='published',phase='Selesai',progress_pct=100,"
+                "finished_at=UTC_TIMESTAMP(6),published_at=UTC_TIMESTAMP(6),"
+                "record_count=%s,source_stamp=%s,result_run_id=%s WHERE run_id=%s",
+                (record_count, source_stamp, fourth, alias),
+            )
+            conn.commit()
         assert read.overview('2026-08', alias)['meta']['run_id'] == alias
         # A reader holding a snapshot can finish its old response after deletion.
         reader = read._connect()

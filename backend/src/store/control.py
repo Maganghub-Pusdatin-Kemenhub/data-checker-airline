@@ -44,8 +44,9 @@ def _split_source_status(run_id: str, ingest_only: bool) -> dict[str, Any] | Non
     else:
         status, phase, running = "running", "Menyimpan sumber.", True
     return {
-        **base, "status": status, "running": running, "pct": 5, "fase": phase,
-        "error": registry_run.get("error"), "ingest_status": source_state,
+        **base, "status": status, "running": running,
+        "pct": 5,                             # matches initial ingest/build progress before DB2 checkpoints
+        "fase": phase, "error": registry_run.get("error"), "ingest_status": source_state,
     }
 
 
@@ -70,25 +71,21 @@ def get_control_run_status(run_id: str, *, ingest_only: bool = False) -> dict[st
 # --- RECOVERY & RECONCILIATION ---
 
 # Function to fail interrupted running rows when writer lock is free, because crashed workers cannot clean up
-def _recover_idle_once(run_id: str | None) -> None:
-    split_mode = connection.split_enabled()
-    conn = connection.connect("source") if split_mode else connection.connect()
+def _recover_idle_once(run_id: str | None, *, split_mode: bool | None = None) -> None:
+    is_split = connection.split_enabled() if split_mode is None else split_mode
+    conn = connection.connect("source") if is_split else connection.connect()
     try:
-        try:
-            with write.worker_lock(conn):    # only recover when nobody holds the writer lock
-                if split_mode:
-                    if run_id is not None:
-                        source_store.recover_interrupted(conn, run_id=run_id)
-                    else:
-                        source_store.recover_interrupted(conn)
-                elif run_id is not None:
-                    existing = write.get_run(conn, run_id)
-                    if existing is not None and existing["status"] == "running":
-                        write.recover_interrupted(conn)
-                else:
+        with write.worker_lock(conn):        # only recover when nobody holds the writer lock
+            if is_split:
+                source_store.recover_interrupted(conn, run_id=run_id)
+            elif run_id is not None:
+                existing = write.get_run(conn, run_id)
+                if existing is not None and existing["status"] == "running":
                     write.recover_interrupted(conn)
-        except write.WorkerBusy:
-            return
+            else:
+                write.recover_interrupted(conn)
+    except write.WorkerBusy:
+        return
     finally:
         conn.close()
 
@@ -106,13 +103,5 @@ def recover_idle_runs(run_id: str | None = None, *, ignore_unavailable: bool = F
 
 # Function to recover idle DB1 runs and reconcile DB2 delivery receipts, because retention waits on confirmation
 def reconcile_source_deliveries(*, stop_event: Any = None) -> dict[str, Any]:
-    source_db = connection.connect("source")
-    try:
-        try:
-            with write.worker_lock(source_db):
-                source_store.recover_interrupted(source_db)
-        except write.WorkerBusy:
-            pass                              # active ingest owns lock; still reconcile completed deliveries below
-    finally:
-        source_db.close()
+    _recover_idle_once(None, split_mode=True)  # ignore WorkerBusy; still reconcile completed deliveries below
     return source_store.reconcile_deliveries(stop_event=stop_event)
