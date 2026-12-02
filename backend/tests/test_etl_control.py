@@ -9,6 +9,7 @@ import trigger_etl
 from api import etl_app
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
+from store import control
 
 RUN_ID = "00000000-0000-4000-8000-000000000021"
 
@@ -16,7 +17,7 @@ RUN_ID = "00000000-0000-4000-8000-000000000021"
 @pytest.fixture
 def client(monkeypatch):
     monkeypatch.setattr(config, "ETL_CONTROL_TOKEN", "synthetic-control-token")
-    monkeypatch.setattr(etl_app, "_recover_all_if_idle", lambda: None)
+    monkeypatch.setattr(control, "recover_idle_runs", lambda *a, **k: None)
     with TestClient(etl_app.app, raise_server_exceptions=False) as test_client:
         yield test_client
 
@@ -133,7 +134,7 @@ def test_processing_status_is_available_when_source_is_down(client, monkeypatch)
     monkeypatch.setattr(connection, "split_enabled", lambda: True)
     monkeypatch.setattr(read, "run_status", lambda **kwargs: expected)
     forbidden = Mock(side_effect=AssertionError("publication monitor attempted source recovery"))
-    monkeypatch.setattr(etl_app, "_recover_interrupted_if_idle", forbidden)
+    monkeypatch.setattr(control, "recover_idle_runs", forbidden)
     response = client.get(f"/runs/{RUN_ID}", headers={"Authorization": "Bearer synthetic-control-token"})
     assert response.status_code == 200
     assert response.json() == expected
@@ -160,7 +161,7 @@ def test_split_recovery_uses_source_connection_and_registry(monkeypatch):
     monkeypatch.setattr(write, "worker_lock", lambda _conn: nullcontext())
     monkeypatch.setattr(source_store, "recover_interrupted", recover)
 
-    etl_app._recover_interrupted_if_idle(RUN_ID)
+    control.recover_idle_runs(RUN_ID)
 
     connection.connect.assert_called_once_with("source")
     recover.assert_called_once_with(conn, run_id=RUN_ID)
@@ -176,7 +177,7 @@ def test_worker_busy_returns_conflict_when_no_requested_run_exists(monkeypatch):
 
     monkeypatch.setattr(etl_app.subprocess, "Popen", lambda *a, **k: BusyProcess())
     monkeypatch.setattr(etl_app, "_status", lambda run_id: None)
-    monkeypatch.setattr(etl_app, "_recover_interrupted_if_idle", lambda run_id: None)
+    monkeypatch.setattr(control, "recover_idle_runs", lambda *a, **k: None)
     from fastapi import HTTPException
     with pytest.raises(HTTPException) as exc:
         etl_app._spawn_worker("2026-08", RUN_ID)
@@ -196,7 +197,7 @@ def test_startup_receipt_is_post_commit_and_month_mismatch_is_conflict(monkeypat
         "running": True, "pct": 5, "fase": "Memuat sumber", "error": None,
     }
     monkeypatch.setattr(etl_app.subprocess, "Popen", lambda command, **kwargs: commands.append(command) or StartedProcess())
-    monkeypatch.setattr(etl_app, "_recover_interrupted_if_idle", lambda run_id: None)
+    monkeypatch.setattr(control, "recover_idle_runs", lambda *a, **k: None)
     monkeypatch.setattr(etl_app, "_status", Mock(side_effect=[None, running_row]))
     response = etl_app._spawn_worker("2026-08", RUN_ID)
     assert response.status_code == 202
@@ -216,14 +217,14 @@ def test_startup_recovery_only_changes_rows_when_global_worker_lock_is_free(monk
     recover = Mock()
     monkeypatch.setattr(write, "recover_interrupted", recover)
     monkeypatch.setattr(write, "worker_lock", lambda c: nullcontext())
-    etl_app._recover_all_if_idle()
+    control.recover_idle_runs(ignore_unavailable=True)
     recover.assert_called_once_with(conn)
     conn.close.assert_called_once()
 
     conn.reset_mock()
     recover.reset_mock()
     monkeypatch.setattr(write, "worker_lock", lambda c: (_ for _ in ()).throw(write.WorkerBusy()))
-    etl_app._recover_all_if_idle()
+    control.recover_idle_runs(ignore_unavailable=True)
     recover.assert_not_called()
     conn.close.assert_called_once()
 
@@ -235,7 +236,7 @@ def test_status_poll_recovers_stale_running_row_through_etl_control(client, monk
     status = Mock(side_effect=[running, failed])
     recover = Mock()
     monkeypatch.setattr(etl_app, "_status", status)
-    monkeypatch.setattr(etl_app, "_recover_interrupted_if_idle", recover)
+    monkeypatch.setattr(control, "recover_idle_runs", recover)
     response = client.get(f"/runs/{RUN_ID}", headers={"Authorization": "Bearer synthetic-control-token"})
     assert response.status_code == 200
     assert response.json() == failed

@@ -1,10 +1,10 @@
 from collections.abc import Sequence
+from contextlib import closing
 from datetime import date
 import json
 from typing import Any, cast
 
 import config
-from etl_trace import TimedConnection, current, span
 from store import connection
 
 # --- ERRORS & CONSTANTS ---
@@ -29,11 +29,10 @@ class ReplacedReport(LookupError):
 
 # Function to open a read-only snapshot connection, because reports must stay consistent mid-publish
 def _connect() -> Any:
-    with span("read.mysql.connect"):
-        conn: Any = connection.connect("read") if connection.split_enabled() else connection.connect()
-        # Pin the whole request to one snapshot, otherwise a publish mid-request gives half old, half new data.
-        conn.start_transaction(isolation_level="REPEATABLE READ", consistent_snapshot=True, readonly=True)
-        return TimedConnection(conn) if current() else conn
+    conn: Any = connection.connect("read") if connection.split_enabled() else connection.connect()
+    # Pin the whole request to one snapshot, otherwise a publish mid-request gives half old, half new data.
+    conn.start_transaction(isolation_level="REPEATABLE READ", consistent_snapshot=True, readonly=True)
+    return conn
 
 
 # Function to decode JSON columns when returned as raw strings or bytes, because drivers vary
@@ -100,11 +99,9 @@ def _select_run(conn: Any, month: str | None = None, run_id: str | None = None) 
                 raise ReplacedReport("Versi sumber sudah digantikan sebelum publikasi.")
         raise MissingReport("Belum ada hasil terbit untuk bulan/versi ini.")
 
-    req_id, period_month, published_at, source_stamp, status, schema_ver, result_run_id, deleted_at = row
+    req_id, period_month, published_at, source_stamp, _status, schema_ver, result_run_id, deleted_at = row
     if deleted_at is not None:
         raise ReplacedReport("Hasil pemeriksaan sudah diganti. Muat hasil terbaru untuk bulan ini.")
-    if status not in ("published", "superseded"):
-        raise MissingReport("Run belum memiliki hasil terbit.")
 
     # Resolve root owner row when result_run_id aliases an earlier reusable computation.
     owner_id = req_id if result_run_id is None else result_run_id
@@ -146,25 +143,11 @@ def _public_meta(meta: dict[str, Any]) -> dict[str, Any]:
 
 # Function to list published report months, because the UI selector defaults to the newest month
 def months() -> dict[str, Any]:
-    conn = _connect()
-    try:
+    with closing(_connect()) as conn:
         with conn.cursor() as cur:
             cur.execute("SELECT period_month,run_id,published_at FROM runs WHERE status='published' ORDER BY period_month DESC")
             items = [{"month": r[0].strftime("%Y-%m"), "run_id": r[1], "published_at": r[2].isoformat()} for r in cur.fetchall()]
         return {"months": items, "default_month": items[0]["month"] if items else None}
-    finally:
-        conn.close()
-
-
-# Function to fetch the latest published run_id, because callers need a quick availability check
-def public_run_id() -> str | None:
-    conn = _connect()
-    try:
-        return str(_select_run(conn)["run_id"])
-    except LookupError:
-        return None
-    finally:
-        conn.close()
 
 
 # Function to sort daily-by-airline rows deterministically, because JSON order is not guaranteed
@@ -185,8 +168,7 @@ def summary_report(
     airline: str | None = None,
 ) -> dict[str, Any]:
     # Query only the requested scopes, optionally narrowed to a single airline.
-    conn = _connect()
-    try:
+    with closing(_connect()) as conn:
         meta = _select_run(conn, month, run_id)
         where = "run_id=%s AND scope IN (" + ",".join(["%s"] * len(scopes)) + ")"
         params: tuple[Any, ...] = (meta["_data_run_id"], *scopes)
@@ -197,8 +179,6 @@ def summary_report(
         with conn.cursor() as cur:
             cur.execute("SELECT scope,payload FROM summaries WHERE " + where + " ORDER BY summary_date,airline_code", params)
             rows = cur.fetchall()
-    finally:
-        conn.close()
 
     # Reconstruct typed summary buckets from stored scope rows.
     daily_airline_rows: list[dict[str, Any]] = []
@@ -226,24 +206,16 @@ def summary_report(
     return report
 
 
-# Function to fetch all summary scopes for the latest published run, because /report/latest serves full exports
-def latest_report() -> dict[str, Any] | None:
-    try:
-        return summary_report(("global", "day", "airline", "day_airline"))
-    except LookupError:
-        return None
-
-
 # Function to return overview KPIs for either global or single-airline scope, because payloads differ
 def overview(month: str, run_id: str | None = None, airline: str | None = None) -> dict[str, Any]:
     if airline is None:
         report = summary_report(month=month, run_id=run_id)
-        return {k: report.get(k) for k in ("meta", "kpis", "metrics", "daily", "scorecard", "insights")}
+        return {k: report.get(k) for k in ("meta", "kpis", "metrics", "daily", "scorecard")}
 
     airline = _required_airline(airline)
     report = summary_report(("global", "airline"), month, run_id, airline)
-    fleet_raw: Any = report.get("metrics")
-    fleet = cast(dict[str, Any], fleet_raw) if isinstance(fleet_raw, dict) else {}
+    fleet_raw = report.get("metrics")
+    fleet: dict[str, Any] = cast(dict[str, Any], fleet_raw) if isinstance(fleet_raw, dict) else {}
     return {
         "meta": report["meta"],
         "scorecard": [row for row in report["scorecard"] if row.get("airline") == airline],
@@ -251,12 +223,27 @@ def overview(month: str, run_id: str | None = None, airline: str | None = None) 
     }
 
 
+# Function to return daily summaries across all airlines or one carrier, because the trend chart filters by airline
+def daily_by_airline(
+    airline: str | None = None,
+    month: str | None = None,
+    run_id: str | None = None,
+) -> list[dict[str, Any]]:
+    single_airline = bool(airline and airline not in ("", "Semua Maskapai"))
+    scope = ("day_airline",) if single_airline else ("day",)
+    run = summary_report(scope, month, run_id, airline if single_airline else None)
+    if not run:
+        return []
+    if not single_airline:
+        return run.get("daily", [])
+    return [row for row in run.get("daily_by_airline", []) if row.get("airline") == airline]
+
+
 # Function to load one flight detail row with cross-airline duplicate isolation, because carriers cannot see peers
 def flight(row_no: int, month: str, run_id: str, airline: str | None = None) -> dict[str, Any]:
     if airline is not None:
         airline = _required_airline(airline)
-    conn = _connect()
-    try:
+    with closing(_connect()) as conn:
         meta = _select_run(conn, month, run_id)
         owner = meta["_data_run_id"]
         columns = "row_result" if airline is None else "row_result,duplicate_group"
@@ -273,25 +260,23 @@ def flight(row_no: int, month: str, run_id: str, airline: str | None = None) -> 
             result: dict[str, Any] = _json(row[0])
 
             # If a duplicate group mixes two airlines, nuke the member list on airline-scoped views.
-            dup_raw: Any = result.get("dup")
-            duplicate = cast(dict[str, Any], dup_raw) if isinstance(dup_raw, dict) else {}
+            dup_raw = result.get("dup")
+            duplicate: dict[str, Any] = cast(dict[str, Any], dup_raw) if isinstance(dup_raw, dict) else {}
             if airline is not None and "anggota" in duplicate:
-                members_raw: Any = duplicate.get("anggota")
+                members = duplicate.get("anggota")
                 verified = False
-                if row[1] and isinstance(members_raw, list) and members_raw:
-                    members = cast(list[Any], members_raw)
+                if row[1] and isinstance(members, list) and members:
+                    member_list = cast(list[Any], members)
                     cur.execute(
                         f"SELECT COUNT(*), COUNT(CASE WHEN {_AIRLINE_MATCH} THEN 1 END) "
                         "FROM flights WHERE run_id=%s AND duplicate_group=%s",
                         (airline, airline, owner, row[1]),
                     )
                     total, same_airline = cur.fetchone()
-                    verified = total == same_airline == len(members) == duplicate.get("jumlah")
+                    verified = total == same_airline == len(member_list) == duplicate.get("jumlah")
                 if not verified:
                     del duplicate["anggota"]  # hide other airlines' rows
         return {**result, "row_no": row_no, "meta": _public_meta(meta)}
-    finally:
-        conn.close()
 
 
 # Function to build parameterized SQL filters for findings queries, because count and page selects share them
@@ -348,15 +333,14 @@ def findings(
     offset: int = 0, limit: int = 25, month: str | None = None, run_id: str | None = None,
     view: str = "summary", airline_view: bool = False,
 ) -> dict[str, Any]:
+    if view not in ("summary", "technical"):
+        raise InvalidQuery("view harus summary atau technical.")
     if airline_view:
         airline = _required_airline(airline)
     limit = max(1, min(int(limit or 25), 200))
     offset = max(0, int(offset or 0))
-    conn = _connect()
-    try:
+    with closing(_connect()) as conn:
         meta = _select_run(conn, month, run_id)
-        if view not in ("summary", "technical"):
-            raise InvalidQuery("view harus summary atau technical.")
         where, params = _finding_filters(meta["_data_run_id"], mark, airline, q, from_date, to_date, airline_view)
         with conn.cursor() as cur:
             cur.execute(f"SELECT COUNT(*) FROM flights WHERE {where}", tuple(params))
@@ -378,8 +362,6 @@ def findings(
             "offset": min(offset, total), "limit": limit,
             "pages": (total + limit - 1) // limit if total else 0,
         }
-    finally:
-        conn.close()
 
 
 # --- STATUS QUERIES ---
@@ -415,8 +397,7 @@ def _checkpoint_status(conn: Any, month: date | None, run_id: str | None = None)
 def run_status(month: str | None = None, run_id: str | None = None) -> dict[str, Any]:
     requested = _parse_month(month)
     canonical_id = _parse_run_id(run_id) if run_id is not None else None
-    conn = _connect()
-    try:
+    with closing(_connect()) as conn:
         with conn.cursor() as cur:
             if canonical_id is not None:
                 cur.execute(
@@ -437,8 +418,6 @@ def run_status(month: str | None = None, run_id: str | None = None) -> dict[str,
             pending = _checkpoint_status(conn, requested, canonical_id)
             if pending and (not row or pending["run_id"] != row[0] or (interrupted and pending["status"] == "superseded")):
                 return pending
-    finally:
-        conn.close()
     if not row:
         if canonical_id is not None:
             raise MissingReport("Run tidak ditemukan.")

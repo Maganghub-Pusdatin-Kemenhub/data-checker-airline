@@ -6,7 +6,7 @@ Layanan backend berbasis FastAPI + MySQL untuk mengambil data penerbangan bulana
 
 - **Urusan API dashboard?** — `api/app.py`
 - **Picu & jalankan ETL?** — `trigger_etl.py → api/etl_app.py → worker.py → builder.py`
-- **Load/Fetch & clean data mentah?** — `ingest/` (`hubnet_client.py`, `file_loader.py`)
+- **Load/Fetch & clean data mentah?** — `ingest/` (`hubnet_client.py`, `normalizer.py`)
 - **Aturan, skor, temuan?** — `checker/` (`rows.py → reports.py`)
 - **Semua yang sentuh MySQL?** — `store/` (lihat juga [Kamus Skema Database](../docs/database-schema.md))
 
@@ -40,18 +40,18 @@ flowchart LR
 ```
 
 2. **Data Keluar (Read API):**
-   Browser memanggil `api/app.py`, yang memformat laporan lewat `api/reports.py` dan mengambil snapshot hasil terbit dari `store/read.py` (hanya membaca baris berstatus `published` di **DB2**).
+   Browser memanggil `api/app.py`, yang mengambil snapshot hasil terbit dari `store/read.py` (hanya membaca baris berstatus `published` di **DB2**).
 
 ```mermaid
 %%{init: {"flowchart": {"nodeSpacing": 20, "rankSpacing": 36, "curve": "stepAfter"}, "themeVariables": {"fontSize": "14px"}}}%%
 flowchart LR
-    db2[("DB2<br/>dashboard")] --> srd["store/read.py"] --> rep["api/reports.py"] --> api["api/app.py"] --> ui["Browser"]
+    db2[("DB2<br/>dashboard")] --> srd["store/read.py"] --> api["api/app.py"] --> ui["Browser"]
 
     classDef db fill:#0f294a,stroke:#0b0f19,stroke-width:2px,color:#f8fafc
     classDef svc fill:#f8fafc,stroke:#111827,stroke-width:1.5px,color:#0b0f19
     classDef core fill:#e0f2fe,stroke:#0369a1,stroke-width:1.5px,color:#0c4a6e
     class db2 db
-    class rep,api,ui svc
+    class api,ui svc
     class srd core
 ```
 
@@ -61,14 +61,13 @@ flowchart LR
 
 | Kalau mau mengubah... | Buka file ini di `backend/src/` |
 | --- | --- |
-| Aturan wajib, format, atau warning kewajaran | `checker/spec_rules.py`, `checker/rows.py` |
-| Validasi kode kebangsaan ISO | `checker/nationalities.py` |
+| Aturan wajib, format, validasi ISO kebangsaan, atau warning kewajaran | `checker/spec_rules.py`, `checker/rows.py` |
 | Status `Kelengkapan` / `Isi` & deteksi duplikat | `checker/labels.py` |
 | Rumus skor per maskapai, global, & tren | `checker/scorecard.py` |
-| Daftar temuan atau teks narasi *insight* | `checker/findings.py`, `checker/insights.py` |
-| Mapping nama kolom JSON HUBNET (`PASSANGER`, `details`, dll.) | `ingest/file_loader.py` |
+| Daftar temuan & rincian per baris | `checker/findings.py` |
+| Mapping nama kolom JSON HUBNET (`PASSANGER`, `details`, dll.) | `ingest/normalizer.py` |
 | Request HTTP, auth, atau parsing respon HUBNET | `ingest/hubnet_client.py` |
-| Endpoint dashboard HTTP (`/api/*`) & bentuk JSON | `api/app.py`, `api/reports.py` |
+| Endpoint dashboard HTTP (`/api/*`) & bentuk JSON | `api/app.py` |
 | Otorisasi & kontrol jalannya worker (`/runs`) | `api/etl_app.py`, `trigger_etl.py`, `worker.py` |
 | Polling DB1, recovery DB2 kosong, atau retry error | `builder.py`, `store/build.py`, `store/recovery.py` |
 | Query SQL, schema tabel, lock, atau publish atomik | `store/read.py`, `store/write.py`, `store/source.py`, `store/sql/` |
@@ -82,26 +81,23 @@ Setiap file punya ratusan detail internal, tetapi Anda cukup mengenal **pintu ma
 ### `api/` — Endpoint HTTP FastAPI
 | File | Fungsi utama | Peran |
 | --- | --- | --- |
-| `api/app.py` | `months`, `overview`, `flight`, `findings`, `scorecard`, `insights`, `create_run`, `run_status` | Router baca dashboard (`:8000`) & proxy simulasi |
-| `api/etl_app.py` | `start_run`, `get_run`, `main` | Layanan privat kontrol ETL (`:8001`) dengan Bearer token |
-| `api/reports.py` | `kpis`, `metrics`, `trends`, `daily_by_airline`, `findings`, `scorecard`, `insights` | Menghubungkan rute API ke pembaca `store/read.py` |
+| `api/app.py` | `months`, `overview`, `flight`, `daily`, `findings`, `create_run`, `run_status` | Router baca dashboard (`:8000`) & proxy simulasi |
+| `api/etl_app.py` | `start_run`, `get_run` | Layanan privat kontrol ETL (`:8001`) dengan Bearer token |
 
 ### `ingest/` — Pengambilan & Normalisasi Input
 | File | Fungsi utama | Peran |
 | --- | --- | --- |
 | `ingest/hubnet_client.py` | `fetch_month` | Mengambil JSON bulanan dari HUBNET via HTTP |
-| `ingest/file_loader.py` | `load`, `normalize`, `check_ready` | Menormalkan variasi header JSON sekali di batas masuk |
+| `ingest/normalizer.py` | `normalize`, `check_ready` | Menormalkan variasi header JSON sekali di batas masuk |
 
 ### `checker/` — Aturan Mutu & Agregasi (Python/pandas Murni)
 | File | Fungsi utama | Peran |
 | --- | --- | --- |
-| `checker/spec_rules.py` | `evaluate` | Menjalankan aturan `MISS_*`, `FORMAT_*`, dan `WARN_*` |
-| `checker/nationalities.py` | `map_nationality` | Memetakan & memvalidasi kode kebangsaan ISO 3166-1 Alpha-2 |
-| `checker/labels.py` | `classify`, `duplicate_mask` | Menentukan label `Kelengkapan`, `Isi`, dan baris duplikat |
+| `checker/spec_rules.py` | `evaluate` | Menjalankan aturan `MISS_*`, `FORMAT_*` (termasuk ISO2 kebangsaan), dan `WARN_*` |
+| `checker/labels.py` | `classify`, `duplicate_mask`, `finding_mask` | Menentukan label `Kelengkapan`, `Isi`, baris duplikat, dan penanda temuan |
 | `checker/rows.py` | `build`, `CheckedRows` | Menggabungkan hasil cek menjadi DataFrame tervalidasi |
 | `checker/scorecard.py` | `build`, `global_metrics`, `daily_by_airline` | Menghitung skor 4 dimensi berbobot sama & agregat harian |
-| `checker/findings.py` | `build`, `build_valid` | Menyusun daftar temuan & rekap per baris |
-| `checker/insights.py` | `build` | Membuat ringkasan *insight* mutu per maskapai dan bulan |
+| `checker/findings.py` | `build` | Menyusun daftar temuan & rekap per baris |
 | `checker/reports.py` | `build` | Menggabungkan seluruh laporan siap simpan dari hasil `rows.build` |
 
 ### `store/` — Semua Akses MySQL, Lock, & Publish
@@ -125,8 +121,6 @@ Setiap file punya ratusan detail internal, tetapi Anda cukup mengenal **pintu ma
 | `builder.py` | `run_once`, `main` | Daemon polling DB1 -> menjalankan `checker/` -> publish ke DB2 |
 | `trigger_etl.py` | `execute`, `main` | CLI pemicu run idempoten lewat `api/etl_app.py` |
 | `config.py` | `parse_month`, `parse_run_id` | Membaca env `backend/.env` dan validasi bulan/UUID |
-| `fingerprints.py` | `input_digest`, `processing_digest` | Digest data masuk & versi kode pemrosesan |
-| `etl_trace.py` | `Trace`, `span`, `TimedConnection` | Mencatat durasi langkah & SQL teranonimkan ke JSONL |
 
 ---
 
@@ -134,7 +128,7 @@ Setiap file punya ratusan detail internal, tetapi Anda cukup mengenal **pintu ma
 
 1. **Semua SQL & koneksi MySQL hanya di `store/`.** Modul `api/`, `checker/`, `worker.py`, dan `builder.py` tidak pernah membuka koneksi atau menulis query SQL langsung.
 2. **`checker/` harus murni Python & pandas.** Tidak ada HTTP request, akses DB, atau baca file — cukup terima data di memori dan kembalikan hasil.
-3. **Rapikan data kotor sekali di `ingest/file_loader.py`.** Variasi key JSON (seperti `PASSANGER` / `details`) dinormalisasi di pintu masuk agar seluruh `checker/` memakai satu skema bersih.
+3. **Rapikan data kotor sekali di `ingest/normalizer.py`.** Variasi key JSON (seperti `PASSANGER` / `details`) dinormalisasi di pintu masuk agar seluruh `checker/` memakai satu skema bersih.
 4. **Satu penulis per database & publish atomik.** Penulis wajib memegang MySQL lock `worker_lock`; pergantian payload bulan + promosi status `published` (dan `superseded` untuk run lama) terjadi dalam satu transaksi.
 
 ---
@@ -146,7 +140,6 @@ Setiap file punya ratusan detail internal, tetapi Anda cukup mengenal **pintu ma
 | `fake_hubnet.py` | Server HTTP HUBNET tiruan lokal (`:8100`) untuk `compose.yaml` dan `start-local.ps1`. |
 | `simulation.py` | Penggerak jadwal otomatis lokal yang dipanggil `simulation.ps1`. |
 | `shift_export_months.py` | Menyalin satu file JSON bulanan menjadi beberapa bulan (`simulation_YYYY-MM.json`) untuk uji multi-bulan. |
-| `verify_mysql_backup.py` | Menjalankan `mysqldump` + restore sementara untuk memverifikasi paritas backup baris demi baris. |
 
 ---
 

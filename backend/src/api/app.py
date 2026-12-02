@@ -7,7 +7,6 @@ from fastapi.responses import JSONResponse
 import httpx
 import mysql.connector
 
-from api import reports
 import config
 from store import errors, read
 
@@ -131,28 +130,10 @@ def flight(row_no: int, month: str, run_id: str, airline: str | None = None) -> 
     return read.flight(row_no, month, run_id, airline=airline)
 
 
-# Function to fetch headline KPI totals for a version
-@app.get("/api/kpis")
-def kpis(month: str | None = None, run_id: str | None = None) -> dict[str, Any]:
-    return reports.kpis(month, run_id)
-
-
-# Function to fetch quality metric percentages for a version
-@app.get("/api/metrics")
-def metrics(month: str | None = None, run_id: str | None = None) -> dict[str, Any]:
-    return reports.metrics(month, run_id)
-
-
-# Function to fetch day/week/month aggregated trend series
-@app.get("/api/trends")
-def trends(period: str = "day", month: str | None = None, run_id: str | None = None) -> list[dict[str, Any]]:
-    return reports.trends(period, month, run_id)
-
-
 # Function to fetch daily series optionally filtered to one airline
 @app.get("/api/daily")
 def daily(airline: str | None = None, month: str | None = None, run_id: str | None = None) -> list[dict[str, Any]]:
-    return reports.daily_by_airline(airline, month, run_id)
+    return read.daily_by_airline(airline, month, run_id)
 
 
 # Function to query paginated findings with search and date filters
@@ -163,22 +144,10 @@ def findings(
     offset: int = 0, limit: int = 25, month: str | None = None, run_id: str | None = None,
     view: str = "summary", airline_view: bool = False,
 ) -> dict[str, Any]:
-    return reports.findings(
+    return read.findings(
         mark=mark, airline=airline, q=q, from_date=from_date, to_date=to_date,
         offset=offset, limit=limit, month=month, run_id=run_id, view=view, airline_view=airline_view,
     )
-
-
-# Function to fetch airline scorecard rankings for a version
-@app.get("/api/scorecard")
-def scorecard(month: str | None = None, run_id: str | None = None) -> list[dict[str, Any]]:
-    return reports.scorecard(month, run_id)
-
-
-# Function to fetch narrative quality insights for a version
-@app.get("/api/insights")
-def insights(month: str | None = None, run_id: str | None = None) -> list[Any]:
-    return reports.insights(month, run_id)
 
 
 # Function to forward a browser ETL trigger during local simulation, because browsers never see control tokens

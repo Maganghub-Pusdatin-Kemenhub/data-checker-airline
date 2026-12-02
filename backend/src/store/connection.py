@@ -3,15 +3,17 @@ import os
 import mysql.connector
 
 import config  # noqa: F401 - loads backend/.env on import
-from store.errors import DatabaseConfigurationError as DatabaseConfigurationError
+from store.errors import DatabaseConfigurationError
 
 # --- ERRORS & CONSTANTS ---
 
 
 # Only retry disconnects, deadlocks, and lock waits; bad SQL or bad data must crash immediately
 TRANSIENT_MYSQL_ERRNOS = frozenset({
-    1040, 1042, 1043, 1047, 1152, 1153, 1157, 1158, 1159, 1160, 1161,
-    1205, 1213, 1290, 2002, 2003, 2005, 2006, 2013, 2055,
+    1040, 1042, 1043, 1047,                         # server busy or handshake failure
+    1152, 1153, 1157, 1158, 1159, 1160, 1161,       # aborted connection / packet errors
+    1205, 1213, 1290,                               # lock wait timeout, deadlock, read-only
+    2002, 2003, 2005, 2006, 2013, 2055,             # client disconnect / unreachable host
 })
 
 
@@ -50,13 +52,10 @@ def connect(role: str = "legacy"):
         port = int(os.environ.get("MYSQL_PORT", "3306"))
     else:
         host = os.environ.get(f"{prefix}_HOST", "")
-        raw_port = os.environ.get(f"{prefix}_PORT", "")
+        raw_port = os.environ.get(f"{prefix}_PORT", "").strip()
         if not host:
             raise DatabaseConfigurationError(f"Set {prefix}_HOST explicitly.")
-        try:
-            port = int(raw_port)
-        except (TypeError, ValueError) as exc:
-            raise DatabaseConfigurationError(f"Set {prefix}_PORT explicitly to a valid TCP port.") from exc
+        port = int(raw_port) if raw_port.isascii() and raw_port.isdigit() else 0
         if not 1 <= port <= 65535:
             raise DatabaseConfigurationError(f"Set {prefix}_PORT explicitly to a valid TCP port.")
 

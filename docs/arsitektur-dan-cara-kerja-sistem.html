@@ -259,7 +259,7 @@ Browser (:8080 frontend)
   -- GET /api/* (month + run_id) --&gt; api/app.py (:8000) --&gt; DB2 (airline_dashboard_reader)</pre>
 <h3>Identitas run, retensi payload, dan hak akses</h3>
 <p><code>run_id</code> (UUID) mengidentifikasi satu eksekusi; <code>row_no</code> mengidentifikasi nomor urut baris pada run tersebut. Di DB1, <code>source_runs</code> dan <code>source_records</code> menyimpan payload JSON mentah tanpa diubah setelah berstatus <code>completed</code>. Di DB2, publikasi bulan yang sama menghapus payload lama pada bulan target dari <code>flights</code> dan <code>summaries</code>, menandai <code>payload_deleted_at</code>, lalu mengalihkan status <code>published</code> dalam satu transaksi <code>COMMIT</code>.</p>
-<p>Untuk menjamin isolasi tanggung jawab, keempat proses memakai akun MySQL terpisah: <code>airline_ingest</code> (tulis DB1), <code>airline_source_reader</code> (baca DB1), <code>airline_builder</code> (tulis DB2), dan <code>airline_dashboard_reader</code> (baca DB2). Utilitas lokal di <code>backend/dev/</code> mencakup <code>shift_export_months.py</code> untuk membuat data simulasi multi-bulan dan <code>verify_mysql_backup.py</code> untuk memverifikasi cadangan <code>mysqldump</code> baris demi baris.</p>
+<p>Untuk menjamin isolasi tanggung jawab, keempat proses memakai akun MySQL terpisah: <code>airline_ingest</code> (tulis DB1), <code>airline_source_reader</code> (baca DB1), <code>airline_builder</code> (tulis DB2), dan <code>airline_dashboard_reader</code> (baca DB2). Utilitas lokal di <code>backend/dev/</code> mencakup <code>shift_export_months.py</code> untuk membuat data simulasi multi-bulan.</p>
 </section>
 
 <h2 id="1-apa-yang-sudah-ada-dan-apa-yang-dituju">1. Apa yang sudah ada dan apa yang dituju</h2>
@@ -279,7 +279,7 @@ Browser (:8080 frontend)
 </tr>
 <tr>
 <td>Ingest Worker (<code>worker.py</code>)</td>
-<td>Berjalan lewat CLI / <code>etl-control :8001</code>, mengambil JSON bulanan, menyimpan atomik ke DB1 (<code>source_runs</code>, <code>source_records</code>), dan menulis trace ke <code>etl-traces/</code>.</td>
+<td>Berjalan lewat CLI / <code>etl-control :8001</code>, mengambil JSON bulanan, dan menyimpan atomik ke DB1 (<code>source_runs</code>, <code>source_records</code>).</td>
 <td>Penjadwal produksi serta batas waktu / strategi retry terhadap HUBNET asli perlu ditetapkan.</td>
 </tr>
 <tr>
@@ -294,7 +294,7 @@ Browser (:8080 frontend)
 </tr>
 <tr>
 <td>Kemasan &amp; Keamanan</td>
-<td><code>compose.yaml</code> (Docker multi-container), <code>start-windows.ps1</code>, akun MySQL berhak minimum, dan suite verifikasi formal (<code>verification/</code>) tersedia.</td>
+<td><code>compose.yaml</code> (Docker multi-container), <code>start-windows.ps1</code>, dan akun MySQL berhak minimum tersedia.</td>
 <td>Host/server target, penyimpanan persisten DB1/DB2, TLS, CORS produksi, dan kontrol akses pengguna.</td>
 </tr>
 </tbody>
@@ -2821,7 +2821,7 @@ opened. The complete license is preserved in
 </tr>
 <tr>
 <td>Normalisasi field</td>
-<td><code>ingest/file_loader.py::normalize()</code> memetakan ejaan historis (<code>PASSANGER</code>, <code>PASSANGER_SEAT</code>, <code>PASSENGER_DETAIL</code> / <code>details</code>) satu kali di batas sistem.</td>
+<td><code>ingest/normalizer.py::normalize()</code> memetakan ejaan historis (<code>PASSANGER</code>, <code>PASSANGER_SEAT</code>, <code>PASSENGER_DETAIL</code> / <code>details</code>) satu kali di batas sistem.</td>
 <td>Perlu memastikan penamaan field dan struktur detail kebangsaan pada respons HUBNET asli sebelum cutover.</td>
 </tr>
 </tbody>
@@ -2832,7 +2832,7 @@ opened. The complete license is preserved in
 <p>Dalam arsitektur Split 2-DB, satu eksekusi bulanan berjalan dalam dua fase terpisah:</p>
 <ol>
 <li><strong>Ingest ke DB1 (<code>worker.py</code>):</strong> Setelah memperoleh kunci kerja, worker mengambil daftar baris bulan sasaran dari sumber HTTP lalu menyimpannya ke <code>source_runs</code> dan <code>source_records</code> sebagai rekaman mentah imun.</li>
-<li><strong>Evaluasi &amp; Publikasi ke DB2 (<code>builder.py</code>):</strong> Builder memantau DB1 tiap 5 detik (atau memicu <code>store/recovery.py::restore_history</code> bila DB2 kosong). Setelah menormalkan record dengan <code>ingest/file_loader.py</code> dan memvalidasi bulan target, <code>checker/rows.py</code> menilai dimensi Kelengkapan, Isi, kebangsaan, serta duplikat, lalu <code>checker/reports.py</code> menyusun scorecard, tren, temuan, dan insight. Terakhir, <code>store/write.py::publish</code> mengganti hasil bulan sasaran di DB2 dalam satu transaksi atomik.</li>
+<li><strong>Evaluasi &amp; Publikasi ke DB2 (<code>builder.py</code>):</strong> Builder memantau DB1 tiap 5 detik (atau memicu <code>store/recovery.py::restore_history</code> bila DB2 kosong). Setelah menormalkan record dengan <code>ingest/normalizer.py</code> dan memvalidasi bulan target, <code>checker/rows.py</code> menilai dimensi Kelengkapan, Isi, kebangsaan, serta duplikat, lalu <code>checker/reports.py</code> menyusun scorecard, tren, temuan, dan insight. Terakhir, <code>store/write.py::publish</code> mengganti hasil bulan sasaran di DB2 dalam satu transaksi atomik.</li>
 </ol>
 <figure class="diagram-page"><h3>Alur lengkap Ingest Worker, Builder/Recovery, dan pembacaan Dashboard</h3>
 <svg id="svg-d3" viewBox="0 0 1068 626" data-reader-fit="intrinsic-height" role="img" lang="en" aria-labelledby="d3_archify-diagram-title d3_archify-diagram-description" data-animation="trace" data-preset="classic" data-quality-profile="showcase" data-motion-choreography="stream" style="--flow-cycle: 6.072s;" xmlns="http://www.w3.org/2000/svg" data-theme="light"><style>
@@ -3758,14 +3758,14 @@ opened. The complete license is preserved in
           <text x="315" y="393" class="t-muted" font-size="7" text-anchor="middle">source_runs + records</text>
         </g>
 
-        <g id="d3_node-loader" data-node-id="d3_loader" data-node-label="file_loader" tabindex="0" role="button" aria-label="Focus file_loader, normalisasi header, 03 / 3. Cek &amp; Recovery" aria-pressed="false" data-node-kind="backend" data-node-sublabel="normalisasi header" data-node-context="03 / 3. Cek &amp; Recovery">
-          <title>file_loader · normalisasi header · 03 / 3. Cek &amp; Recovery</title>
+        <g id="d3_node-loader" data-node-id="d3_loader" data-node-label="normalizer" tabindex="0" role="button" aria-label="Focus normalizer, normalisasi header, 03 / 3. Cek &amp; Recovery" aria-pressed="false" data-node-kind="backend" data-node-sublabel="normalisasi header" data-node-context="03 / 3. Cek &amp; Recovery">
+          <title>normalizer · normalisasi header · 03 / 3. Cek &amp; Recovery</title>
           <rect x="474" y="242" width="112" height="58" rx="6" class="c-mask"/>
           <rect x="474" y="242" width="112" height="58" rx="6" class="c-backend" data-animate="node" style="--step: 3; --flow-node-name: archify-relay-node-3;" stroke-width="1.5"/>
           <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(480 248) scale(0.6875)">
             <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
           </g>
-          <text data-node-label="" x="530" y="263" class="t-primary" font-size="10" font-weight="600" text-anchor="middle">file_loader</text>
+          <text data-node-label="" x="530" y="263" class="t-primary" font-size="10" font-weight="600" text-anchor="middle">normalizer</text>
           <text x="530" y="279" class="t-muted" font-size="7" text-anchor="middle">normalisasi header</text>
         </g>
 
@@ -6023,20 +6023,17 @@ opened. The complete license is preserved in
 <ol>
 <li>Browser memuat daftar bulan terbit melalui <code>GET /api/months</code>.</li>
 <li>Browser memanggil <code>GET /api/overview?month=YYYY-MM</code> dan mengunci <code>run_id</code> yang dikembalikan respons tersebut.</li>
-<li>Permintaan lanjutan (<code>/api/kpis</code>, <code>/api/metrics</code>, <code>/api/trends</code>, <code>/api/daily</code>, <code>/api/scorecard</code>, <code>/api/insights</code>, <code>/api/findings</code>, <code>/api/flights/{row_no}</code>) menyertakan pasangan <code>month</code> dan <code>run_id</code> melalui <code>api/reports.py</code> dan <code>store/read.py</code>.</li>
+<li>Permintaan lanjutan (<code>/api/daily</code>, <code>/api/findings</code>, <code>/api/flights/{row_no}</code>) menyertakan pasangan <code>month</code> dan <code>run_id</code> melalui <code>store/read.py</code>.</li>
 <li>Apabila sementara pengguna meninjau dashboard terdapat terbitan baru yang menghapus payload bulan tersebut, request berikutnya ke <code>run_id</code> lama menerima HTTP <code>410 Gone</code> dan UI menawarkan tombol muat ulang hasil terbaru.</li>
 </ol>
 <p><code>POST /api/runs</code> pada <code>read-api</code> hanya bertindak sebagai proxy ke <code>etl-control</code> ketika <code>SIMULATION_MODE=true</code> untuk pengujian lokal.</p>
 
 <h2 id="8-kinerja-dan-jaminan-verifikasi">8. Kinerja dan jaminan verifikasi</h2>
-<p>Sistem membedakan waktu kerja latar belakang (<code>worker.py</code> mengambil HTTP &amp; menulis DB1, <code>builder.py</code> menghitung &amp; menerbitkan ke DB2) dari waktu respons pengguna saat membaca dashboard dari tabel terindeks di DB2. Kedua proses penulis merekam timing operasi dan SQL teranonimkan ke <code>backend/results/etl-traces/*.jsonl</code> untuk diagnosis performa.</p>
+<p>Sistem membedakan waktu kerja latar belakang (<code>worker.py</code> mengambil HTTP &amp; menulis DB1, <code>builder.py</code> menghitung &amp; menerbitkan ke DB2) dari waktu respons pengguna saat membaca dashboard dari tabel terindeks di DB2.</p>
 <p>Kebenaran perilaku diuji berlapis tanpa melewati tes integrasi:</p>
 <ul>
-<li><strong>Pemeriksaan statis:</strong> <code>pyright</code> (mode ketat pada seluruh <code>backend/src/</code>) dan <code>ruff</code>.</li>
-<li><strong>Golden Lock (<code>verification/golden_lock.py</code>):</strong> mengunci 43 skenario respons JSON API dan 3 mode payload penulisan tetap identik byte demi byte setelah refaktor.</li>
-<li><strong>Bukti Formal Z3 &amp; Property Testing:</strong> <code>verification/z3_proofs.py</code> (11 pembuktian aturan/skor) dan <code>verification/test_properties.py</code> (Hypothesis).</li>
-<li><strong>Model Checking TLA+:</strong> <code>verification/PublishFlow.tla</code> &amp; <code>test_publish_model.py</code> memverifikasi invarian state publikasi &amp; lock melalui TLC.</li>
-<li><strong>Integrasi MySQL Nyata:</strong> seluruh unit dan integration test pada mode Split 2-DB maupun legacy 1-DB menggunakan skema MySQL 8.4 aktual.</li>
+<li><strong>Pemeriksaan statis:</strong> <code>ruff</code> pada <code>backend/</code> dan gate AST batas paket <code>store/</code> (<code>backend/tests/test_store_boundary.py</code>).</li>
+<li><strong>Uji Unit &amp; Integrasi MySQL Nyata:</strong> seluruh unit dan integration test pada mode Split 2-DB maupun legacy 1-DB di <code>backend/tests/</code> menggunakan skema MySQL 8.4 aktual.</li>
 </ul>
 <p>Uji beban bersamaan untuk membuktikan target tampilan &lt; 10 detik pada infrastruktur server target masih menjadi agenda verifikasi saat deployment disiapkan.</p>
 
@@ -6071,7 +6068,7 @@ opened. The complete license is preserved in
 </tr>
 </tbody>
 </table>
-<p>Keputusan operasional yang masih terbuka sebelum produksi: verifikasi kontrak API HUBNET asli, pemilihan host &amp; penjadwal produksi, penyimpanan persisten beserta backup terjadwal DB1/DB2, terminasi TLS/CORS, retensi file trace JSONL, serta kebijakan otorisasi pengguna dashboard.</p>
+<p>Keputusan operasional yang masih terbuka sebelum produksi: verifikasi kontrak API HUBNET asli, pemilihan host &amp; penjadwal produksi, penyimpanan persisten beserta backup terjadwal DB1/DB2, terminasi TLS/CORS, serta kebijakan otorisasi pengguna dashboard.</p>
 
 <h2 id="10-bukti-visual-dan-sumber">10. Bukti visual dan sumber</h2>
 <p>Dua tangkapan layar browser di bawah adalah bukti visual antarmuka dashboard membaca hasil MySQL terbit dan menolak fallback statis ketika database sengaja dimatikan.</p>
@@ -6087,22 +6084,17 @@ opened. The complete license is preserved in
 <tr><td><code>backend/src/api/__init__.py</code></td><td>Paket</td><td>Penanda paket Python API</td></tr>
 <tr><td><code>backend/src/api/app.py</code></td><td>Aktif</td><td>FastAPI read-api (:8000): endpoint JSON dashboard + proxy simulasi</td></tr>
 <tr><td><code>backend/src/api/etl_app.py</code></td><td>Aktif</td><td>FastAPI etl-control (:8001): endpoint privat Bearer &amp; peluncur worker</td></tr>
-<tr><td><code>backend/src/api/reports.py</code></td><td>Aktif</td><td>Adapter respons laporan dashboard untuk rute FastAPI</td></tr>
 <tr><td><code>backend/src/builder.py</code></td><td>Aktif</td><td>Daemon polling DB1 -&gt; evaluasi aturan -&gt; terbit DB2 &amp; pemicu recovery</td></tr>
 <tr><td><code>backend/src/checker/__init__.py</code></td><td>Paket</td><td>Penanda paket Python checker</td></tr>
 <tr><td><code>backend/src/checker/findings.py</code></td><td>Aktif domain</td><td>Penyusunan daftar dan agregasi temuan pemeriksaan</td></tr>
-<tr><td><code>backend/src/checker/insights.py</code></td><td>Aktif domain</td><td>Penyusunan ringkasan insight mutu data per maskapai/periode</td></tr>
-<tr><td><code>backend/src/checker/labels.py</code></td><td>Aktif domain</td><td>Klasifikasi dua dimensi terpisah (Kelengkapan &amp; Isi) serta is_finding</td></tr>
-<tr><td><code>backend/src/checker/nationalities.py</code></td><td>Aktif domain</td><td>Validasi kode ISO 3166-1 Alpha-2 dan rincian pax kebangsaan</td></tr>
-<tr><td><code>backend/src/checker/reports.py</code></td><td>Aktif domain</td><td>Orkestrasi scorecard, tren, agregat harian, temuan, dan insight</td></tr>
+<tr><td><code>backend/src/checker/labels.py</code></td><td>Aktif domain</td><td>Klasifikasi dua dimensi terpisah (Kelengkapan &amp; Isi) serta finding_mask</td></tr>
+<tr><td><code>backend/src/checker/reports.py</code></td><td>Aktif domain</td><td>Orkestrasi scorecard, tren, agregat harian, dan temuan</td></tr>
 <tr><td><code>backend/src/checker/rows.py</code></td><td>Aktif domain</td><td>Pemeriksaan per baris dan deteksi duplikat penerbangan</td></tr>
 <tr><td><code>backend/src/checker/scorecard.py</code></td><td>Aktif domain</td><td>Perhitungan 4 metrik berbobot sama (passed/eligible &amp; half-to-even)</td></tr>
-<tr><td><code>backend/src/checker/spec_rules.py</code></td><td>Aktif domain</td><td>Aturan wajib, format tertulis, dan warning kewajaran</td></tr>
+<tr><td><code>backend/src/checker/spec_rules.py</code></td><td>Aktif domain</td><td>Aturan wajib, format tertulis (termasuk ISO2 kebangsaan), dan warning kewajaran</td></tr>
 <tr><td><code>backend/src/config.py</code></td><td>Aktif</td><td>Konfigurasi lingkungan, DB1/DB2, path, dan parser identitas</td></tr>
-<tr><td><code>backend/src/etl_trace.py</code></td><td>Aktif</td><td>Pencatat durasi span dan SQL teranonimkan ke JSONL</td></tr>
-<tr><td><code>backend/src/fingerprints.py</code></td><td>Utilitas</td><td>Utilitas digest sumber dan kode untuk pemeriksaan manual</td></tr>
 <tr><td><code>backend/src/ingest/__init__.py</code></td><td>Paket</td><td>Penanda paket Python ingest</td></tr>
-<tr><td><code>backend/src/ingest/file_loader.py</code></td><td>Aktif</td><td>Normalisasi field sumber sekali di batas ingest dan check_ready</td></tr>
+<tr><td><code>backend/src/ingest/normalizer.py</code></td><td>Aktif</td><td>Normalisasi field sumber sekali di batas ingest dan check_ready</td></tr>
 <tr><td><code>backend/src/ingest/hubnet_client.py</code></td><td>Aktif</td><td>HTTP client pengambil JSON bulanan dari sumber HUBNET</td></tr>
 <tr><td><code>backend/src/store/__init__.py</code></td><td>Paket</td><td>Penanda paket Python penyimpanan</td></tr>
 <tr><td><code>backend/src/store/build.py</code></td><td>Aktif</td><td>Sesi transaksi BuildSession DB1/DB2, checkpoint, dan pemicu recovery</td></tr>
@@ -6119,16 +6111,13 @@ opened. The complete license is preserved in
 <tr><td><code>backend/dev/fake_hubnet.py</code></td><td>Aktif dev</td><td>Server HTTP tiruan HUBNET lokal (:8100)</td></tr>
 <tr><td><code>backend/dev/shift_export_months.py</code></td><td>Aktif dev</td><td>Generator JSON simulasi lintas bulan/tahun dengan pergeseran tanggal</td></tr>
 <tr><td><code>backend/dev/simulation.py</code></td><td>Aktif dev</td><td>Penggerak penjadwal lokal (rotate/latest/custom) setiap 5 menit</td></tr>
-<tr><td><code>backend/dev/verify_mysql_backup.py</code></td><td>Aktif dev</td><td>Verifikasi mysqldump + restore sementara baris demi baris</td></tr>
 <tr><td><code>backend/tests/conftest.py</code></td><td>Uji</td><td>Pengujian unit atau integrasi MySQL; lihat backend/README.md</td></tr>
 <tr><td><code>backend/tests/test_api_and_reports.py</code></td><td>Uji</td><td>Pengujian unit atau integrasi MySQL; lihat backend/README.md</td></tr>
 <tr><td><code>backend/tests/test_etl_control.py</code></td><td>Uji</td><td>Pengujian unit atau integrasi MySQL; lihat backend/README.md</td></tr>
 <tr><td><code>backend/tests/test_fake_hubnet_http.py</code></td><td>Uji</td><td>Pengujian unit atau integrasi MySQL; lihat backend/README.md</td></tr>
-<tr><td><code>backend/tests/test_fingerprints.py</code></td><td>Uji</td><td>Pengujian unit atau integrasi MySQL; lihat backend/README.md</td></tr>
 <tr><td><code>backend/tests/test_hubnet_client.py</code></td><td>Uji</td><td>Pengujian unit atau integrasi MySQL; lihat backend/README.md</td></tr>
 <tr><td><code>backend/tests/test_ingest_normalization.py</code></td><td>Uji</td><td>Pengujian unit atau integrasi MySQL; lihat backend/README.md</td></tr>
 <tr><td><code>backend/tests/test_loading_and_nationalities.py</code></td><td>Uji</td><td>Pengujian unit atau integrasi MySQL; lihat backend/README.md</td></tr>
-<tr><td><code>backend/tests/test_monthly_tracing.py</code></td><td>Uji</td><td>Pengujian unit atau integrasi MySQL; lihat backend/README.md</td></tr>
 <tr><td><code>backend/tests/test_mysql_worker_integration.py</code></td><td>Uji</td><td>Pengujian unit atau integrasi MySQL; lihat backend/README.md</td></tr>
 <tr><td><code>backend/tests/test_pipeline_and_startup.py</code></td><td>Uji</td><td>Pengujian unit atau integrasi MySQL; lihat backend/README.md</td></tr>
 <tr><td><code>backend/tests/test_rules_and_labels.py</code></td><td>Uji</td><td>Pengujian unit atau integrasi MySQL; lihat backend/README.md</td></tr>
@@ -6333,18 +6322,14 @@ CREATE TABLE builder_checkpoints (
     run_id: str | None,
 ) -&gt; errors.RunOutcome:
     requested_id = config.parse_run_id(run_id) if run_id is not None else str(uuid4())
-    active_trace = current()
-    if active_trace is not None:
-        active_trace.run_id = requested_id
 
     def announce_started(_reg: dict[str, Any] | None) -&gt; None:
         print(f&quot;Started run: {requested_id}&quot;, file=sys.stderr, flush=True)
 
-    with span(&quot;source.ingest&quot;):
-        ingested = run_store.ingest_source_run(
-            load_records, month, source, requested_id, connect=connect,
-            on_started=announce_started,
-        )
+    ingested = run_store.ingest_source_run(
+        load_records, month, source, requested_id, connect=connect,
+        on_started=announce_started,
+    )
     return errors.RunOutcome(
         run_id=str(UUID(str(ingested[&quot;run_id&quot;]))),
         status=errors.RunStatus.INGESTED,
@@ -6388,12 +6373,9 @@ def run(
             return task.run_id
 
         try:
-            with Trace(config.RESULTS_DIR / &quot;etl-traces&quot;, task.period_month.strftime(&quot;%Y-%m&quot;), process=&quot;builder&quot;) as trace:
-                trace.run_id = task.run_id
-                with span(&quot;builder.build_and_publish&quot;, source_read_ms=task.source_read_ms, source_rows=len(task.records)):
-                    frame = file_loader.normalize(list(task.records))
-                    task.clear_records()
-                    _build(session, task, frame)
+            frame = normalizer.normalize(list(task.records))
+            task.clear_records()
+            _build(session, task, frame)
             return task.run_id
         except Exception as exc:
             session.fail_build(task, exc)
@@ -6449,29 +6431,28 @@ def run(
         if invalid:
             raise ValueError(&quot;Rujukan pemilik hasil lintas bulan tidak sah.&quot;)
 
-        with span(&quot;db.write.replace_month&quot;):
-            old_ids = [row[0] for row in execute(
-                conn, &quot;SELECT run_id FROM runs WHERE period_month=%s AND run_id&lt;&gt;%s ORDER BY run_id&quot;, (month, run_id)
-            )]
-            tables_to_delete = delete_tables
-            if old_ids and not include_detail_tables:
-                existing_tables = {
-                    (row[0].decode(&quot;ascii&quot;) if isinstance(row[0], (bytes, bytearray)) else str(row[0])).lower()
-                    for row in execute(conn, &quot;SELECT table_name FROM information_schema.tables WHERE table_schema=DATABASE()&quot;)
-                }
-                legacy_prefix = tuple(name for name in (&quot;flags&quot;, &quot;nationality_entries&quot;) if name in existing_tables)
-                if legacy_prefix:
-                    tables_to_delete = legacy_prefix + delete_tables
-            for table in tables_to_delete:
-                for offset in range(0, len(old_ids), 250):
-                    batch = tuple(old_ids[offset:offset + 250])
-                    execute(conn, f&quot;DELETE FROM {table} WHERE run_id IN ({&#x27;,&#x27;.join([&#x27;%s&#x27;] * len(batch))})&quot;, batch)
-            execute(
-                conn,
-                &quot;UPDATE runs SET payload_deleted_at=COALESCE(payload_deleted_at,UTC_TIMESTAMP(6)) &quot;
-                &quot;WHERE period_month=%s AND run_id&lt;&gt;%s AND status IN (&#x27;published&#x27;,&#x27;superseded&#x27;)&quot;,
-                (month, run_id),
-            )
+        old_ids = [row[0] for row in execute(
+            conn, &quot;SELECT run_id FROM runs WHERE period_month=%s AND run_id&lt;&gt;%s ORDER BY run_id&quot;, (month, run_id)
+        )]
+        tables_to_delete = delete_tables
+        if old_ids and not include_detail_tables:
+            existing_tables = {
+                (row[0].decode(&quot;ascii&quot;) if isinstance(row[0], (bytes, bytearray)) else str(row[0])).lower()
+                for row in execute(conn, &quot;SELECT table_name FROM information_schema.tables WHERE table_schema=DATABASE()&quot;)
+            }
+            legacy_prefix = tuple(name for name in (&quot;flags&quot;, &quot;nationality_entries&quot;) if name in existing_tables)
+            if legacy_prefix:
+                tables_to_delete = legacy_prefix + delete_tables
+        for table in tables_to_delete:
+            for offset in range(0, len(old_ids), 250):
+                batch = tuple(old_ids[offset:offset + 250])
+                execute(conn, f&quot;DELETE FROM {table} WHERE run_id IN ({&#x27;,&#x27;.join([&#x27;%s&#x27;] * len(batch))})&quot;, batch)
+        execute(
+            conn,
+            &quot;UPDATE runs SET payload_deleted_at=COALESCE(payload_deleted_at,UTC_TIMESTAMP(6)) &quot;
+            &quot;WHERE period_month=%s AND run_id&lt;&gt;%s AND status IN (&#x27;published&#x27;,&#x27;superseded&#x27;)&quot;,
+            (month, run_id),
+        )
 
         for _table, sql, records in targets:
             for offset in range(0, len(records), 250):

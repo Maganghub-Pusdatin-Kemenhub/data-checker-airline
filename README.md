@@ -636,7 +636,7 @@ Gunakan [`simulation.ps1`](simulation.ps1) untuk menjalankan ETL otomatis setiap
 | [`backend/src/ingest/`](backend/src/ingest/) | HTTP client HUBNET dan normalisasi JSON. |
 | [`backend/src/checker/`](backend/src/checker/) | Aturan kelengkapan, kesesuaian, kewajaran, duplikat, dan skor. |
 | [`backend/src/store/`](backend/src/store/) | Schema SQL serta writer, reader, source, dan recovery DB1 & DB2. |
-| [`backend/dev/`](backend/dev/) | Simulator `fake_hubnet.py`, penjadwal simulasi, generator bulan, dan alat verifikasi backup lokal. |
+| [`backend/dev/`](backend/dev/) | Simulator `fake_hubnet.py`, penjadwal simulasi, dan generator bulan. |
 
 - Baca [Panduan Backend (`backend/README.md`)](backend/README.md) untuk peta alur kerja, lokasi edit per fitur, dan fungsi utama tiap modul.
 - Baca [Kamus Skema Database (`docs/database-schema.md`)](docs/database-schema.md) untuk rincian seluruh kolom, contoh isi, dan peran 6 tabel pada DB1 & DB2.
@@ -742,14 +742,6 @@ Buka bagian di bawah sesuai kebutuhan operasi atau pengujian lanjutan.
      ```
 
   3. Untuk menjalankan rotasi ke-3 bulan tersebut otomatis setiap 5 menit lewat Windows Task Scheduler, ikuti bagian [Task Scheduler (Simulasi ETL Otomatis)](#task-scheduler-simulasi-etl-otomatis) di atas (`-Target Local`).
-  
-- **Backup kedua database:** Hentikan penjadwal dan layanan aplikasi (`Ctrl+C`), lalu pastikan DB1 (`3307`) dan DB2 (`3308`) tetap berjalan (jika memakai `start-windows.ps1`, hentikan launcher dengan `Ctrl+C` lalu jalankan `powershell -ExecutionPolicy Bypass -File .\start-windows.ps1 -SetupOnly` agar hanya kedua MySQL yang menyala). Pakai akun admin sementara di `backend\.env`, lalu jalankan (tambahkan `--mysql-bin "C:\mysql-8.4.13-winx64\bin"` sesuai folder bin MySQL Anda jika tidak terpasang di `C:\Program Files\MySQL\MySQL Server 8.4`):
-
-  ```powershell
-  & .\.venv\Scripts\python.exe backend\dev\verify_mysql_backup.py
-  ```
-
-  Hasil: Skrip menulis dump SQL dan `verification.json` ke `backend\results\simulation-backups\`.
 
 - **Rebuild DB2 dari DB1:** Hentikan seluruh service aplikasi lalu buat database DB2 kosong baru. Terapkan `db2_dashboard.sql` dan `db2_builder.sql`, lalu beri hak akses akun DB2. Ubah nilai `DASHBOARD_DB_DATABASE` lalu nyalakan service agar `builder.py` membangun ulang DB2.
 

@@ -8,7 +8,6 @@ import mysql.connector
 import pandas as pd
 
 from checker.rows import CheckedRows
-from etl_trace import TimedConnection, current, span
 from store import connection, errors, source as source_store, write
 
 logger = logging.getLogger(__name__)
@@ -33,17 +32,10 @@ class RunSession:
                     # Holding the DB lock proves no other worker owns this running row.
                     write.recover_interrupted(self._conn)
                     existing = write.get_run(self._conn, run_id)
-                active_trace = current()
-                if active_trace is not None:
-                    active_trace.run_id = run_id
                 assert existing is not None
                 raise errors.RunAlreadyExists(existing)
         write.recover_interrupted(self._conn)
-        active_id = write.start_run(self._conn, month, source) if run_id is None else write.start_run(self._conn, month, source, run_id)
-        active_trace = current()
-        if active_trace is not None:
-            active_trace.run_id = active_id
-        return active_id
+        return write.start_run(self._conn, month, source, run_id)
 
     # Function to write live phase and progress percentage for the running attempt
     def report_progress(self, run_id: str, phase: str, pct: int) -> None:
@@ -68,10 +60,7 @@ class RunSession:
 # Function to open a locked MySQL worker session and guarantee connection cleanup, because GET_LOCK binds to one session
 @contextmanager
 def open_run_session(*, connect: Callable[..., Any] | None = None) -> Generator[RunSession, None, None]:
-    with span("mysql.connect"):
-        conn: Any = connection.connect() if connect is None else connect()
-        if current() is not None:
-            conn = TimedConnection(conn)
+    conn: Any = connection.connect() if connect is None else connect()
     try:
         with write.worker_lock(conn):
             yield RunSession(conn)

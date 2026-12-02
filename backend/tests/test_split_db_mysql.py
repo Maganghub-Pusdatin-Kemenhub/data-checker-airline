@@ -9,7 +9,7 @@ import builder
 import mysql.connector
 import pytest
 from store import connection, read, source, write
-from ingest.file_loader import SourceError
+from ingest.normalizer import SourceError
 from checker import reports, rows
 
 

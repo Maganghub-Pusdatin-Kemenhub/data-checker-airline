@@ -3,7 +3,7 @@ from typing import Any
 
 from checker import reports, rows
 import config
-from ingest import file_loader
+from ingest import normalizer
 from store import connection, source, write
 
 # --- CONSTANTS & ERRORS ---
@@ -31,15 +31,16 @@ def _insert(conn: Any, table: str, columns: Sequence[str], records: Iterable[tup
 
 
 # Function to derive the restored builder checkpoint status for one source row, because DB2 rebuilds all run states
-def _restored_build_status(row: Any, known: dict[str, tuple[Any, ...]]) -> str:
-    identity = str(row[0])
+def _restored_build_status(meta: dict[str, Any], known: dict[str, dict[str, Any]]) -> str:
+    identity = str(meta["run_id"])
     if identity in known:
-        return str(known[identity][3])
-    if row[3] == "failed":
+        return str(known[identity]["status"])
+    status = meta["status"]
+    if status == "failed":
         return "failed"
-    if row[9] is not None or row[3] == "metadata_only":
+    if meta["payload_deleted_at"] is not None or status == "metadata_only":
         return "superseded"
-    if row[3] == "completed":
+    if status == "completed":
         return "pending"
     return "waiting"
 
@@ -62,59 +63,61 @@ def restore_history(dashboard: Any, *, connect: Callable[[str], Any] = connectio
             registry[str(row[0])] = meta
 
         # This part unpacks persisted run metadata rows from DB1 delivery/legacy fields
-        known: dict[str, tuple[Any, ...]] = {}
+        known: dict[str, dict[str, Any]] = {}
         for identity, meta in registry.items():
             packed = meta["delivery_metadata"]
             if packed is None and meta["legacy_metadata"] is not None:
                 packed = meta["legacy_metadata"]["run"]
             if packed is not None:
-                values = source.restore_run_metadata(packed)
-                if values[0] != identity:
+                run_meta: dict[str, Any] = dict(zip(source.RUN_METADATA_COLUMNS, source.restore_run_metadata(packed)))
+                if run_meta["run_id"] != identity:
                     raise RecoveryError("Restored execution metadata identifies another source run")
-                known[identity] = values
+                known[identity] = run_meta
 
         # This part inserts runs with result_run_id cleared first so self-referencing FK order never fails
         records: list[tuple[Any, ...]] = []
         references: list[tuple[Any, str]] = []
-        for identity, values in known.items():
-            item = list(values)
-            if item[13] is not None:
-                references.append((item[13], identity))
-                item[13] = None
-            records.append(tuple(item))
+        for identity, run_meta in known.items():
+            if run_meta["result_run_id"] is not None:
+                references.append((run_meta["result_run_id"], identity))
+            row_values = {**run_meta, "result_run_id": None}
+            records.append(tuple(row_values[col] for col in source.RUN_METADATA_COLUMNS))
         _insert(dashboard, "runs", source.RUN_METADATA_COLUMNS, records)
         for owner, identity in references:
             write.execute(dashboard, "UPDATE runs SET result_run_id=%s WHERE run_id=%s", (owner, identity))
 
         # This part recomputes flights and summaries for every non-deleted root published/superseded run
-        for identity, values in known.items():
-            if values[3] not in ("published", "superseded") or values[13] is not None or values[14] is not None:
+        table_columns = {
+            table: [str(col[0]) for col in write.execute(dashboard, f"SHOW COLUMNS FROM `{table}`") if "GENERATED" not in str(col[5])]
+            for table in ("flights", "summaries")
+        }
+        for identity, run_meta in known.items():
+            if run_meta["status"] not in ("published", "superseded") or run_meta["result_run_id"] is not None or run_meta["payload_deleted_at"] is not None:
                 continue
-            if values[10] != config.SCHEMA_VERSION:
+            if run_meta["schema_version"] != config.SCHEMA_VERSION:
                 raise RecoveryError("Recovery requires the original supported result-format version")
             meta = registry[identity]
             owner = source.payload_owner(meta, registry.get)
             raw = source.read_payloads(source_db, owner, meta["record_count"])
-            frame = file_loader.normalize(raw)
+            frame = normalizer.normalize(raw)
             del raw                           # release raw JSON list before checking pandas frames
-            file_loader.check_ready(frame)
-            write.validate_month(frame, values[1])
+            normalizer.check_ready(frame)
+            write.validate_month(frame, run_meta["period_month"])
             checked = rows.build(frame, preserve_airline_codes=(meta["legacy_metadata"] is not None))
             report = reports.build(checked)
             flights_data, _, _, summaries_data = write.payloads(
                 checked, report, identity, include_source=False, include_detail_tables=False,
             )
             for table, data in (("flights", flights_data), ("summaries", summaries_data)):
-                columns = [str(row[0]) for row in write.execute(dashboard, f"SHOW COLUMNS FROM `{table}`") if "GENERATED" not in str(row[5])]
-                _insert(dashboard, table, columns, data)
+                _insert(dashboard, table, table_columns[table], data)
                 if write.execute(dashboard, f"SELECT COUNT(*) FROM `{table}` WHERE run_id=%s", (identity,))[0][0] != len(data):
                     raise RecoveryError("Restored payload count mismatch: " + table)
 
         # This part populates builder_checkpoints so builder polling resumes seamlessly
         for row in registry_rows:
-            identity = str(row[0])
-            meta = registry[identity]
-            state = _restored_build_status(row, known)
+            run_id, period_month, src, src_status, started_at, finished_at, record_count, _err, ingest_seq = row[:9]
+            meta = registry[str(run_id)]
+            state = _restored_build_status(meta, known)
             snapshot_id = meta["legacy_metadata"]["migration_id"] if meta["legacy_metadata"] is not None else None
             write.execute(
                 dashboard,
@@ -122,7 +125,7 @@ def restore_history(dashboard: Any, *, connect: Callable[[str], Any] = connectio
                 (run_id,period_month,source,source_status,source_started_at,source_finished_at,source_record_count,
                  source_sequence,build_status,attempts,last_error,migration_snapshot_id)
                 VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,0,%s,%s)""",
-                (row[0], row[1], row[2], row[3], row[4], row[5], row[6], row[8], state, meta["error"], snapshot_id),
+                (run_id, period_month, src, src_status, started_at, finished_at, record_count, ingest_seq, state, meta["error"], snapshot_id),
             )
         dashboard.commit()
     except BaseException:

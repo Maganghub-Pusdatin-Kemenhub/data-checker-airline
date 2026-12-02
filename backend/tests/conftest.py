@@ -88,6 +88,8 @@ def isolated_runtime(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "HUBNET_BASE_URL", "https://hubnet.test/backend/api", raising=False)
     monkeypatch.setattr(config, "HUBNET_USER", "synthetic-user", raising=False)
     monkeypatch.setattr(config, "HUBNET_PASS", "synthetic-password", raising=False)
+    monkeypatch.delenv("SOURCE_DB_DATABASE", raising=False)
+    monkeypatch.delenv("DASHBOARD_DB_DATABASE", raising=False)
 
     def forbid_real_http(self, request):
         raise AssertionError(
@@ -151,6 +153,7 @@ def evaluate(make_frame):
         flags, nationality = spec_rules.evaluate(df)
         flags = labels.classify(flags)
         flags["DUP"] = labels.duplicate_mask(df)
+        flags["IS_FINDING"] = labels.finding_mask(flags)
         return df, flags, nationality
 
     return factory
@@ -176,4 +179,5 @@ def classified_flights(flight_records, make_frame):
     flags, nationality = spec_rules.evaluate(df)
     flags = labels.classify(flags)
     flags["DUP"] = labels.duplicate_mask(df)
+    flags["IS_FINDING"] = labels.finding_mask(flags)
     return df, flags, nationality

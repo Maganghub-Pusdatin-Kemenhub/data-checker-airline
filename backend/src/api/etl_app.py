@@ -43,7 +43,7 @@ def _source_maintenance(stop: threading.Event) -> None:
 # Function to recover idle interrupted runs at startup and run split maintenance, because clean boots heal state
 @asynccontextmanager
 async def _lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
-    _recover_all_if_idle()
+    control.recover_idle_runs(ignore_unavailable=True)
     stop = threading.Event()
     maintenance: threading.Thread | None = None
     if control.is_split_mode():
@@ -98,22 +98,7 @@ def _authenticate(authorization: str | None) -> None:
 
 # Function to read current run status across DB2 and DB1, because callers poll either ingest or publication progress
 def _status(run_id: str, *, ingest_only: bool = False) -> dict[str, Any] | None:
-    try:
-        return control.get_control_run_status(run_id, ingest_only=ingest_only)
-    except read.InvalidQuery as exc:
-        raise HTTPException(status_code=422, detail="run_id tidak sah.") from exc
-    except errors.DatabaseConfigurationError as exc:
-        raise HTTPException(status_code=503, detail="Konfigurasi MySQL belum lengkap.") from exc
-
-
-# Function to recover one interrupted run if writer lock is free, because crashed workers leave running rows
-def _recover_interrupted_if_idle(run_id: str) -> None:
-    control.recover_idle_runs(run_id)
-
-
-# Function to clean up all idle interrupted runs on service boot, because previous crashes cannot recover themselves
-def _recover_all_if_idle() -> None:
-    control.recover_idle_runs(ignore_unavailable=True)
+    return control.get_control_run_status(run_id, ingest_only=ingest_only)
 
 
 # Function to turn a status record into HTTP 200/202 or 409 on month conflict
@@ -132,17 +117,15 @@ def _intake_receipt(run_id: str) -> dict[str, Any] | None:
 def _spawn_worker(month: str, run_id: str) -> JSONResponse:
     worker_path = Path(__file__).resolve().parents[1] / "worker.py"
     command = [sys.executable, str(worker_path), "--month", month, "--hubnet", "--run-id", run_id]
+    spawn_kwargs: dict[str, Any] = (
+        {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+        if os.name == "nt"
+        else {"start_new_session": True}
+    )
     try:
-        if os.name == "nt":
-            process = subprocess.Popen(
-                command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                creationflags=subprocess.CREATE_NEW_PROCESS_GROUP,
-            )
-        else:
-            process = subprocess.Popen(
-                command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                start_new_session=True,
-            )
+        process = subprocess.Popen(
+            command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **spawn_kwargs,
+        )
     except OSError as exc:
         raise HTTPException(status_code=503, detail="Worker ETL tidak dapat dijalankan.") from exc
 
@@ -153,7 +136,7 @@ def _spawn_worker(month: str, run_id: str) -> JSONResponse:
         try:
             process.wait()
             try:
-                _recover_interrupted_if_idle(run_id)
+                control.recover_idle_runs(run_id)
             except (mysql.connector.Error, errors.DatabaseConfigurationError, RuntimeError) as exc:
                 # Log only class name to avoid exposing driver credentials
                 logger.warning("Run reconciliation failed for %s (%s).", run_id, type(exc).__name__)
@@ -221,21 +204,8 @@ def get_run(
     if status is None:
         raise HTTPException(status_code=404, detail="Run tidak ditemukan.")
     if status["running"] and (stage == "ingest" or not control.is_split_mode()):
-        _recover_interrupted_if_idle(canonical_id)
+        control.recover_idle_runs(canonical_id)
         status = _intake_receipt(canonical_id) if stage == "ingest" else _status(canonical_id)
         if status is None:
             raise HTTPException(status_code=404, detail="Run tidak ditemukan.")
     return status
-
-
-# --- ENTRYPOINT ---
-
-# Function to run the private ETL control Uvicorn server from CLI
-def main() -> None:
-    import uvicorn
-
-    uvicorn.run(app, host=config.ETL_LISTEN_HOST, port=config.ETL_LISTEN_PORT)
-
-
-if __name__ == "__main__":
-    main()

@@ -157,6 +157,6 @@ def test_nationality_checks_preserve_row_identity_after_filtering(make_record, m
     assert findings.build(filtered, actual, nat)[0] == findings.build(
         contiguous, expected, spec_rules.evaluate(contiguous)[1]
     )[0]
-    assert scorecard.build(filtered, actual, nat).to_dict("records") == scorecard.build(
+    assert scorecard.build(filtered, actual, nat) == scorecard.build(
         contiguous, expected, spec_rules.evaluate(contiguous)[1]
-    ).to_dict("records")
+    )

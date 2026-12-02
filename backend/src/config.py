@@ -3,8 +3,10 @@ import math
 import os
 from pathlib import Path
 import shutil
+from urllib.parse import urlsplit
 from uuid import UUID
 
+# Agar bisa nemu folder backend no matter where you are
 SRC_DIR = Path(__file__).resolve().parent
 BACKEND_DIR = SRC_DIR.parent
 
@@ -56,14 +58,21 @@ def _env_seconds(name: str, default: float) -> float:
     return value
 
 
-# Function to parse allowed CORS origins, because wildcard '*' is forbidden for credentialed routes
+# Function to parse and validate CORS origins, because malformed URLs or '*' break browser access
 def _env_origins() -> list[str]:
     raw = os.environ.get("FRONTEND_ORIGINS")
     if raw is None:
         return ["http://localhost:8080", "http://127.0.0.1:8080"]
-    origins = [origin.strip().rstrip("/") for origin in raw.split(",") if origin.strip()]
-    if "*" in origins:
-        raise ValueError("FRONTEND_ORIGINS must list explicit origins; '*' is not allowed.")
+
+    origins: list[str] = []
+    for item in raw.split(","):
+        cleaned = item.strip().rstrip("/")
+        if not cleaned:
+            continue
+        parts = urlsplit(cleaned)
+        if parts.scheme not in {"http", "https"} or not parts.netloc or parts.path:
+            raise ValueError(f"Invalid origin in FRONTEND_ORIGINS: {cleaned!r}")
+        origins.append(f"{parts.scheme}://{parts.netloc}")
     return origins
 
 
@@ -135,7 +144,7 @@ DATA_FILE = Path(os.environ.get("DATA_FILE") or DATA_DIR / STANDARD_EXPORT_2026_
 RESULTS_DIR = Path(os.environ.get("RESULTS_DIR") or BACKEND_DIR / "results")
 SCHEMA_VERSION = 5
 
-HUBNET_BASE_URL = os.environ.get("HUBNET_BASE_URL", "https://hubnet.kemenhub.go.id/backend/api")
+HUBNET_BASE_URL = os.environ.get("HUBNET_BASE_URL", "https://hubnet.kemenhub.go.id/backend/api") # Kita belum punya akses
 HUBNET_USER = os.environ.get("HUBNET_USER", "")
 HUBNET_PASS = os.environ.get("HUBNET_PASS", "")
 

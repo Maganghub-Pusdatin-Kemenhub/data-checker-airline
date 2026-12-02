@@ -35,11 +35,9 @@ def _find_forbidden_imports(path: Path, text: str) -> list[str]:
     return violations
 
 
-# Function to scan non-store files for raw SQL or cursor calls, because etl_trace owns only the SQL proxy
+# Function to scan non-store files for raw SQL or cursor calls
 def _find_sql_leaks(path: Path, text: str) -> list[str]:
     rel = path.relative_to(SRC_ROOT).as_posix()
-    if rel == "etl_trace.py":
-        return []
     leaks: list[str] = []
     for lineno, line in enumerate(text.splitlines(), 1):
         if SQL_PATTERN.search(line):
