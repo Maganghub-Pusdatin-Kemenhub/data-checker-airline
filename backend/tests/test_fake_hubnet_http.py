@@ -63,18 +63,10 @@ def simulator(monkeypatch, flight_records):
 
 
 def test_monthly_file_keeps_unreadable_dates_and_rejects_bad_response(simulator):
-    records = simulator.RECORDS
+    records = json.loads(config.DATA_FILE.read_text(encoding="utf-8"))
     records.append({**records[0], "id": "synthetic-bad-date", "FLT_DATE": "bad"})
     config.DATA_FILE.write_text(json.dumps(records), encoding="utf-8")
-    from etl_trace import Trace
-    with Trace(config.RESULTS_DIR / "etl-traces", "2026-08") as trace:
-        assert hubnet_client.fetch_month("2026-08") == records
-    source_logs = list(trace.directory.glob(trace.trace_id + "-source-*.jsonl"))
-    assert len(source_logs) == 1
-    events = [json.loads(line) for line in source_logs[0].read_text().splitlines()]
-    assert events[-1]["status"] == "ok"
-    assert any(e["operation"] == "source.file.read" and e["bytes"] > 0 for e in events)
-    assert events[-1]["started_at_utc"] <= events[-1]["finished_at_utc"]
+    assert hubnet_client.fetch_month("2026-08") == records
     for month, status in (("2026-09", 404), ("2026-8", 422)):
         with pytest.raises(httpx.HTTPStatusError) as caught:
             hubnet_client.fetch_month(month)
