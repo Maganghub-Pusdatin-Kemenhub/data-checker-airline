@@ -503,3 +503,11 @@ def test_airline_reads_preserve_the_replaced_version_response(airline_api, path)
     assert response.status_code == 410
     assert response.json()["code"] == "RESULT_REPLACED"
     cursor.execute.assert_called_once()
+
+
+def test_large_json_responses_are_gzip_compressed(client):
+    response = client.get("/api/findings", headers={"Accept-Encoding": "gzip"})
+
+    assert response.status_code == 200
+    assert response.headers.get("content-encoding") == "gzip"
+    assert response.json()["total"] == 5

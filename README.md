@@ -253,6 +253,8 @@ Mode ini menghilangkan `fake-hubnet` serta container DB demo, dan menghubungkan 
    docker compose -f compose.prod.yaml --env-file .env.prod exec -T etl-control python backend/src/trigger_etl.py --month YYYY-MM
    ```
 
+> **Catatan Performa (`read-api`):** Secara default, `read-api` otomatis mengaktifkan kompresi GZip (`>= 500` byte), *connection pool* MySQL (`DASHBOARD_DB_POOL_SIZE=8`), dan 2 worker proses (`READ_API_WORKERS=2`) tanpa perlu pengaturan tambahan. Jika mengubah keduanya di `.env.prod`, pastikan `READ_API_WORKERS × DASHBOARD_DB_POOL_SIZE` tetap jauh di bawah `max_connections` MySQL (default `151`).
+
 </details>
 
 ### Opsi B: Automatic Setup di Windows

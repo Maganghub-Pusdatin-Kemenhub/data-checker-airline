@@ -238,3 +238,26 @@ def test_rebuild_empty_dashboard_from_source_alone(monkeypatch, flight_records, 
         assert write.execute(rebuilt, "SELECT * FROM runs ORDER BY started_at,run_id") == expected_runs
     finally:
         rebuilt.close()
+
+
+def test_read_pool_reuses_connection_and_preserves_utc(monkeypatch, scratch_mysql):
+    schema_dir = Path(__file__).resolve().parents[1] / "src" / "store" / "sql" / "split"
+    result_db = scratch_mysql.create("pool", [schema_dir / "db2_dashboard.sql"])
+    monkeypatch.setenv("DASHBOARD_DB_HOST", scratch_mysql.host)
+    monkeypatch.setenv("DASHBOARD_DB_PORT", str(scratch_mysql.port))
+    monkeypatch.setenv("DASHBOARD_DB_USER", scratch_mysql.user)
+    monkeypatch.setenv("DASHBOARD_DB_PASSWORD", scratch_mysql.password)
+    monkeypatch.setenv("DASHBOARD_DB_DATABASE", result_db)
+    monkeypatch.setenv("DASHBOARD_DB_POOL_SIZE", "2")
+    connection.reset_read_pools()
+
+    seen_ids = []
+    try:
+        for _ in range(3):
+            with read._read_session() as conn:
+                conn_id, tz = write.execute(conn, "SELECT CONNECTION_ID(), @@session.time_zone")[0]
+                seen_ids.append(conn_id)
+                assert tz == "+00:00"
+        assert len(set(seen_ids)) < len(seen_ids)
+    finally:
+        connection.reset_read_pools()

@@ -156,6 +156,7 @@ services:
       <<: [*db2-connection, *db2-reader, *etl]
       FRONTEND_ORIGINS: http://localhost:8080,http://127.0.0.1:8080
       SIMULATION_MODE: "true"
+      DASHBOARD_DB_POOL_SIZE: "8"
     depends_on:
       db2:
         condition: service_healthy

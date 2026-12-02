@@ -60,3 +60,14 @@ def test_split_role_cannot_silently_fall_back_to_localhost(monkeypatch):
     monkeypatch.delenv("SOURCE_DB_HOST", raising=False)
     with pytest.raises(errors.DatabaseConfigurationError, match="SOURCE_DB_HOST"):
         connection.connect("source")
+
+
+@pytest.mark.parametrize("bad_size", ["0", "33", "abc"])
+def test_invalid_dashboard_pool_size_raises_configuration_error(monkeypatch, bad_size):
+    monkeypatch.setenv("DASHBOARD_DB_DATABASE", "dashboard")
+    monkeypatch.setenv("DASHBOARD_DB_USER", "reader")
+    monkeypatch.setenv("DASHBOARD_DB_HOST", "dashboard-host")
+    monkeypatch.setenv("DASHBOARD_DB_PORT", "14322")
+    monkeypatch.setenv("DASHBOARD_DB_POOL_SIZE", bad_size)
+    with pytest.raises(errors.DatabaseConfigurationError, match="DASHBOARD_DB_POOL_SIZE"):
+        connection.connect("read")
