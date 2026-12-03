@@ -121,6 +121,7 @@
     </footer>
   </div>
 
+  <script src="assets/js/airline-names.js"></script>
   <script>
     const API_BASE = (document.querySelector('meta[name="api-base-url"]')?.content || '').trim().replace(/\/+$/, '');
     const airlineChoice = document.getElementById('airlineChoice');
@@ -146,7 +147,7 @@
         airlines.forEach((item) => {
           const option = document.createElement('option');
           option.value = item.airline;
-          option.textContent = item.airline;
+          option.textContent = window.airlineLabel ? window.airlineLabel(item.airline) : item.airline;
           airlineChoice.appendChild(option);
         });
         airlineChoice.disabled = false;
