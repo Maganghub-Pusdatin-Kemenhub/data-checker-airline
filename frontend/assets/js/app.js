@@ -953,7 +953,7 @@ function renderSelects() {
     D.scorecard.forEach(a => {
       const o = document.createElement('option');
       o.value = a.airline;
-      o.textContent = a.airline;
+      o.textContent = window.airlineLabel ? window.airlineLabel(a.airline) : a.airline;
       sel.appendChild(o);
     });
     if ([...sel.options].some(option => option.value === selected)) sel.value = selected;
