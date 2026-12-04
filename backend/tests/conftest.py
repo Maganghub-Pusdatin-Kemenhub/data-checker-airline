@@ -12,8 +12,8 @@ import pandas as pd
 import pytest
 
 import config
-from store import connection
-from checker import labels, spec_rules
+from store import db
+from checker import rules
 
 
 class _ScratchMySQL:
@@ -88,6 +88,7 @@ def isolated_runtime(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "HUBNET_BASE_URL", "https://hubnet.test/backend/api", raising=False)
     monkeypatch.setattr(config, "HUBNET_USER", "synthetic-user", raising=False)
     monkeypatch.setattr(config, "HUBNET_PASS", "synthetic-password", raising=False)
+    monkeypatch.setattr(config, "_env_loaded", True, raising=False)
     monkeypatch.delenv("SOURCE_DB_DATABASE", raising=False)
     monkeypatch.delenv("DASHBOARD_DB_DATABASE", raising=False)
 
@@ -106,7 +107,7 @@ def isolated_runtime(tmp_path, monkeypatch):
     if os.environ.get("MYSQL_INTEGRATION") != "1":
         def forbid_real_mysql(role: str = ""):
             raise AssertionError("Local MySQL requires the explicit MYSQL_INTEGRATION=1 opt-in.")
-        monkeypatch.setattr(connection, "connect", forbid_real_mysql)
+        monkeypatch.setattr(db, "connect", forbid_real_mysql)
 
 
 @pytest.fixture
@@ -150,10 +151,10 @@ def make_frame(make_record):
 def evaluate(make_frame):
     def factory(records):
         df = make_frame(records)
-        flags, nationality = spec_rules.evaluate(df)
-        flags = labels.classify(flags)
-        flags["DUP"] = labels.duplicate_mask(df)
-        flags["IS_FINDING"] = labels.finding_mask(flags)
+        flags, nationality = rules.evaluate(df)
+        flags = rules.classify(flags)
+        flags["DUP"] = rules.duplicate_mask(df)
+        flags["IS_FINDING"] = (~flags["LENGKAP"]) | flags["ISI"].ne("Valid") | flags["DUP"]
         return df, flags, nationality
 
     return factory
@@ -176,8 +177,8 @@ def flight_file(flight_records):
 @pytest.fixture
 def classified_flights(flight_records, make_frame):
     df = make_frame(flight_records)
-    flags, nationality = spec_rules.evaluate(df)
-    flags = labels.classify(flags)
-    flags["DUP"] = labels.duplicate_mask(df)
-    flags["IS_FINDING"] = labels.finding_mask(flags)
+    flags, nationality = rules.evaluate(df)
+    flags = rules.classify(flags)
+    flags["DUP"] = rules.duplicate_mask(df)
+    flags["IS_FINDING"] = (~flags["LENGKAP"]) | flags["ISI"].ne("Valid") | flags["DUP"]
     return df, flags, nationality

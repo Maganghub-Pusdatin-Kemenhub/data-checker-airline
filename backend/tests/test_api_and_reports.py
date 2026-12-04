@@ -6,7 +6,8 @@ from unittest.mock import MagicMock
 import config
 import httpx
 import pytest
-from store import read
+from store import db, read
+import worker
 from fastapi.testclient import TestClient
 
 
@@ -70,7 +71,7 @@ def client(api_report, monkeypatch):
         etl_requests.append((month, run_id))
         return httpx.Response(202, json={
             "run_id": run_id, "month": month, "status": "running", "running": True,
-            "pct": 5, "fase": "Memuat sumber", "error": None,
+            "pct": 5, "fase": "Memulai pemeriksaan", "error": None,
         })
 
     monkeypatch.setattr(api_module, "_post_etl_run", post_etl)
@@ -271,31 +272,78 @@ def test_manual_proxy_rejects_mismatched_etl_receipt(client, monkeypatch):
     assert response.status_code == 502
 
 
-def test_manual_proxy_accepts_ingested_receipt_without_claiming_publication(client, monkeypatch):
-    api_module = importlib.import_module("api.app")
+def test_etl_api_routes_auth_thread_event_and_readonly_status(monkeypatch, caplog):
+    import threading
+
+    etl_module = importlib.import_module("api.etl")
+    monkeypatch.setattr(config, "ETL_CONTROL_TOKEN", "etl-secret")
     run_id = "00000000-0000-4000-8000-000000000021"
-    receipt = {
-        "run_id": run_id, "month": "2026-08", "status": "ingested",
-        "running": False, "pct": 100,
-        "fase": "Sumber tersimpan; publikasi dashboard berjalan terpisah.",
-        "error": None,
-    }
-    monkeypatch.setattr(api_module, "_post_etl_run", lambda *args: httpx.Response(200, json=receipt))
+    headers = {"Authorization": "Bearer etl-secret"}
 
-    response = client.post("/api/runs", params={"month": "2026-08", "run_id": run_id})
+    with TestClient(etl_module.app, raise_server_exceptions=False) as etl_client:
+        wrong_headers = {"Authorization": "Bearer wrong"}
+        assert etl_client.post("/runs", params={"month": "2026-08", "run_id": run_id}).status_code == 401
+        assert etl_client.get(f"/runs/{run_id}").status_code == 401
+        assert etl_client.post("/runs", params={"month": "2026-08", "run_id": run_id}, headers=wrong_headers).status_code == 401
+        assert etl_client.get(f"/runs/{run_id}", headers=wrong_headers).status_code == 401
 
-    assert response.status_code == 200
-    assert response.json() == receipt
+        monkeypatch.setattr(config, "ETL_CONTROL_TOKEN", "")
+        assert etl_client.post("/runs", params={"month": "2026-08", "run_id": run_id}, headers=headers).status_code == 503
+        assert etl_client.get(f"/runs/{run_id}", headers=headers).status_code == 503
+        monkeypatch.setattr(config, "ETL_CONTROL_TOKEN", "etl-secret")
 
+        logged = threading.Event()
+        orig_exception = etl_module.logger.exception
 
-@pytest.mark.parametrize("invalid_body", [None, [], "not-an-object"])
-def test_manual_proxy_rejects_nonobject_etl_receipt(client, monkeypatch, invalid_body):
-    api_module = importlib.import_module("api.app")
-    monkeypatch.setattr(api_module, "_post_etl_run", lambda *a: httpx.Response(202, json=invalid_body))
-    response = client.post("/api/runs", params={
-        "month": "2026-08", "run_id": "00000000-0000-4000-8000-000000000001",
-    })
-    assert response.status_code == 502
+        def record_exception(*args, **kwargs):
+            orig_exception(*args, **kwargs)
+            logged.set()
+
+        monkeypatch.setattr(etl_module.logger, "exception", record_exception)
+
+        def started_then_fail(month, load_records, source="file", connect=None, run_id=None, on_started=None):
+            if on_started:
+                on_started({
+                    "run_id": run_id, "month": month.strftime("%Y-%m"), "status": "running",
+                    "running": True, "pct": 5, "fase": "Memulai pemeriksaan", "error": None,
+                })
+            raise RuntimeError("boom after 202")
+
+        monkeypatch.setattr(worker, "run", started_then_fail)
+        with caplog.at_level("ERROR"):
+            resp = etl_client.post("/runs", params={"month": "2026-08", "run_id": run_id}, headers=headers)
+            assert resp.status_code == 202
+            assert resp.json()["run_id"] == run_id
+            assert logged.wait(timeout=2.0)
+            assert "Background ETL run" in caplog.text
+
+        monkeypatch.setattr(worker, "run", lambda *a, **kw: {
+            "run_id": run_id, "month": "2026-08", "status": "published",
+            "running": False, "pct": 100, "fase": "Selesai", "error": None, "result_available": True,
+        })
+        done_resp = etl_client.post("/runs", params={"month": "2026-08", "run_id": run_id}, headers=headers)
+        assert done_resp.status_code == 200
+        assert done_resp.json()["status"] == "published"
+
+        def busy_worker(*args, **kwargs):
+            raise db.WorkerBusy("busy")
+
+        monkeypatch.setattr(worker, "run", busy_worker)
+        assert etl_client.post("/runs", params={"month": "2026-08", "run_id": run_id}, headers=headers).status_code == 409
+
+        monkeypatch.setattr(read, "run_status", lambda month=None, run_id=None: {
+            "run_id": run_id, "month": "2026-08", "status": "published",
+            "running": False, "pct": 100, "fase": "Selesai", "error": None, "result_available": True,
+        })
+        status_resp = etl_client.get(f"/runs/{run_id}", headers=headers)
+        assert status_resp.status_code == 200
+        assert status_resp.json()["status"] == "published"
+
+        def missing_run(month=None, run_id=None):
+            raise db.MissingReport("missing")
+
+        monkeypatch.setattr(read, "run_status", missing_run)
+        assert etl_client.get(f"/runs/{run_id}", headers=headers).status_code == 404
 
 
 def test_run_status_can_read_one_exact_superseded_run(monkeypatch):
@@ -307,7 +355,6 @@ def test_run_status_can_read_one_exact_superseded_run(monkeypatch):
             "00000000-0000-4000-8000-000000000001", date(2026, 8, 1),
             "superseded", "Selesai", 100, None, None,
         ),
-        None,
     ]
     monkeypatch.setattr(read, "_connect", lambda: conn)
     status = read.run_status(run_id="00000000-0000-4000-8000-000000000001")
@@ -323,8 +370,6 @@ def test_run_status_can_read_one_exact_superseded_run(monkeypatch):
 
 
 def test_run_status_exact_id_rejects_wrong_month_and_missing_id(monkeypatch):
-    from store.read import InvalidQuery, MissingReport
-
     conn = MagicMock()
     cursor = MagicMock()
     conn.cursor.return_value.__enter__.return_value = cursor
@@ -334,13 +379,11 @@ def test_run_status_exact_id_rejects_wrong_month_and_missing_id(monkeypatch):
             "published", "Selesai", 100, None, None,
         ),
         None,
-        None,
-        None,
     ]
     monkeypatch.setattr(read, "_connect", lambda: conn)
-    with pytest.raises(InvalidQuery, match="tidak cocok"):
+    with pytest.raises(db.InvalidQuery, match="tidak cocok"):
         read.run_status(month="2026-09", run_id="00000000-0000-4000-8000-000000000001")
-    with pytest.raises(MissingReport, match="Run tidak ditemukan"):
+    with pytest.raises(db.MissingReport, match="Run tidak ditemukan"):
         read.run_status(run_id="00000000-0000-4000-8000-000000000003")
 
 

@@ -13,7 +13,7 @@ import pytest
 import uvicorn
 
 import config
-from ingest import hubnet_client
+import ingest
 
 # Capture before isolated_runtime disables networking. Only this test server's
 # loopback port is permitted by the fixture below; external HTTP stays blocked.
@@ -66,14 +66,14 @@ def test_monthly_file_keeps_unreadable_dates_and_rejects_bad_response(simulator)
     records = json.loads(config.DATA_FILE.read_text(encoding="utf-8"))
     records.append({**records[0], "id": "synthetic-bad-date", "FLT_DATE": "bad"})
     config.DATA_FILE.write_text(json.dumps(records), encoding="utf-8")
-    assert hubnet_client.fetch_month("2026-08") == records
+    assert ingest.fetch_month("2026-08") == records
     for month, status in (("2026-09", 404), ("2026-8", 422)):
         with pytest.raises(httpx.HTTPStatusError) as caught:
-            hubnet_client.fetch_month(month)
+            ingest.fetch_month(month)
         assert caught.value.response.status_code == status
     simulator._state["scenario"] = "empty"
-    with pytest.raises(hubnet_client.IncompleteResponseError):
-        hubnet_client.fetch_month("2026-08")
+    with pytest.raises(RuntimeError):
+        ingest.fetch_month("2026-08")
     simulator._state["scenario"] = "malformed"
     with pytest.raises(ValueError):
-        hubnet_client.fetch_month("2026-08")
+        ingest.fetch_month("2026-08")

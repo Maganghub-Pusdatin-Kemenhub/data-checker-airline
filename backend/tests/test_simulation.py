@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
-from store import read
+from store import db, read
 from fastapi.testclient import TestClient
 
 
@@ -58,7 +58,7 @@ def simulation(tmp_path, monkeypatch):
 
 def test_rotation_latest_and_custom_modes(simulation, monkeypatch):
     m = simulation
-    monkeypatch.setattr(m.trigger_etl, 'execute', lambda month, **kwargs: 0)
+    monkeypatch.setattr(m.worker, 'main', lambda argv: 0)
     for month in ('2026-06', '2026-07', '2026-08', '2026-06'):
         assert m.tick() == 0
         assert json.loads((m.DIRECTORY / 'ticks.jsonl').read_text().splitlines()[-1])['month'] == month
@@ -73,17 +73,17 @@ def test_rotation_latest_and_custom_modes(simulation, monkeypatch):
     assert json.loads((m.DIRECTORY / 'ticks.jsonl').read_text().splitlines()[-1])['month'] == '2026-07'
 
 
-def test_split_schedule_advances_on_ingest_without_waiting_for_publication(simulation, monkeypatch):
+def test_tick_advances_rotation_only_on_success(simulation, monkeypatch):
     m = simulation
-    execute = Mock(return_value=0)
-    monkeypatch.setattr(m.trigger_etl, 'execute', execute)
+    run_cli = Mock(return_value=0)
+    monkeypatch.setattr(m.worker, 'main', run_cli)
     assert m.tick() == 0
-    assert execute.call_args.kwargs['wait_for_publication'] is False
+    assert run_cli.call_args.args == (['--month', '2026-06', '--hubnet'],)
     assert m.load(m.STATE)['index'] == 1
     event = json.loads((m.DIRECTORY / 'ticks.jsonl').read_text().splitlines()[-1])
     assert event['exit_code'] == 0
 
-    monkeypatch.setattr(m.trigger_etl, 'execute', Mock(return_value=1))
+    monkeypatch.setattr(m.worker, 'main', Mock(return_value=1))
     assert m.tick() == 1
     assert m.load(m.STATE)['index'] == 1
 
@@ -91,7 +91,7 @@ def test_split_schedule_advances_on_ingest_without_waiting_for_publication(simul
 def test_replaced_result_is_410_for_all_payload_routes(monkeypatch):
     from api.app import app
     def replaced(*args, **kwargs):
-        raise read.ReplacedReport('Hasil diganti.')
+        raise db.ReplacedReport('Hasil diganti.')
     for name in ('overview', 'findings', 'flight', 'summary_report'):
         monkeypatch.setattr(read, name, replaced)
     with TestClient(app) as client:
