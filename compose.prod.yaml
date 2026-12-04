@@ -1,7 +1,7 @@
 name: airline-checker-prod
 
 # Stack produksi tanpa fake-hubnet maupun container DB demo.
-# Sajikan folder `frontend/` lewat reverse proxy (Nginx/Caddy/IIS) dengan TLS dan arahkan `/api` ke 127.0.0.1:${READ_API_PORT:-8000}.
+# Arahkan reverse proxy TLS ke 127.0.0.1:${FRONTEND_PORT:-8080} (/) dan 127.0.0.1:${READ_API_PORT:-8000} (/api).
 # Jadwalkan ETL bulanan lewat Cron / Task Scheduler (CLI atau POST :8001/runs):
 #   docker compose -f compose.prod.yaml --env-file .env.prod run --rm etl-worker python backend/src/worker.py --month YYYY-MM --hubnet
 
@@ -83,6 +83,17 @@ services:
     healthcheck:
       <<: *app-health
       test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/api/months', timeout=3).close()"]
+
+  frontend:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    volumes:
+      - ./frontend:/usr/share/nginx/html:ro
+    ports:
+      - "127.0.0.1:${FRONTEND_PORT:-8080}:80"
+    healthcheck:
+      <<: *app-health
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:80/ >/dev/null 2>&1 || exit 1"]
 
 volumes:
   etl-results:
