@@ -95,7 +95,7 @@ flowchart LR
 
 ## Aturan Penting Saat Mengedit
 
-1. **Batas impor satu arah (`check_store_boundary.py`):**
+1. **Batas impor satu arah (`backend/tests/test_store_boundary.py`):**
    - `store/` **hanya** mengimpor stdlib, `mysql.connector`, `config`, dan sesama `store.*` — dilarang mengimpor `ingest`, `checker`, `pandas`, `api`, atau `worker`.
    - `checker/` **harus murni Python & pandas** — tidak ada HTTP request, akses DB, atau baca file.
    - `api/app.py` **strictly read-only** — hanya mengakses `store.db` dan `store.read` (dilarang mengimpor `worker`, `ingest`, `store.write`, atau `store.source`).
@@ -120,7 +120,6 @@ Jalankan dari akar proyek:
 
 ```powershell
 python -m pytest -q backend/tests
-python verification/golden_lock.py --check
-python verification/check_store_boundary.py
+python -m ruff check --select E,F --ignore E501 backend/tests
 pyright
 ```

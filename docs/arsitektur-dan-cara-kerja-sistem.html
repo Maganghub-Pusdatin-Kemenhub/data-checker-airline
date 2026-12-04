@@ -1509,7 +1509,7 @@ opened. The complete license is preserved in
 <p>Sistem membedakan waktu kerja latar belakang (<code>worker.py</code> menarik HTTP, mengarsip DB1, menghitung <code>checker/</code>, dan menerbitkan DB2) dari waktu respons pengguna saat membaca dashboard dari tabel terindeks di DB2.</p>
 <p>Kebenaran perilaku diuji berlapis tanpa melewati tes integrasi:</p>
 <ul>
-<li><strong>Pemeriksaan statis &amp; kontrak:</strong> gate AST batas impor paket <code>store/</code> &amp; <code>api/app.py</code> (<code>verification/check_store_boundary.py</code>), <code>pyright</code>, dan lock kesamaan byte output API/DB2 (<code>verification/golden_lock.py --check</code>).</li>
+<li><strong>Pemeriksaan statis &amp; kontrak:</strong> uji batas impor paket <code>store/</code> &amp; <code>api/app.py</code> (<code>backend/tests/test_store_boundary.py</code>), <code>ruff</code>, dan <code>pyright</code>.</li>
 <li><strong>Uji Unit &amp; Integrasi MySQL Nyata:</strong> seluruh 14 modul uji di <code>backend/tests/</code> termasuk uji MySQL 8.4 Split 2-DB (<code>test_split_db_mysql.py</code>).</li>
 </ul>
 <p>Uji beban bersamaan untuk membuktikan target tampilan &lt; 10 detik pada infrastruktur server target masih menjadi agenda verifikasi saat deployment disiapkan.</p>

@@ -116,7 +116,6 @@ services:
         read_only: true
         bind:
           create_host_path: false
-      - etl-results:/app/backend/results
     healthcheck:
       <<: *app-health
       test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8100/', timeout=3).close()"]
@@ -147,8 +146,6 @@ services:
         condition: service_healthy
       fake-hubnet:
         condition: service_healthy
-    volumes:
-      - etl-results:/app/backend/results
 
   read-api:
     <<: *runtime
@@ -170,15 +167,19 @@ services:
       test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/api/months', timeout=3).close()"]
 
   frontend:
-    <<: *runtime
-    command: ["python", "-m", "http.server", "8080", "--bind", "0.0.0.0", "--directory", "frontend"]
-    volumes:
-      - ./frontend:/app/frontend:ro
+    build:
+      context: .
+      dockerfile: Dockerfile.frontend
+    environment:
+      READ_API_UPSTREAM: http://read-api:8000
+    depends_on:
+      read-api:
+        condition: service_healthy
     ports:
-      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:8080:80"
     healthcheck:
       <<: *app-health
-      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8080/', timeout=3).close()"]
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:80/ >/dev/null 2>&1 || exit 1"]
 
 configs:
   db1-roles:
@@ -199,4 +200,3 @@ configs:
 volumes:
   db1-data:
   db2-data:
-  etl-results:

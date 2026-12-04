@@ -1,11 +1,14 @@
 name: airline-checker-prod
 
 # Stack produksi tanpa fake-hubnet maupun container DB demo.
-# Arahkan reverse proxy TLS ke 127.0.0.1:${FRONTEND_PORT:-8080} (/) dan 127.0.0.1:${READ_API_PORT:-8000} (/api).
-# Jadwalkan ETL bulanan lewat Cron / Task Scheduler (CLI atau POST :8001/runs):
+# Gambar kontainer dapat dibangun lokal atau ditarik dari registry lewat APP_IMAGE & FRONTEND_IMAGE di .env.prod.
+# Atur IP:port bind tiap layanan (FRONTEND_BIND, READ_API_BIND, ETL_API_BIND) dan READ_API_UPSTREAM untuk penempatan multi-VM.
+# etl-worker default berjalan portless (--serve, menarik antrean DB2); CLI manual tetap tersedia:
 #   docker compose -f compose.prod.yaml --env-file .env.prod run --rm etl-worker python backend/src/worker.py --month YYYY-MM --hubnet
+#   docker compose -f compose.prod.yaml --env-file .env.prod run --rm etl-worker python backend/src/worker.py --rebuild --all-months
 
 x-runtime: &runtime
+  image: ${APP_IMAGE:-airline-checker-backend:latest}
   build:
     context: .
   restart: unless-stopped
@@ -29,7 +32,7 @@ services:
       DASHBOARD_DB_CONTROL_PASSWORD: ${DASHBOARD_DB_CONTROL_PASSWORD:?DASHBOARD_DB_CONTROL_PASSWORD wajib diisi di .env.prod}
       ETL_CONTROL_TOKEN: ${ETL_CONTROL_TOKEN:?ETL_CONTROL_TOKEN wajib diisi di .env.prod}
     ports:
-      - "127.0.0.1:${ETL_API_PORT:-8001}:8001"
+      - "${ETL_API_BIND:-127.0.0.1:8001}:8001"
     healthcheck:
       <<: *app-health
       test: ["CMD", "python", "-c", "from socket import create_connection; create_connection(('127.0.0.1', 8001), 3).close()"]
@@ -51,8 +54,6 @@ services:
       HUBNET_BASE_URL: ${HUBNET_BASE_URL:-https://hubnet.kemenhub.go.id/backend/api}
       HUBNET_USER: ${HUBNET_USER:?HUBNET_USER wajib diisi di .env.prod}
       HUBNET_PASS: ${HUBNET_PASS:?HUBNET_PASS wajib diisi di .env.prod}
-    volumes:
-      - etl-results:/app/backend/results
 
   read-api:
     <<: *runtime
@@ -68,21 +69,21 @@ services:
       WEB_CONCURRENCY: ${READ_API_WORKERS:-2}
       DASHBOARD_DB_POOL_SIZE: ${DASHBOARD_DB_POOL_SIZE:-8}
     ports:
-      - "127.0.0.1:${READ_API_PORT:-8000}:8000"
+      - "${READ_API_BIND:-0.0.0.0:8000}:8000"
     healthcheck:
       <<: *app-health
       test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/api/months', timeout=3).close()"]
 
   frontend:
-    image: nginx:1.27-alpine
+    image: ${FRONTEND_IMAGE:-airline-checker-frontend:latest}
+    build:
+      context: .
+      dockerfile: Dockerfile.frontend
     restart: unless-stopped
-    volumes:
-      - ./frontend:/usr/share/nginx/html:ro
+    environment:
+      READ_API_UPSTREAM: ${READ_API_UPSTREAM:-http://read-api:8000}
     ports:
-      - "127.0.0.1:${FRONTEND_PORT:-8080}:80"
+      - "${FRONTEND_BIND:-0.0.0.0:8080}:80"
     healthcheck:
       <<: *app-health
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:80/ >/dev/null 2>&1 || exit 1"]
-
-volumes:
-  etl-results:

@@ -94,8 +94,7 @@ python backend/src/worker.py --rebuild --month 2026-08 [--force]
 ### Verification Suite
 ```powershell
 python -m pytest -q backend/tests
-python verification/golden_lock.py --check
-python verification/check_store_boundary.py
+python -m ruff check --select E,F --ignore E501 backend/tests
 pyright
 ```
 To run live MySQL 8.4 integration tests (`test_split_db_mysql.py`), set `$env:MYSQL_INTEGRATION='1'` along with `TEST_MYSQL_HOST`, `TEST_MYSQL_PORT`, `TEST_MYSQL_USER`, and `TEST_MYSQL_PASSWORD` before `pytest`.
@@ -120,7 +119,7 @@ The core backend in [`backend/src/`](../backend/src/) consists of **11 Python fi
 | 10 | `backend/src/api/etl.py` | Internal `:8001` FastAPI (`POST /runs` enqueue to DB2 via `airline_etl_control`, read-only `GET /runs/{run_id}`). |
 | 11 | `backend/src/api/app.py` | Public `:8000` FastAPI (`GET /api/*` read-only routes + simulation proxy to `:8001`). |
 
-### Strict 1-Way Import Boundaries (Enforced by `check_store_boundary.py`)
+### Strict 1-Way Import Boundaries (Tested in `backend/tests/test_store_boundary.py`)
 - **`store/` is a pure SQL/persistence leaf:** `store/` may only import Python stdlib, `mysql.connector`, `config`, and sibling `store.*` modules — never `ingest`, `checker`, `pandas`, `api`, or `worker`.
 - **`checker/` is pure Python/pandas:** Zero SQL, zero HTTP calls, zero filesystem I/O.
 - **`api/app.py` and `api/etl.py` never import `worker`, `ingest`, `store.write`, or `store.source`:** Both HTTP APIs stay decoupled from ETL execution and write/HUBNET secrets.

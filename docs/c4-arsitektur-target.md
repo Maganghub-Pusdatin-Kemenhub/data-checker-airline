@@ -348,7 +348,7 @@ Split 2-DB single-pass menangani kondisi gagal secara deterministik tanpa state 
 | Worker menerbitkan versi baru saat pengguna membaca | Pasangan `month` + `run_id` menjaga tampilan konsisten sampai payload lama dihapus saat commit baru; request terhadap payload terhapus menerima HTTP `410` (`ReplacedReport`). |
 | Belum ada hasil untuk bulan tertentu | API mengembalikan status `404` (`MissingReport`); UI tidak memakai file JSON statis atau angka contoh. |
 
-Konsistensi perilaku dan aturan pemeriksaan diuji melalui unit test `pytest backend/tests`, gate byte-identity [`verification/golden_lock.py`](../verification/golden_lock.py), gate AST batas paket [`verification/check_store_boundary.py`](../verification/check_store_boundary.py), static type-check `pyright`, serta uji integrasi MySQL nyata pada Split 2-DB di `backend/tests/test_split_db_mysql.py`.
+Konsistensi perilaku dan aturan pemeriksaan diuji melalui unit test `pytest backend/tests`, batas impor paket di `backend/tests/test_store_boundary.py`, lint `ruff`, static type-check `pyright`, serta uji integrasi MySQL nyata pada Split 2-DB di `backend/tests/test_split_db_mysql.py`.
 
 ## 9. Hal yang belum diputuskan untuk produksi
 
@@ -366,4 +366,4 @@ Konsistensi perilaku dan aturan pemeriksaan diuji melalui unit test `pytest back
 | --- | --- | --- |
 | Ingest, evaluasi & publish | Cron / Task Scheduler / `etl-api :8001` → `worker.py` → `fake_hubnet :8100` → DB1 (`source_runs`, `source_records`) → `checker/` in-memory → DB2 (`runs`, `flights`, `summaries`). | Penjadwal produksi (`compose.prod.yaml`) → `worker.py` / `etl-api` → **HUBNET asli** → DB1 → `checker/` → DB2. |
 | Penyajian & API baca | Server statis (`frontend/ :8080`) + `read-api` (`api/app.py :8000`) membaca DB2 via `store/read.py` (strictly read-only). | Reverse proxy + TLS ke `frontend/` dan `read-api` dengan batas jaringan privat terpasang. |
-| Kemasan & pengujian | `compose.yaml`, `compose.prod.yaml`, `start-windows.ps1`, `pytest backend/tests`, `golden_lock.py --check`, `check_store_boundary.py`, `pyright`, dan uji MySQL nyata (`test_split_db_mysql.py`). | Tambahkan uji beban serentak target `< 10` detik pada infrastruktur target. |
+| Kemasan & pengujian | `compose.yaml`, `compose.prod.yaml`, `start-windows.ps1`, `pytest backend/tests`, `test_store_boundary.py`, `ruff`, `pyright`, dan uji MySQL nyata (`test_split_db_mysql.py`). | Tambahkan uji beban serentak target `< 10` detik pada infrastruktur target. |
