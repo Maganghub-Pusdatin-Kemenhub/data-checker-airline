@@ -30,7 +30,8 @@ def _reference_payloads_before_positional_alignment(checked, report, run_id):
         duplicate = bool(f["DUP"])
         duplicate_key = [row[k].date() if k == "FLT_DATE" and pd.notna(row[k]) else row[k] for k in rules.KEY]
         group = hashlib.sha256(reports.as_json(duplicate_key).encode()).hexdigest() if duplicate else None
-        text = lambda v: None if reports.clean(v) is None else str(reports.clean(v))
+        def text(v):
+            return None if reports.clean(v) is None else str(reports.clean(v))
         flights.append((
             run_id, frame.index.get_loc(idx) + 1, text(row.get("id")), text(row.get("ref_id")),
             text(row.get("airlines_id")), text(row.get("FLT_NUMBER")),

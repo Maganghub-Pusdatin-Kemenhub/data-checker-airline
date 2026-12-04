@@ -1,7 +1,6 @@
 """Opt-in correctness check on two disposable MySQL processes."""
 
 from datetime import date
-import json
 from pathlib import Path
 from uuid import uuid4
 
@@ -10,7 +9,7 @@ import pytest
 import mysql.connector
 
 from checker import reports, rules
-from store import db, read, source
+from store import db, read
 import worker
 
 
