@@ -1,30 +1,28 @@
 # Kamus Skema Database (Split 2-DB)
 
-Penyimpanan **Data Checker Airline** dibagi menjadi dua database MySQL 8.4 terpisah (**6 tabel** total):
+Penyimpanan **Data Checker Airline** dibagi menjadi dua database MySQL 8.4 terpisah (**5 tabel** total):
 
-- **DB1 (`airline_source`)** — *Write Side*: menyimpan JSON mentah hasil penarikan HUBNET apa adanya (`source_runs`, `source_records`).
-- **DB2 (`airline_dashboard`)** — *Read Side*: menyimpan hasil evaluasi aturan mutu dan ringkasan siap baca untuk dashboard (`runs`, `flights`, `summaries`, `builder_checkpoints`).
+- **DB1 (`airline_source`)** — *Raw Archive*: menyimpan JSON mentah hasil penarikan HUBNET apa adanya (`source_runs`, `source_records`).
+- **DB2 (`airline_dashboard`)** — *Evaluated & Serving*: menyimpan hasil evaluasi aturan mutu dan ringkasan siap baca untuk dashboard (`runs`, `flights`, `summaries`).
 
 ---
 
 ## Bagaimana DB1 dan DB2 Berinteraksi
 
-**DB1** dan **DB2** tidak pernah berkomunikasi langsung (tidak ada replikasi MySQL maupun `JOIN` lintas database). Seluruh sinkronisasi dijembatani oleh proses aplikasi dengan akun berhak akses minimal:
+**DB1** dan **DB2** tidak pernah berkomunikasi langsung (tidak ada replikasi MySQL maupun `JOIN` lintas database). Seluruh alur single-pass dijalankan oleh `worker.py` (dipicu Cron/CLI atau `api/etl.py`) dengan akun berhak akses minimal:
 
 ```mermaid
 flowchart LR
-    etl["etl-control / worker"] -->|"airline_ingest: tulis"| db1[("DB1: source_runs + source_records")]
-    db1 -.->|"airline_source_reader: poll 5 dtk"| bld["builder.py"]
-    bld -->|"airline_builder: tulis hasil"| db2[("DB2: builder_checkpoints, flights, summaries, runs")]
-    db2 -.->|"reconcile status"| etl
-    db2 -.->|"airline_dashboard_reader: baca published"| api["read-api -> Dashboard"]
+    wrk["worker.py (Cron/CLI) / etl-api :8001"] -->|"airline_ingest: simpan mentah"| db1[("DB1: source_runs + source_records")]
+    wrk -->|"evaluasi checker/ di memori & publish atomik"| db2[("DB2: runs + flights + summaries")]
+    wrk -.->|"airline_ingest: pangkas payload lama"| db1
+    db2 -.->|"airline_dashboard_reader: SELECT published"| api["read-api :8000 -> Dashboard"]
 ```
 
-1. **Ingest ke DB1 (`etl-control` + `worker.py`):** Menulis 1 baris `source_runs` (`status='running'` → `'completed'`) dan menyisipkan seluruh JSON mentah dari HUBNET ke `source_records` memakai akun `airline_ingest`.
-2. **Deteksi & Checkpoint (`builder.py`):** Melakukan polling `source_runs` DB1 lewat `airline_source_reader` berurutan sesuai `ingest_sequence`, lalu mencatat status kerja di `builder_checkpoints` DB2 (`waiting` → `pending` → `processing`).
-3. **Evaluasi & Publish Atomik ke DB2 (`builder.py`):** Membaca `source_records.payload` dari DB1, menjalankan 4 dimensi aturan mutu, lalu menulis `flights`, `summaries`, dan mengubah `runs.status = 'published'` dalam satu transaksi DB2 (`airline_builder`). Run bulan yang sama sebelumnya otomatis ditandai `superseded`.
-4. **Konfirmasi Balik ke DB1 (`etl-control`):** Loop rekonsiliasi membaca status `published` dari DB2 lalu memperbarui `delivered_at` dan `delivery_metadata` pada `source_runs` di DB1. Jika payload lama di `source_records` dipangkas untuk hemat disk, `payload_deleted_at` dan `replaced_by_run_id` ikut dicatat.
-5. **Penyajian Dashboard (`read-api`):** Hanya membaca DB2 (`airline_dashboard_reader` dengan izin `SELECT` saja) pada baris `runs` yang berstatus `published` — tidak pernah menyentuh DB1 saat melayani user.
+1. **Lock DB1, Fetch & Arsip Mentah (`worker.py` + `ingest.py` + `store/source.py`):** Worker lebih dulu mengambil `worker_lock` di DB1 dan memulihkan `source_runs` yang terputus (`source.recover_interrupted` → `InterruptedRun`). Jika DB1 down, eksekusi berhenti bersih tanpa menyentuh HUBNET atau DB2. Data bulanan ditarik dan dinormalisasi sekali di memori (`normalize` → `check_ready`), lalu metadata (`source_runs`) dan payload mentah (`source_records`) disimpan memakai akun `airline_ingest`.
+2. **Lock DB2, Evaluasi In-Memory & Publish Atomik (`checker/` + `store/write.py`):** Worker mengambil `worker_lock` di DB2, memulihkan `runs` yang terputus (`write.recover_interrupted`), membuka `runs` baru (`start_run`), menjalankan `checker/rules.py` dan `checker/reports.py` di memori, lalu menulis `flights`, `summaries`, dan mengubah `runs.status = 'published'` dalam satu transaksi DB2 (`airline_builder`). Run `published` bulan yang sama sebelumnya otomatis ditandai `superseded`. Jika DB2 sedang down, arsip mentah DB1 tetap aman tersimpan dan siap dipulihkan dengan `worker.py --rebuild`.
+3. **Pemangkasan Payload DB1 (`store/source.py::prune_older_payloads`):** Segera setelah DB2 publish berhasil, baris `source_records` milik run bulan yang sama yang lebih lama dihapus sambil mencatat `payload_deleted_at` dan `replaced_by_run_id` di `source_runs` (retensi metadata tetap terjaga).
+4. **Penyajian Dashboard (`read-api` `:8000`):** `api/app.py` + `store/read.py` hanya membaca DB2 (`airline_dashboard_reader` dengan izin `SELECT` saja) pada baris `runs` yang berstatus `published` (atau `superseded` yang payload-nya belum dihapus).
 
 ---
 
@@ -38,21 +36,19 @@ Definisi SQL: [`backend/src/store/sql/split/db1_source.sql`](../backend/src/stor
 | Kolom | Contoh | Peran |
 | --- | --- | --- |
 | `run_id` | `cd593ff2-c783-...` | Primary key UUID yang menandai satu run ETL secara unik. |
-| `ingest_sequence` | `3` | Nomor urut otomatis; dipakai `builder.py` untuk menentukan run mana yang lebih baru. |
+| `ingest_sequence` | `3` | Nomor urut otomatis; menentukan urutan run dalam satu bulan saat pemangkasan payload lama. |
 | `period_month` | `2026-08-01` | Bulan laporan target (selalu tanggal `01` sesuai constraint DB). |
-| `source` | `hubnet` | Asal input (`hubnet` lewat HTTP, atau `file` pada mode CLI lokal lama). |
+| `source` | `hubnet` | Asal input (`hubnet` lewat HTTP, atau `file` pada mode CLI lokal). |
 | `status` | `completed` | Status ingest: `running`, `completed`, atau `failed`. |
 | `started_at` | `2026-11-26 03:54:00.754830` | Waktu mulai ETL (UTC). |
 | `finished_at` | `2026-11-26 03:54:11.549807` | Waktu selesai ETL (UTC; `NULL` saat masih `running`). |
-| `error_message` | `NULL` / `Timeout HUBNET` | Pesan gagal (hanya terisi jika `status = 'failed'`). |
+| `error_message` | `NULL` / `Timeout HUBNET` | Pesan gagal (terisi jika `status = 'failed'`, mis. `InterruptedRun`). |
 | `record_count` | `63284` | Jumlah baris JSON mentah yang tersimpan di `source_records` untuk run ini. |
-| `payload_deleted_at` | `NULL` | Waktu penghapusan baris JSON mentah di `source_records` untuk menghemat disk saat data sudah diganti. |
+| `payload_deleted_at` | `NULL` | Waktu penghapusan baris JSON mentah di `source_records` setelah tergantikan run baru yang sukses terbit di DB2. |
 | `replaced_by_run_id` | `NULL` / `<uuid-baru>` | Menunjuk ke `run_id` lebih baru yang menggantikan run ini (diisi bersamaan dengan `payload_deleted_at`). |
-| `delivered_at` | `2026-11-26 03:56:12.104727` | Waktu konfirmasi (UTC) saat `builder.py` selesai menerbitkan run ini ke DB2. |
-| `delivery_metadata` | `{"status":"published",...}` | Salinan JSON status akhir run dari DB2 yang dicerminkan ke DB1 untuk pengecekan status. |
 
 ### 2. `source_records`
-*1 baris per rekaman penerbangan mentah dari HUBNET (bersifat immutable).*
+*1 baris per rekaman penerbangan mentah dari HUBNET (immutable sampai dipangkas oleh run bulan baru).*
 
 | Kolom | Contoh | Peran |
 | --- | --- | --- |
@@ -64,10 +60,10 @@ Definisi SQL: [`backend/src/store/sql/split/db1_source.sql`](../backend/src/stor
 
 ## DB2: `airline_dashboard` (Evaluated & Serving)
 
-Definisi SQL: [`backend/src/store/sql/split/db2_dashboard.sql`](../backend/src/store/sql/split/db2_dashboard.sql) dan [`backend/src/store/sql/split/db2_builder.sql`](../backend/src/store/sql/split/db2_builder.sql)
+Definisi SQL: [`backend/src/store/sql/split/db2_dashboard.sql`](../backend/src/store/sql/split/db2_dashboard.sql)
 
 ### 3. `runs`
-*1 baris per hasil build/publikasi dashboard. Menjamin hanya **satu** run berstatus `published` per bulan.*
+*1 baris per hasil publikasi dashboard. Menjamin hanya **satu** run berstatus `published` per bulan.*
 
 | Kolom | Contoh | Peran |
 | --- | --- | --- |
@@ -78,11 +74,11 @@ Definisi SQL: [`backend/src/store/sql/split/db2_dashboard.sql`](../backend/src/s
 | `started_at` | `2026-11-26 03:54:00.754830` | Waktu mulai (UTC). |
 | `finished_at` | `2026-11-26 03:56:12.104727` | Waktu selesai (UTC; `NULL` saat `running`). |
 | `published_at` | `2026-11-26 03:56:12.104727` | Waktu mulai tampil di dashboard (UTC; `NULL` jika belum/gagal terbit). |
-| `phase` | `Selesai` | Label tahap progres yang terbaca manusia (mis. `Memeriksa data`, `Selesai`). |
+| `phase` | `Selesai` | Label tahap progres yang terbaca manusia (mis. `Memulai pemeriksaan`, `Menyimpan data`, `Memeriksa data`, `Selesai`). |
 | `progress_pct` | `100` | Persentase progres `0–100` (dipantau UI saat run berlangsung). |
 | `error_message` | `NULL` | Teks error jika `status = 'failed'`. |
 | `schema_version` | `5` | Versi skema/aturan evaluasi yang dipakai saat membangun run ini. |
-| `payload_deleted_at` | `NULL` | Waktu pencerminan saat payload mentah dihapus. |
+| `payload_deleted_at` | `NULL` | Waktu penandaan ketika `flights` & `summaries` milik run lama dihapus saat publish run bulan yang sama berikutnya. |
 | `source_stamp` | `2026-10-01T01:33:28Z` | Penanda waktu/versi ekspor sumber. |
 | `record_count` | `63284` | Total penerbangan yang dievaluasi pada run ini. |
 | `published_month` | `2026-08-01` atau `NULL` | **Generated column** (`period_month` saat `status = 'published'`, selain itu `NULL`) dengan index `UNIQUE` — mencegah DB memiliki dua hasil live untuk bulan yang sama. |
@@ -119,24 +115,6 @@ Definisi SQL: [`backend/src/store/sql/split/db2_dashboard.sql`](../backend/src/s
 | `airline_code` | `NULL` atau `GA` | Terisi pada scope `airline` dan `day_airline`; selain itu `NULL`. |
 | `summary_date` | `NULL` atau `2026-08-01` | Terisi pada scope `day` dan `day_airline`; selain itu `NULL`. |
 | `payload` | `{"total":63284,"skor":86.2,"kelengkapan":82.5,...}` | JSON agregasi KPI, skor 4 dimensi, masalah teratas, dan insight. |
-
-### 6. `builder_checkpoints`
-*Buku catatan sinkronisasi `builder.py` untuk melacak setiap `source_runs` DB1 yang dilihat, diproses, atau diulang.*
-
-| Kolom | Contoh | Peran |
-| --- | --- | --- |
-| `run_id` | `cd593ff2-c783-...` | Primary key UUID yang cocok dengan `source_runs.run_id` di DB1. |
-| `period_month` | `2026-08-01` | Bulan laporan dari run terkait. |
-| `source` | `hubnet` | Sumber data yang disalin dari DB1. |
-| `source_status` | `completed` | Status terakhir yang terlihat di DB1 (`running`, `completed`, `failed`). |
-| `source_started_at` | `2026-11-26 03:54:00.754830` | Waktu mulai yang disalin dari DB1. |
-| `source_finished_at` | `2026-11-26 03:54:11.549807` | Waktu selesai yang disalin dari DB1 (`NULL` jika masih `running`). |
-| `source_record_count` | `63284` | Jumlah rekaman yang disalin dari DB1. |
-| `source_sequence` | `3` | Salinan `ingest_sequence` dari DB1 agar `builder.py` memproses berurutan secara ketat. |
-| `build_status` | `published` | Status kerja builder: `waiting` → `pending` → `processing` → `published` / `failed` / `superseded`. |
-| `attempts` | `1` | Jumlah percobaan build (untuk retry saat gangguan sementara). |
-| `last_error` | `NULL` | Ringkasan error percobaan gagal terakhir (maks. 255 karakter). |
-| `updated_at` | `2026-11-26 03:56:12.104727` | Timestamp UTC yang diperbarui otomatis setiap kali baris checkpoint berubah. |
 
 ---
 

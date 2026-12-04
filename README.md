@@ -9,63 +9,53 @@ Laporan bulanan angkutan udara dari maskapai yang terintegrasi melalui HUBNET se
 ```mermaid
 %%{init: {"flowchart": {"nodeSpacing": 36, "rankSpacing": 64, "curve": "stepAfter"}, "themeVariables": {"fontSize": "20px"}}}%%
 flowchart LR
-    subgraph WRITE["Write Side - DB1 :3307"]
+    subgraph WRITE["Single-Pass ETL -> DB1 :3307 & DB2 :3308"]
         direction TB
-        etl["etl-control :8001"] ==>|"airline_ingest"| db1[("airline_source<br/>source_runs · source_records")]
+        etl["etl-api :8001<br/>atau worker.py (Cron/CLI)"] ==>|"airline_ingest"| db1[("airline_source<br/>source_runs · source_records")]
+        etl ==>|"airline_builder"| db2[("airline_dashboard<br/>runs · flights · summaries")]
     end
-
-    bld["builder.py<br/>poll 5s"]
 
     subgraph READ["Read Side - DB2 :3308"]
         direction TB
-        db2[("airline_dashboard<br/>runs · flights · summaries")] -.->|"airline_dashboard_reader"| api["read-api :8000"]
+        db2 -.->|"airline_dashboard_reader"| api["read-api :8000"]
     end
 
     ui["frontend :8080"]
-
-    db1 -.->|"airline_source_reader"| bld
-    bld ==>|"airline_builder"| db2
     api --> ui
 
     classDef db fill:#0f294a,stroke:#0b0f19,stroke-width:2px,color:#f8fafc
     classDef svc fill:#f8fafc,stroke:#111827,stroke-width:1.5px,color:#0b0f19
-    classDef sync fill:#0b0f19,stroke:#0f294a,stroke-width:2px,color:#f8fafc
     style WRITE fill:#f8fafc,stroke:#0f294a,stroke-width:1.5px,color:#0b0f19
     style READ fill:#f8fafc,stroke:#0f294a,stroke-width:1.5px,color:#0b0f19
     class db1,db2 db
     class etl,api,ui svc
-    class bld sync
 ```
 
-Diagram berikut menampilkan dua jalur aktif: jalur ETL bulanan (atas) dan jalur baca user (bawah) yang bertemu di DB2.
+Diagram berikut menampilkan dua jalur aktif: jalur ETL single-pass bulanan (`worker.py` / `etl-api`, atas) dan jalur baca user (`read-api`, bawah) yang bertemu di DB2.
 
 ```mermaid
 %%{init: {"flowchart": {"nodeSpacing": 36, "rankSpacing": 64, "curve": "stepAfter"}, "themeVariables": {"fontSize": "20px"}}}%%
 flowchart LR
-    cli["trigger_etl.py"] -->|"POST /runs"| etl["etl-control :8001"]
-    src["fake_hubnet :8100"] -->|"JSON bulanan"| etl
-    etl ==>|"commit mentah"| db1[("DB1 :3307")]
-    db1 -.->|"snapshot"| bld["builder.py"]
-    bld ==>|"publish atomik"| db2[("DB2 :3308")]
+    cron["Cron / Task Scheduler / CLI"] -->|"worker.py atau POST /runs"| etl["worker.py / etl-api :8001"]
+    src["fake_hubnet :8100"] -->|"JSON bulanan (1x fetch)"| etl
+    etl ==>|"simpan mentah"| db1[("DB1 :3307")]
+    etl ==>|"evaluasi in-memory & publish atomik"| db2[("DB2 :3308")]
     ui["Browser :8080"] -->|"GET /api/*"| api["read-api :8000"]
     api -.->|"SELECT"| db2
 
     classDef db fill:#0f294a,stroke:#0b0f19,stroke-width:2px,color:#f8fafc
     classDef svc fill:#f8fafc,stroke:#111827,stroke-width:1.5px,color:#0b0f19
-    classDef sync fill:#0b0f19,stroke:#0f294a,stroke-width:2px,color:#f8fafc
     class db1,db2 db
-    class cli,src,etl,api,ui svc
-    class bld sync
+    class cron,src,etl,api,ui svc
 ```
 
 | Komponen / Database | Host dan Port | Peran dan Koneksi Database |
 | --- | --- | --- |
-| **DB1 (`airline_source`)** | `127.0.0.1:3307` | Menyimpan JSON mentah pada `source_runs` dan `source_records`. |
-| **DB2 (`airline_dashboard`)** | `127.0.0.1:3308` | Menyimpan hasil baca pada `runs`, `flights`, `summaries`, dan `builder_checkpoints`. |
+| **DB1 (`airline_source`)** | `127.0.0.1:3307` | Menyimpan JSON mentah pada `source_runs` dan `source_records` (payload bulan lama dipangkas setelah DB2 publish). |
+| **DB2 (`airline_dashboard`)** | `127.0.0.1:3308` | Menyimpan hasil evaluasi pada `runs`, `flights`, dan `summaries`. |
 | **`fake_hubnet`** | `127.0.0.1:8100` | Mengirim file JSON bulanan melalui HTTP saat simulasi lokal. |
-| **`etl-control`** | `127.0.0.1:8001` | Menjalankan worker ingest untuk menulis ke DB1 memakai akun `airline_ingest`. |
-| **`builder`** | Tanpa port | Membaca DB1 (`airline_source_reader`) lalu menulis DB2 (`airline_builder`). |
-| **`read-api`** | `127.0.0.1:8000` | Melayani API JSON dashboard dengan membaca DB2 (`airline_dashboard_reader`). |
+| **`etl-api` / `worker.py`** | `127.0.0.1:8001` (internal) | Layanan pemicu Bearer-protected (`POST /runs`, `GET /runs/{run_id}`) dan CLI single-pass (`worker.py`): menulis ke DB1 (`airline_ingest`), mengevaluasi `checker` di memori, lalu publish atomik ke DB2 (`airline_builder`). |
+| **`read-api`** | `127.0.0.1:8000` | Layanan strictly read-only untuk API JSON dashboard via DB2 (`airline_dashboard_reader`); meneruskan `POST /api/runs` ke `etl-api` hanya saat `SIMULATION_MODE=true`. |
 | **`frontend`** | `127.0.0.1:8080` | Menyajikan halaman web statis yang memanggil `read-api` pada port `8000`. |
 
 [Kembali ke atas](#data-checker-airline)
@@ -136,7 +126,7 @@ Setelah langkah 2, pilih **salah satu** (**Opsi A.1** atau **Opsi A.2**) — jan
    docker compose build
    ```
 
-   Hasil: Image `airline-checker-demo-runtime:local` selesai dibangun tanpa error.
+   Hasil: Image layanan runtime selesai dibangun tanpa error.
 
 Setelah langkah 1, pilih **salah satu** jalur (**Opsi A.1a** atau **Opsi A.1b**):
 
@@ -158,10 +148,10 @@ Cocok untuk sekadar mencoba alur sistem memakai 6 rekaman sintetis bawaan (`samp
 2. Jalankan ETL untuk bulan sampel `2026-08`.
 
    ```powershell
-   docker compose exec etl-control python backend/src/trigger_etl.py --month 2026-08
+   docker compose exec etl-api python backend/src/worker.py --month 2026-08 --hubnet
    ```
 
-   Hasil: Output berakhir dengan `status published` lalu buka [http://localhost:8080/](http://localhost:8080/).
+   Hasil: Output berakhir dengan status `published` (`"status": "published"`) lalu buka [http://localhost:8080/](http://localhost:8080/).
 
 </details>
 
@@ -187,9 +177,9 @@ Cocok jika Anda sudah menaruh berkas JSON ekspor di `backend/data/`. Penamaan st
 3. Jalankan ETL untuk setiap bulan yang didaftarkan pada `compose.override.yaml`.
 
    ```powershell
-   docker compose exec etl-control python backend/src/trigger_etl.py --month 2026-06
-   docker compose exec etl-control python backend/src/trigger_etl.py --month 2026-07
-   docker compose exec etl-control python backend/src/trigger_etl.py --month 2026-08
+   docker compose exec etl-api python backend/src/worker.py --month 2026-06 --hubnet
+   docker compose exec etl-api python backend/src/worker.py --month 2026-07 --hubnet
+   docker compose exec etl-api python backend/src/worker.py --month 2026-08 --hubnet
    ```
 
    Hasil: Seluruh bulan berstatus `published` lalu buka [http://localhost:8080/](http://localhost:8080/).
@@ -229,9 +219,9 @@ Cocok jika Anda sudah menaruh berkas JSON ekspor di `backend/data/`. Penamaan st
 <details>
 <summary><strong>Opsi A.2: Mode Produksi — HUBNET Asli (<code>compose.prod.yaml</code>)</strong></summary>
 
-Mode ini menghilangkan `fake-hubnet` serta container DB demo, dan menghubungkan `etl-control`, `builder`, serta `read-api` langsung ke HUBNET dan server MySQL produksi (`SIMULATION_MODE=false`).
+Mode ini menghilangkan `fake-hubnet` serta container DB demo, dan menghubungkan `etl-api`, `etl-worker`, serta `read-api` langsung ke HUBNET dan server MySQL produksi (`SIMULATION_MODE=false`).
 
-1. Pastikan skema dan akun peran pada DB1 (`db1_source.sql`) serta DB2 (`db2_dashboard.sql`, `db2_builder.sql`) sudah diterapkan di server MySQL produksi.
+1. Pastikan skema dan akun peran pada DB1 (`db1_source.sql`) serta DB2 (`db2_dashboard.sql`) sudah diterapkan di server MySQL produksi.
 
 2. Salin templat environment produksi (`.env.prod` diabaikan Git) lalu isi kredensial `HUBNET_*`, `SOURCE_DB_*`, `DASHBOARD_DB_*`, `ETL_CONTROL_TOKEN`, dan `FRONTEND_ORIGINS`.
 
@@ -245,12 +235,12 @@ Mode ini menghilangkan `fake-hubnet` serta container DB demo, dan menghubungkan 
    docker compose -f compose.prod.yaml --env-file .env.prod up -d --build --wait
    ```
 
-   Hasil: `etl-control`, `builder`, dan `read-api` berjalan tanpa `fake-hubnet`.
+   Hasil: `etl-api` dan `read-api` berjalan tanpa `fake-hubnet` (`etl-worker` berjalan sesuai jadwal via profile `etl`).
 
 4. Sajikan folder `frontend/` melalui reverse proxy organisasi (Nginx/Caddy/IIS) dengan TLS dan teruskan `/api` ke `127.0.0.1:8000`, lalu jadwalkan ETL bulanan lewat:
 
    ```powershell
-   docker compose -f compose.prod.yaml --env-file .env.prod exec -T etl-control python backend/src/trigger_etl.py --month YYYY-MM
+   docker compose -f compose.prod.yaml --env-file .env.prod run --rm etl-worker python backend/src/worker.py --month YYYY-MM --hubnet
    ```
 
 > **Catatan Performa (`read-api`):** Secara default, `read-api` otomatis mengaktifkan kompresi GZip (`>= 500` byte), *connection pool* MySQL (`DASHBOARD_DB_POOL_SIZE=8`), dan 2 worker proses (`READ_API_WORKERS=2`) tanpa perlu pengaturan tambahan. Jika mengubah keduanya di `.env.prod`, pastikan `READ_API_WORKERS × DASHBOARD_DB_POOL_SIZE` tetap jauh di bawah `max_connections` MySQL (default `151`).
@@ -446,7 +436,6 @@ Buka satu tab **Windows PowerShell** pada folder tempat Anda menyimpan repo.
     CREATE DATABASE airline_dashboard CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;
     USE airline_dashboard;
     SOURCE backend/src/store/sql/split/db2_dashboard.sql;
-    SOURCE backend/src/store/sql/split/db2_builder.sql;
     CREATE USER 'airline_dashboard_reader'@'127.0.0.1' IDENTIFIED BY 'demo_dashboard_reader';
     CREATE USER 'airline_builder'@'127.0.0.1' IDENTIFIED BY 'demo_builder';
     GRANT SELECT ON airline_dashboard.* TO 'airline_dashboard_reader'@'127.0.0.1';
@@ -455,7 +444,7 @@ Buka satu tab **Windows PowerShell** pada folder tempat Anda menyimpan repo.
     exit
     ```
 
-    Hasil: Output menampilkan port `3308`, tabel `builder_checkpoints`, `flights`, `runs`, dan `summaries`, lalu kembali ke PowerShell.
+    Hasil: Output menampilkan port `3308`, tabel `flights`, `runs`, dan `summaries`, lalu kembali ke PowerShell.
 
 #### Opsi GUI: DBeaver
 
@@ -464,11 +453,11 @@ Gunakan [DBeaver](https://dbeaver.io/download/) sebagai pengganti langkah 13 dan
 | Koneksi DBeaver | Host & Port | User Awal | File Schema |
 | --- | --- | --- | --- |
 | **DB1 (`airline_source`)** | `127.0.0.1:3307` | `root` (password kosong) | [`db1_source.sql`](backend/src/store/sql/split/db1_source.sql) |
-| **DB2 (`airline_dashboard`)** | `127.0.0.1:3308` | `root` (password kosong) | [`db2_dashboard.sql`](backend/src/store/sql/split/db2_dashboard.sql) lalu [`db2_builder.sql`](backend/src/store/sql/split/db2_builder.sql) |
+| **DB2 (`airline_dashboard`)** | `127.0.0.1:3308` | `root` (password kosong) | [`db2_dashboard.sql`](backend/src/store/sql/split/db2_dashboard.sql) |
 
 1. Buat dua koneksi MySQL di DBeaver sesuai tabel di atas lalu tekan **Test Connection**.
 2. Buka **SQL Editor** pada koneksi DB1, jalankan `CREATE DATABASE`, isi `db1_source.sql`, serta `CREATE USER`/`GRANT` dari langkah 13 (`Alt+X`).
-3. Buka **SQL Editor** pada koneksi DB2, jalankan `CREATE DATABASE`, isi `db2_dashboard.sql` dan `db2_builder.sql`, serta `CREATE USER`/`GRANT` dari langkah 14 (`Alt+X`).
+3. Buka **SQL Editor** pada koneksi DB2, jalankan `CREATE DATABASE`, isi `db2_dashboard.sql`, serta `CREATE USER`/`GRANT` dari langkah 14 (`Alt+X`).
 4. Cek hasil ingest pada DB1 memakai `SELECT run_id, period_month, status, record_count FROM source_runs ORDER BY started_at DESC;`.
 5. Cek hasil publikasi pada DB2 memakai `SELECT run_id, period_month, status, published_at, record_count FROM runs WHERE status='published';`.
 
@@ -524,13 +513,13 @@ Gunakan [DBeaver](https://dbeaver.io/download/) sebagai pengganti langkah 13 dan
 
     Hasil: Window launcher mencetak `Local services are ready. Dashboard: http://127.0.0.1:8080/`.
 
-18. Jalankan ETL untuk bulan `2026-08` dari terminal pertama.
+18. Jalankan ETL single-pass untuk bulan `2026-08` dari terminal pertama.
 
     ```powershell
-    & .\.venv\Scripts\python.exe backend\src\trigger_etl.py --month 2026-08
+    & .\.venv\Scripts\python.exe backend\src\worker.py --month 2026-08 --hubnet
     ```
 
-    Hasil: Terminal mencetak `run_id=<uuid>` lalu `Run <uuid> selesai dengan status published.`.
+    Hasil: Terminal mencetak JSON dengan `"status": "published"`.
 
 19. Buka [halaman pilihan dashboard](http://localhost:8080/) di browser.
 
@@ -599,7 +588,7 @@ Gunakan [`simulation.ps1`](simulation.ps1) untuk menjalankan ETL otomatis setiap
 **Cara kerja:**
 1. Windows Task Scheduler menjalankan `simulation.ps1` setiap **5 menit** (tidak akan bertumpuk karena `MultipleInstances IgnoreNew`).
 2. Skrip membaca semua file `backend\data\hubnet_YYYY-MM.json` secara otomatis dan mengurutkannya naik (mis. `2026-06` → `2026-07` → `2026-08` → berulang di mode `rotate`; tersedia juga mode `latest` dan `custom`).
-3. Setiap tick mengirim satu bulan ke alur: `trigger_etl.py` → `etl-control` → `fake-hubnet` → **DB1** → `builder` → **DB2** → Dashboard (`http://localhost:8080/`).
+3. Setiap tick mengirim satu bulan ke alur single-pass: `worker.py` → `fake-hubnet` → **DB1** + `checker` → **DB2** → Dashboard (`http://localhost:8080/`).
 4. Urutan rotasi hanya maju **jika run sukses (`exit 0`)**; kalau gagal, tick berikutnya mengulang bulan yang sama supaya tidak ada bulan yang terlewat.
 5. Skrip `simulation.ps1` ikut ter-commit di Git, sedangkan state rotasi dan log runtime disimpan di `backend\results\simulation\` (diabaikan Git lewat `.gitignore`).
 
@@ -623,7 +612,7 @@ Gunakan [`simulation.ps1`](simulation.ps1) untuk menjalankan ETL otomatis setiap
 
   Cek status: `.\simulation.ps1 -Target Local -Action Status` · Log runtime: `backend\results\simulation\ticks.jsonl` · Stop: `.\simulation.ps1 -Target Local -Action Stop` · Hapus task: `.\simulation.ps1 -Target Local -Action Uninstall`.
 
-> **Catatan produksi:** `simulation.ps1` hanya untuk simulasi/demo lokal. Di produksi (`compose.prod.yaml`), penjadwal server menjalankan `trigger_etl.py --month YYYY-MM` memakai bulan kalender berjalan.
+> **Catatan produksi:** `simulation.ps1` hanya untuk simulasi/demo lokal. Di produksi (`compose.prod.yaml`), penjadwal server menjalankan `worker.py --month YYYY-MM --hubnet` (atau memanggil `POST :8001/runs`) memakai bulan kalender berjalan.
 
 [Kembali ke atas](#data-checker-airline)
 
@@ -631,17 +620,19 @@ Gunakan [`simulation.ps1`](simulation.ps1) untuk menjalankan ETL otomatis setiap
 
 ## Untuk Developer
 
-| Folder | Fungsi |
+| Folder / File | Fungsi |
 | --- | --- |
 | [`frontend/`](frontend/) | Halaman statis `index.html`, `admin.html`, `maskapai.html`, dan JS browser. |
-| [`backend/src/api/`](backend/src/api/) | FastAPI `app.py` (port `8000`) dan `etl_app.py` (port `8001`). |
-| [`backend/src/ingest/`](backend/src/ingest/) | HTTP client HUBNET dan normalisasi JSON. |
-| [`backend/src/checker/`](backend/src/checker/) | Aturan kelengkapan, kesesuaian, kewajaran, duplikat, dan skor. |
-| [`backend/src/store/`](backend/src/store/) | Schema SQL serta writer, reader, source, dan recovery DB1 & DB2. |
+| [`backend/src/api/`](backend/src/api/) | FastAPI `app.py` (port `8000`, read-only DB2) dan `etl.py` (port `8001`, pemicu internal Bearer-protected). |
+| [`backend/src/worker.py`](backend/src/worker.py) | Worker CLI single-pass untuk Cron / Task Scheduler (fetch → DB1 → `checker` → DB2). |
+| [`backend/src/ingest.py`](backend/src/ingest.py) | HTTP client HUBNET dan normalisasi JSON. |
+| [`backend/src/checker/`](backend/src/checker/) | `rules.py` dan `reports.py` untuk kelengkapan, kesesuaian, kewajaran, duplikat, dan skor. |
+| [`backend/src/store/`](backend/src/store/) | Schema SQL serta modul `db.py`, `source.py`, `write.py`, dan `read.py` untuk DB1 & DB2. |
 | [`backend/dev/`](backend/dev/) | Simulator `fake_hubnet.py`, penjadwal simulasi, dan generator bulan. |
 
-- Baca [Panduan Backend (`backend/README.md`)](backend/README.md) untuk peta alur kerja, lokasi edit per fitur, dan fungsi utama tiap modul.
-- Baca [Kamus Skema Database (`docs/database-schema.md`)](docs/database-schema.md) untuk rincian seluruh kolom, contoh isi, dan peran 6 tabel pada DB1 & DB2.
+- Baca [Panduan Backend (`backend/README.md`)](backend/README.md) untuk peta 11 modul, alur single-pass, dan lokasi edit per fitur.
+- Baca [Kamus Skema Database (`docs/database-schema.md`)](docs/database-schema.md) untuk rincian seluruh kolom dan peran 5 tabel pada DB1 & DB2.
+- Baca [Panduan Infrastruktur & Onboarding (`docs/infrastructure-and-onboarding.md`)](docs/infrastructure-and-onboarding.md) untuk peta port, role MySQL, cara menjalankan, dan urutan membaca kode.
 
 - Install dependensi dev di `.venv`:
 
@@ -672,7 +663,7 @@ Gunakan [`simulation.ps1`](simulation.ps1) untuk menjalankan ETL otomatis setiap
 Buka bagian di bawah sesuai kebutuhan operasi atau pengujian lanjutan.
 
 <details>
-<summary>Menjalankan 5 service secara manual dan memakai file ekspor lain</summary>
+<summary>Menjalankan 4 service secara manual dan memakai file ekspor lain</summary>
 
 - Untuk memakai file ekspor penuh bawaan (`backend/data/hubnet_2026-08.json`), jalankan launcher tanpa `-MonthFile`:
 
@@ -682,18 +673,14 @@ Buka bagian di bawah sesuai kebutuhan operasi atau pengujian lanjutan.
 
   Hasil: Launcher memakai `2026-08=backend/data/hubnet_2026-08.json` secara otomatis (dan otomatis menyalin `dummy_passanger_airlines_export_202508.json` menjadi `hubnet_2026-08.json` jika file lama itu masih dipakai).
 
-- Buka 5 tab PowerShell di akar proyek. Jalankan satu perintah berikut pada setiap tab:
+- Buka 4 tab PowerShell di akar proyek. Jalankan satu perintah berikut pada setiap tab:
 
   ```powershell
   & .\.venv\Scripts\python.exe backend\dev\fake_hubnet.py --port 8100 --month-file "2026-08=backend/data/hubnet_2026-08.json"
   ```
 
   ```powershell
-  & .\.venv\Scripts\python.exe -m uvicorn api.etl_app:app --app-dir backend/src --host 127.0.0.1 --port 8001
-  ```
-
-  ```powershell
-  & .\.venv\Scripts\python.exe backend\src\builder.py
+  & .\.venv\Scripts\python.exe -m uvicorn api.etl:app --app-dir backend/src --host 127.0.0.1 --port 8001
   ```
 
   ```powershell
@@ -704,7 +691,7 @@ Buka bagian di bawah sesuai kebutuhan operasi atau pengujian lanjutan.
   & .\.venv\Scripts\python.exe -m http.server 8080 --bind 127.0.0.1 --directory frontend
   ```
 
-  Hasil: Kelima service aktif dan melayani request pada port masing-masing.
+  Hasil: Keempat service aktif dan melayani request pada port masing-masing; jalankan `worker.py --month YYYY-MM --hubnet` untuk mengeksekusi ETL.
 
 </details>
 
@@ -712,8 +699,8 @@ Buka bagian di bawah sesuai kebutuhan operasi atau pengujian lanjutan.
 <summary>Host terpisah dan koneksi HUBNET asli</summary>
 
 1. Pastikan MySQL 8.4 aktif pada host DB1 dan DB2 dengan charset `utf8mb4` dan collation `utf8mb4_bin`.
-2. Terapkan [`db1_source.sql`](backend/src/store/sql/split/db1_source.sql) ke `airline_source` di DB1, lalu buat akun `airline_ingest` dan `airline_source_reader` dengan IP host aplikasi.
-3. Terapkan [`db2_dashboard.sql`](backend/src/store/sql/split/db2_dashboard.sql) dan [`db2_builder.sql`](backend/src/store/sql/split/db2_builder.sql) ke `airline_dashboard` di DB2, lalu buat akun `airline_dashboard_reader` dan `airline_builder` dengan IP host aplikasi.
+2. Terapkan [`db1_source.sql`](backend/src/store/sql/split/db1_source.sql) ke `airline_source` di DB1, lalu buat akun `airline_ingest` (dan opsional `airline_source_reader`) dengan IP host aplikasi.
+3. Terapkan [`db2_dashboard.sql`](backend/src/store/sql/split/db2_dashboard.sql) ke `airline_dashboard` di DB2, lalu buat akun `airline_dashboard_reader` dan `airline_builder` dengan IP host aplikasi.
 4. Isi `SOURCE_DB_HOST`, `DASHBOARD_DB_HOST`, `HUBNET_BASE_URL`, `HUBNET_USER`, `HUBNET_PASS`, lalu setel `SIMULATION_MODE=false` pada `backend\.env`.
 5. **Jika memakai Docker di produksi** (`compose.prod.yaml`, tanpa `fake-hubnet` dan DB demo): salin `.env.prod.example` menjadi `.env.prod`, isi kredensial produksi, lalu jalankan:
 
@@ -721,7 +708,7 @@ Buka bagian di bawah sesuai kebutuhan operasi atau pengujian lanjutan.
    docker compose -f compose.prod.yaml --env-file .env.prod up -d --build --wait
    ```
 
-   Sajikan folder `frontend/` lewat reverse proxy (Nginx/Caddy/IIS) yang meneruskan `/api` ke `127.0.0.1:8000`, dan jadwalkan ETL lewat `docker compose -f compose.prod.yaml --env-file .env.prod exec -T etl-control python backend/src/trigger_etl.py --month YYYY-MM`.
+   Sajikan folder `frontend/` lewat reverse proxy (Nginx/Caddy/IIS) yang meneruskan `/api` ke `127.0.0.1:8000`, dan jadwalkan ETL lewat `docker compose -f compose.prod.yaml --env-file .env.prod run --rm etl-worker python backend/src/worker.py --month YYYY-MM --hubnet`.
 
 </details>
 
@@ -745,7 +732,16 @@ Buka bagian di bawah sesuai kebutuhan operasi atau pengujian lanjutan.
 
   3. Untuk menjalankan rotasi ke-3 bulan tersebut otomatis setiap 5 menit lewat Windows Task Scheduler, ikuti bagian [Task Scheduler (Simulasi ETL Otomatis)](#task-scheduler-simulasi-etl-otomatis) di atas (`-Target Local`).
 
-- **Rebuild DB2 dari DB1:** Hentikan seluruh service aplikasi lalu buat database DB2 kosong baru. Terapkan `db2_dashboard.sql` dan `db2_builder.sql`, lalu beri hak akses akun DB2. Ubah nilai `DASHBOARD_DB_DATABASE` lalu nyalakan service agar `builder.py` membangun ulang DB2.
+- **Rebuild DB2 dari DB1 (Disaster Recovery, tanpa memanggil HUBNET):** Jika DB2 kosong atau perlu dievaluasi ulang dari arsip mentah DB1, jalankan `--rebuild` (menjaga DB1 tidak berubah; gunakan `--force` jika ingin menimpa run yang sudah `published` di DB2):
+
+  ```powershell
+  # Lokal (.venv)
+  & .\.venv\Scripts\python.exe backend\src\worker.py --rebuild --all-months
+
+  # Docker Demo / Produksi
+  docker compose exec etl-api python backend/src/worker.py --rebuild --all-months
+  docker compose -f compose.prod.yaml --env-file .env.prod run --rm etl-worker python backend/src/worker.py --rebuild --all-months
+  ```
 
 </details>
 
