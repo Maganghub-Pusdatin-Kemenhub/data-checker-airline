@@ -14,8 +14,6 @@ CREATE TABLE source_runs (
     record_count BIGINT UNSIGNED NOT NULL DEFAULT 0,
     payload_deleted_at DATETIME(6) NULL,
     replaced_by_run_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NULL,
-    delivered_at DATETIME(6) NULL,
-    delivery_metadata JSON NULL,
     PRIMARY KEY (run_id),
     UNIQUE KEY uq_source_ingest_sequence (ingest_sequence),
     CONSTRAINT fk_source_replacement FOREIGN KEY (replaced_by_run_id) REFERENCES source_runs (run_id),

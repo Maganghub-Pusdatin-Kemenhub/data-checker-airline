@@ -1,373 +1,185 @@
-from collections.abc import Callable, Iterable, Sequence
-from contextlib import closing
-from datetime import date, datetime
-import hashlib
-import json
+from collections.abc import Sequence
+from datetime import date
 import logging
-from typing import Any, cast
+from typing import Any
 from uuid import UUID
 
 import mysql.connector
 
-import config
-from ingest import normalizer
-from store import connection, write
-from store.errors import RunAlreadyExists, RunIdConflict, SourceIntegrityError
+from store import db
 
-# --- CONSTANTS & ERRORS ---
-
-RUN_COLUMNS = (
-    "run_id,period_month,source,status,started_at,finished_at,record_count,error_message,ingest_sequence,"
-    "payload_deleted_at,replaced_by_run_id,delivered_at,delivery_metadata"
-)
-RUN_METADATA_COLUMNS = (
-    "run_id", "period_month", "source", "status", "started_at", "finished_at", "published_at",
-    "phase", "progress_pct", "error_message", "schema_version", "payload_deleted_at",
-    "source_stamp", "record_count",
-)
-INSERT_BATCH_SIZE = 250
 logger = logging.getLogger(__name__)
+INSERT_BATCH_SIZE = 500
 
 
-# --- METADATA HELPERS ---
+# --- DB1 CRASH CLEANUP & ARCHIVE ---
 
-# Function to serialize run metadata columns into JSON-safe values, because source_runs stores delivery acks
-def encode_run_metadata(values: Sequence[Any]) -> dict[str, Any]:
-    if len(values) != len(RUN_METADATA_COLUMNS):
-        raise SourceIntegrityError("Jumlah kolom metadata run tidak cocok.")
-    result: dict[str, Any] = {}
-    for key, value in zip(RUN_METADATA_COLUMNS, values):
-        if isinstance(value, (date, datetime)):
-            value = value.isoformat()
-        result[key] = value
-    return result
-
-
-# Function to parse and validate stored run metadata JSON, because recovery trusts only exact schema keys
-def decode_run_metadata(value: Any) -> dict[str, Any] | None:
-    if value is None:
-        return None
-    if isinstance(value, (str, bytes, bytearray)):
-        value = json.loads(value)
-    if not isinstance(value, dict):
-        raise SourceIntegrityError("Bentuk metadata publikasi tidak cocok.")
-    raw_dict = cast(dict[Any, Any], value)
-    if set(raw_dict) != set(RUN_METADATA_COLUMNS):
-        raise SourceIntegrityError("Bentuk metadata publikasi tidak cocok.")
-    return {str(k): v for k, v in raw_dict.items()}
-
-
-# Function to restore native Python dates from packed metadata, because runs inserts typed values
-def restore_run_metadata(value: Any) -> tuple[Any, ...]:
-    packed = decode_run_metadata(value)
-    if packed is None:
-        raise SourceIntegrityError("Metadata run untuk pemulihan tidak tersedia.")
-    result: list[Any] = []
-    for key in RUN_METADATA_COLUMNS:
-        item = packed[key]
-        if item is None:
-            result.append(None)
-            continue
-        if key == "period_month":
-            item = date.fromisoformat(item)
-        elif key in {"started_at", "finished_at", "published_at", "payload_deleted_at"}:
-            item = datetime.fromisoformat(item)
-        result.append(item)
-    return tuple(result)
-
-
-# --- RETENTION & DELIVERY RECONCILIATION ---
-
-# Function to record one dashboard publication ack and retire older payloads, because source DB tracks retention safely
-def _apply_acknowledgement(source_db: Any, acknowledgement: Sequence[Any]) -> tuple[int, int]:
-    # Validate that the dashboard run matches the source registry before updating delivery metadata.
-    result_values, sequence = acknowledgement[:-1], acknowledgement[-1]
-    packed = encode_run_metadata(result_values)
-    ack = dict(zip(RUN_METADATA_COLUMNS, result_values))
-    identity, month, status = ack["run_id"], ack["period_month"], ack["status"]
-    published_at, count = ack["published_at"], ack["record_count"]
-    row = _registry_row(source_db, identity)
-    meta = row_metadata(row)
-    if meta is None or row is None:
-        raise SourceIntegrityError("Konfirmasi publikasi tidak cocok dengan registry sumber.")
-    raw_row = dict(zip(RUN_COLUMNS.split(","), row))
-    if raw_row["period_month"] != month or meta["ingest_sequence"] != sequence or meta["record_count"] != count:
-        raise SourceIntegrityError("Konfirmasi publikasi tidak cocok dengan registry sumber.")
-    if raw_row["delivered_at"] is not None and raw_row["delivered_at"] != published_at:
-        raise SourceIntegrityError("Waktu publikasi UUID yang sama berubah.")
-
-    ack_delta = 0
-    if meta["delivery_metadata"] != packed:
-        write.execute(
-            source_db,
-            "UPDATE source_runs SET delivered_at=COALESCE(delivered_at,%s), delivery_metadata=%s WHERE run_id=%s",
-            (published_at, json.dumps(packed, ensure_ascii=False, separators=(",", ":")), identity),
-        )
-        ack_delta = 1
-
-    if status != "published" or meta["status"] != "completed" or meta["payload_deleted_at"]:
-        return ack_delta, 0
-
-    older = write.execute(
-        source_db,
-        "SELECT run_id FROM source_runs WHERE period_month=%s AND status='completed' AND ingest_sequence<%s "
-        "AND payload_deleted_at IS NULL AND run_id<>%s",
-        (month, sequence, identity),
+# Function to close abandoned running source_runs rows under DB1 lock, because crashed workers cannot clean up
+def recover_interrupted(conn: Any) -> int:
+    db.assert_lock(conn)
+    db.execute(
+        conn,
+        "UPDATE source_runs SET status='failed',finished_at=UTC_TIMESTAMP(6),record_count=0,error_message='InterruptedRun' WHERE status='running'",
     )
-    if not older:
-        return ack_delta, 0
-    available = write.execute(source_db, "SELECT COUNT(*) FROM source_records WHERE run_id=%s", (identity,))[0][0]
-    if available != meta["record_count"]:
-        raise SourceIntegrityError("Sumber hasil terbit tidak lengkap; payload lama dipertahankan.")
-
-    # Delete older same-month payloads in batches once the new owner payload count is verified.
-    retired_delta = 0
-    for offset in range(0, len(older), INSERT_BATCH_SIZE):
-        batch = tuple(item[0] for item in older[offset:offset + INSERT_BATCH_SIZE])
-        placeholders = ",".join(["%s"] * len(batch))
-        write.execute(source_db, f"DELETE FROM source_records WHERE run_id IN ({placeholders})", batch)
-        write.execute(
-            source_db,
-            f"UPDATE source_runs SET payload_deleted_at=UTC_TIMESTAMP(6), replaced_by_run_id=%s "
-            f"WHERE run_id IN ({placeholders}) AND payload_deleted_at IS NULL",
-            (identity, *batch),
-        )
-        retired_delta += len(batch)
-    return ack_delta, retired_delta
+    affected = db.execute(conn, "SELECT ROW_COUNT()")[0][0]
+    conn.commit()
+    return int(affected)
 
 
-# Function to sync publication receipts from dashboard DB to source DB, because old payloads await confirmation before purge
-def reconcile_deliveries(connect: Callable[[str], Any] | None = None, *, stop_event: Any = None) -> dict[str, Any]:
-    connector = connection.connect if connect is None else connect
-    with closing(connector("read")) as dashboard:
-        fields = ",".join("r." + name for name in RUN_METADATA_COLUMNS)
-        acknowledgements = write.execute(
-            dashboard,
-            f"SELECT {fields},c.source_sequence FROM runs r "
-            "JOIN builder_checkpoints c ON c.run_id=r.run_id "
-            "WHERE r.status IN ('published','superseded','failed') ORDER BY c.source_sequence",
-        )
-    if stop_event is not None and stop_event.is_set():
-        return {"stopped": True, "acknowledged": 0, "retired": 0}
-    if not acknowledgements:
-        return {"acknowledged": 0, "retired": 0}
-
-    # Acquire a separate retention lock so delivery reconciliation never blocks active ingest.
-    source_db: Any = connector("source")
-    lock: str | None = None
-    held = False
-    try:
-        name = str(write.execute(source_db, "SELECT DATABASE()")[0][0])
-        lock = "airline-source-retention:" + hashlib.sha256(name.encode()).hexdigest()[:36]
-        if write.execute(source_db, "SELECT GET_LOCK(%s,0)", (lock,))[0][0] != 1:
-            return {"busy": True, "acknowledged": 0, "retired": 0}
-        held = True
-        acknowledged = retired = 0
-        for acknowledgement in acknowledgements:
-            if stop_event is not None and stop_event.is_set():
-                source_db.rollback()
-                return {"stopped": True, "acknowledged": 0, "retired": 0}
-            ack_delta, ret_delta = _apply_acknowledgement(source_db, acknowledgement)
-            acknowledged += ack_delta
-            retired += ret_delta
-        source_db.commit()
-        return {"acknowledged": acknowledged, "retired": retired}
-    except BaseException:
-        try:
-            source_db.rollback()
-        except mysql.connector.Error as cleanup_error:
-            logger.warning("Source rollback acknowledgement unavailable (%s).", type(cleanup_error).__name__)
-        raise
-    finally:
-        try:
-            if held and lock is not None:
-                write.execute(source_db, "SELECT RELEASE_LOCK(%s)", (lock,))
-        except mysql.connector.Error as cleanup_error:
-            logger.warning("Source maintenance lock released by session cleanup (%s).", type(cleanup_error).__name__)
-        finally:
-            source_db.close()
-
-
-# --- SOURCE DB HELPERS ---
-
-# Function to validate the source tag string, because DB schema limits source names to 32 chars
-def _source_name(value: object) -> str:
-    if not isinstance(value, str) or not value or len(value) > 32:
+# Function to persist one raw source batch into DB1 under worker_lock, because DB1 archives immutable JSON inputs
+def save_run(conn: Any, run_id: str, month: date, source: str, encoded_records: Sequence[str]) -> dict[str, Any]:
+    if not source or len(source) > 32:
         raise ValueError("source harus berisi 1 sampai 32 karakter.")
-    return value
+    if not encoded_records:
+        raise ValueError("Sumber kosong: tidak ada record untuk disimpan ke DB1.")
 
+    db.assert_lock(conn)
 
-# Function to open a source DB connection, because callers share one connector
-def _connect(connect_fn: Callable[[str], Any] | None = None) -> Any:
-    connector = connection.connect if connect_fn is None else connect_fn
-    return connector("source")
+    # Check whether this run_id already exists in DB1 before inserting a new receipt.
+    existing = db.execute(
+        conn,
+        "SELECT run_id,period_month,source,status,record_count FROM source_runs WHERE run_id=%s",
+        (run_id,),
+    )
+    if existing:
+        ex_id, ex_month, ex_source, ex_status, ex_count = existing[0]
+        if ex_month != month or ex_source != source:
+            raise db.RunConflict("run_id sudah dipakai untuk bulan atau sumber lain.")
+        if ex_status == "completed":
+            return {
+                "run_id": str(UUID(str(ex_id))),
+                "month": ex_month.strftime("%Y-%m"),
+                "source": ex_source,
+                "status": ex_status,
+                "record_count": int(ex_count),
+            }
+        raise db.RunConflict(f"Source run {run_id} sudah berstatus {ex_status}.")
 
+    # Record running receipt first, then batch-insert payloads and commit completed count.
+    db.execute(
+        conn,
+        "INSERT INTO source_runs (run_id,period_month,source,status,started_at,finished_at,record_count) "
+        "VALUES (%s,%s,%s,'running',UTC_TIMESTAMP(6),NULL,0)",
+        (run_id, month, source),
+    )
+    conn.commit()
 
-# Function to fetch one source_runs row by run_id, because multiple flows inspect registry state
-def _registry_row(conn: Any, run_id: str) -> Any:
-    rows = write.execute(conn, f"SELECT {RUN_COLUMNS} FROM source_runs WHERE run_id=%s", (run_id,))
-    return rows[0] if rows else None
+    try:
+        sql = "INSERT INTO source_records (run_id,row_no,payload) VALUES (%s,%s,%s)"
+        for offset in range(0, len(encoded_records), INSERT_BATCH_SIZE):
+            batch = [(run_id, offset + idx + 1, item) for idx, item in enumerate(encoded_records[offset:offset + INSERT_BATCH_SIZE])]
+            db.execute(conn, sql, batch, many=True)
+        db.execute(
+            conn,
+            "UPDATE source_runs SET status='completed',finished_at=UTC_TIMESTAMP(6),record_count=%s "
+            "WHERE run_id=%s AND status='running'",
+            (len(encoded_records), run_id),
+        )
+        conn.commit()
+    except BaseException as exc:
+        try:
+            conn.rollback()
+            db.execute(
+                conn,
+                "UPDATE source_runs SET status='failed',finished_at=UTC_TIMESTAMP(6),"
+                "record_count=0,error_message=%s WHERE run_id=%s AND status='running'",
+                (type(exc).__name__, run_id),
+            )
+            conn.commit()
+        except (mysql.connector.Error, OSError) as cleanup_exc:
+            logger.warning("Source failed-run cleanup skipped (%s).", type(cleanup_exc).__name__)
+        raise
 
-
-# Function to unpack a source_runs tuple into a structured dict, because callers need JSON-ready timestamps
-def row_metadata(row: Any) -> dict[str, Any] | None:
-    if row is None:
-        return None
-    (
-        run_id, month, source, status, started, finished, count, error, sequence,
-        deleted_at, replaced_by, delivered_at, delivery,
-    ) = row
     return {
-        "run_id": str(UUID(str(run_id))),
-        "month": month.strftime("%Y-%m"),
-        "source": source,
-        "status": status,
-        "started_at": started.isoformat() + "Z" if started else None,
-        "finished_at": finished.isoformat() + "Z" if finished else None,
-        "record_count": int(count),
-        "error": error,
-        "ingest_sequence": int(sequence),
-        "payload_deleted_at": deleted_at.isoformat() + "Z" if deleted_at else None,
-        "replaced_by_run_id": replaced_by,
-        "delivered_at": delivered_at.isoformat() + "Z" if delivered_at else None,
-        "delivery_metadata": decode_run_metadata(delivery),
+        "run_id": run_id, "month": month.strftime("%Y-%m"),
+        "source": source, "status": "completed", "record_count": len(encoded_records),
     }
 
 
-# Function to normalize, validate, and serialize raw records, because bad months or empty batches abort ingest
-def _validate_records(records: Iterable[dict[str, Any]], month: date) -> list[str]:
-    raw_list = list(records)
-    frame = normalizer.normalize(raw_list)
-    normalizer.check_ready(frame)
-    write.validate_month(frame, month)
-    # Encode raw objects directly so unknown keys, nulls, and types stay untouched.
-    return [json.dumps(row, ensure_ascii=False, allow_nan=False, separators=(",", ":")) for row in raw_list]
-
-
-# Function to mark a running source_runs row as failed without clobbering existing payloads, because interrupts must fail loudly
-def _mark_failed(conn: Any, run_id: str, error: str = "InterruptedIngest") -> None:
-    conn.rollback()
-    meta = row_metadata(_registry_row(conn, run_id))
-    if meta is None or meta["status"] != "running":
-        return
-    if write.execute(conn, "SELECT COUNT(*) FROM source_records WHERE run_id=%s", (run_id,))[0][0]:
-        raise SourceIntegrityError("Run running memiliki record sumber; tidak mengubah status atau payload.")
-    write.execute(
+# Function to prune older same-month raw payloads in DB1 after DB2 publish succeeds, keeping source_runs metadata
+def prune_older_payloads(conn: Any, month: date, keep_run_id: str) -> int:
+    db.assert_lock(conn)
+    older = db.execute(
         conn,
-        "UPDATE source_runs SET status='failed',finished_at=UTC_TIMESTAMP(6),"
-        "record_count=0,error_message=%s WHERE run_id=%s AND status='running'",
-        (error, run_id),
+        "SELECT run_id FROM source_runs WHERE period_month=%s AND status='completed' "
+        "AND payload_deleted_at IS NULL AND run_id<>%s",
+        (month, keep_run_id),
     )
-    conn.commit()
+    if not older:
+        return 0
 
-
-# --- INGEST, RECOVERY & READS ---
-
-# Function to claim the worker lock, record a running receipt, and commit validated source rows, because ingest is idempotent per run_id
-def ingest_from_loader(
-    load_records: Callable[[], Iterable[dict[str, Any]]],
-    month: object,
-    source: str,
-    run_id: object,
-    connect: Callable[[str], Any] | None = None,
-    on_started: Callable[[dict[str, Any] | None], Any] | None = None,
-) -> dict[str, Any]:
-    canonical_id = config.parse_run_id(run_id)
-    month_date = config.parse_month(month)
-    source = _source_name(source)
-
-    with closing(_connect(connect)) as conn:
-        with write.worker_lock(conn):
-            # Claim or resume an empty running registry entry before notifying caller of intake.
-            write.assert_lock(conn)
-            existing_meta = row_metadata(_registry_row(conn, canonical_id))
-            if existing_meta is not None:
-                if existing_meta["month"] != month_date.strftime("%Y-%m") or existing_meta["source"] != source:
-                    raise RunIdConflict("run_id sudah dipakai untuk bulan atau sumber lain.")
-                if existing_meta["status"] != "running":
-                    raise RunAlreadyExists(existing_meta, prefix="Source run")
-                if write.execute(conn, "SELECT COUNT(*) FROM source_records WHERE run_id=%s", (canonical_id,))[0][0]:
-                    raise SourceIntegrityError("Run running memiliki record sumber; tidak melanjutkan penggantian payload.")
-                # Lock ownership guarantees no live worker exists; an empty running row can resume.
-                conn.commit()
-            else:
-                write.execute(
-                    conn,
-                    "INSERT INTO source_runs (run_id,period_month,source,status,started_at,finished_at,record_count) "
-                    "VALUES (%s,%s,%s,'running',UTC_TIMESTAMP(6),NULL,0)",
-                    (canonical_id, month_date, source),
-                )
-                conn.commit()
-
-            started = row_metadata(_registry_row(conn, canonical_id))
-            if on_started is not None:
-                on_started(started)
-
-            # Validate records and batch-insert them, rolling back to failed status on any abort.
-            try:
-                encoded = _validate_records(load_records(), month_date)
-                sql = "INSERT INTO source_records (run_id,row_no,payload) VALUES (%s,%s,%s)"
-                for offset in range(0, len(encoded), INSERT_BATCH_SIZE):
-                    batch = [(canonical_id, offset + idx + 1, item) for idx, item in enumerate(encoded[offset:offset + INSERT_BATCH_SIZE])]
-                    write.execute(conn, sql, batch, many=True)
-                write.execute(
-                    conn,
-                    "UPDATE source_runs SET status='completed',finished_at=UTC_TIMESTAMP(6),record_count=%s "
-                    "WHERE run_id=%s AND status='running'",
-                    (len(encoded), canonical_id),
-                )
-                conn.commit()
-            except BaseException as exc:
-                try:
-                    _mark_failed(conn, canonical_id, type(exc).__name__)
-                except (mysql.connector.Error, OSError, SourceIntegrityError, RuntimeError) as cleanup_exc:
-                    logger.warning("Source failed-run cleanup skipped (%s).", type(cleanup_exc).__name__)
-                    try:
-                        conn.rollback()
-                    except (mysql.connector.Error, OSError):
-                        pass
-                raise
-
-            completed_meta = row_metadata(_registry_row(conn, canonical_id))
-            if completed_meta is None or completed_meta["status"] != "completed" or completed_meta["record_count"] != len(encoded):
-                raise SourceIntegrityError("Registry completed tidak cocok dengan payload sumber.")
-            return completed_meta
-
-
-# Function to close out abandoned running source_runs rows, because worker crashes leave stale locks cleared
-def recover_interrupted(conn: Any, run_id: object = None) -> list[str]:
-    write.assert_lock(conn)
-    params: tuple[Any, ...] = ()
-    where = "status='running'"
-    if run_id is not None:
-        where += " AND run_id=%s"
-        params = (config.parse_run_id(run_id),)
-    rows = write.execute(conn, f"SELECT run_id FROM source_runs WHERE {where}", params)
-    recovered: list[str] = []
-    for (identity,) in rows:
-        if write.execute(conn, "SELECT COUNT(*) FROM source_records WHERE run_id=%s", (identity,))[0][0]:
-            raise SourceIntegrityError("Run running memiliki record sumber; tidak mengubah status atau payload.")
-        write.execute(
+    retired = 0
+    for offset in range(0, len(older), INSERT_BATCH_SIZE):
+        batch = tuple(item[0] for item in older[offset:offset + INSERT_BATCH_SIZE])
+        placeholders = ",".join(["%s"] * len(batch))
+        db.execute(conn, f"DELETE FROM source_records WHERE run_id IN ({placeholders})", batch)
+        db.execute(
             conn,
-            "UPDATE source_runs SET status='failed',finished_at=UTC_TIMESTAMP(6),"
-            "record_count=0,error_message='InterruptedIngest' WHERE run_id=%s AND status='running'",
-            (identity,),
+            f"UPDATE source_runs SET payload_deleted_at=UTC_TIMESTAMP(6), replaced_by_run_id=%s "
+            f"WHERE run_id IN ({placeholders}) AND payload_deleted_at IS NULL",
+            (keep_run_id, *batch),
         )
-        recovered.append(str(UUID(str(identity))))
+        retired += len(batch)
     conn.commit()
-    return recovered
+    return retired
 
 
-# Function to read metadata for a single source run_id, because worker and API poll source intake state
-def get_run(run_id: object, connect: Callable[[str], Any] | None = None) -> dict[str, Any] | None:
-    identity = config.parse_run_id(run_id)
-    with closing(_connect(connect)) as conn:
-        return row_metadata(_registry_row(conn, identity))
+# --- DB1 ARCHIVE READS (DISASTER RECOVERY) ---
+
+# Function to list the newest intact source_runs archive per month in DB1, because rebuild needs valid sources
+def list_latest_completed(conn: Any, month: date | None = None) -> list[dict[str, Any]]:
+    clauses = ["status='completed'", "payload_deleted_at IS NULL"]
+    params: list[Any] = []
+    if month is not None:
+        clauses.append("period_month=%s")
+        params.append(month)
+
+    sql = (
+        "SELECT run_id,period_month,source,record_count,ingest_sequence "
+        "FROM source_runs WHERE " + " AND ".join(clauses) + " "
+        "ORDER BY period_month ASC, ingest_sequence DESC"
+    )
+    rows = db.execute(conn, sql, tuple(params))
+
+    # Keep only the highest ingest_sequence row for each period_month.
+    latest_by_month: list[dict[str, Any]] = []
+    seen_months: set[date] = set()
+    for run_id, period_month, run_source, record_count, ingest_sequence in rows:
+        if period_month in seen_months:
+            continue
+        seen_months.add(period_month)
+        latest_by_month.append({
+            "run_id": str(UUID(str(run_id))), "period_month": period_month,
+            "month": period_month.strftime("%Y-%m"), "source": str(run_source),
+            "record_count": int(record_count), "ingest_sequence": int(ingest_sequence),
+        })
+    return latest_by_month
 
 
-# Function to read ordered source_records payloads and verify continuity, because partial rows indicate corruption
-def read_payloads(conn: Any, run_id: str, expected_count: int) -> list[dict[str, Any]]:
-    rows = write.execute(conn, "SELECT row_no,payload FROM source_records WHERE run_id=%s ORDER BY row_no", (run_id,))
-    if len(rows) != expected_count or any(int(row_no) != idx for idx, (row_no, _) in enumerate(rows, 1)):
-        raise SourceIntegrityError("Jumlah atau urutan record sumber tidak cocok dengan registry.")
-    return [json.loads(p) if isinstance(p, (str, bytes, bytearray)) else p for _, p in rows]
+# Function to read raw JSON payloads for one intact DB1 run and verify count, because rebuild must never use partial data
+def load_records(conn: Any, run_id: str) -> list[str]:
+    meta = db.execute(
+        conn,
+        "SELECT status,payload_deleted_at,record_count FROM source_runs WHERE run_id=%s",
+        (run_id,),
+    )
+    if not meta:
+        raise db.MissingReport(f"Source run {run_id} tidak ditemukan di DB1.")
+
+    status, payload_deleted_at, expected_count = meta[0]
+    if status != "completed":
+        raise ValueError(f"Source run {run_id} berstatus {status}, bukan completed.")
+    if payload_deleted_at is not None:
+        raise db.ReplacedReport(f"Payload source run {run_id} sudah dihapus di DB1.")
+
+    rows = db.execute(conn, "SELECT payload FROM source_records WHERE run_id=%s ORDER BY row_no ASC", (run_id,))
+    payloads: list[str] = []
+    for (payload,) in rows:
+        if isinstance(payload, (bytes, bytearray)):
+            payloads.append(bytes(payload).decode("utf-8"))
+        else:
+            payloads.append(str(payload))
+
+    if len(payloads) != int(expected_count):
+        raise ValueError(f"Jumlah payload DB1 ({len(payloads)}) tidak cocok record_count ({int(expected_count)}).")
+    return payloads
