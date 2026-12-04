@@ -88,7 +88,7 @@ flowchart TB
     worker -->|"HTTP bulanan (1x fetch)"| hubnet
     worker -->|"airline_ingest (RW)"| db1
     db1 -.->|"--rebuild (RO DB1, DR)"| worker
-    db1 -.->|"DR / sumber rebuild DB2 (via worker.py --rebuild)"| db2
+    db1 -.->|"rebuild DB2 dari DB1 (jika perlu)"| db2
     worker -->|"airline_builder (RW)"| db2
 
     reader -->|"Buka halaman & filter"| dashboard
@@ -150,7 +150,7 @@ flowchart TB
     w_ctrl -->|"Stage 1: Lock DB1 & arsip mentah"| w_src
     w_src -->|"INSERT source_runs + source_records"| db1
     db1 -.->|"--rebuild: list_latest_completed & load_records"| w_src
-    db1 -.->|"DR / sumber rebuild DB2 (via worker.py --rebuild)"| db2
+    db1 -.->|"rebuild DB2 dari DB1 (jika perlu)"| db2
     w_ctrl -->|"Stage 2: Lock DB2 & start_run"| w_pub
     w_ing -->|"DataFrame siap periksa"| w_rul
     w_rul -->|"CheckedRows"| w_rep

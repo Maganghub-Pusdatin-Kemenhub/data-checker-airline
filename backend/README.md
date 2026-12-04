@@ -26,8 +26,8 @@ flowchart LR
     trg["Cron / worker.py<br/>atau POST :8001/runs"] --> ing["ingest.py<br/>fetch & normalize"]
     ing --> src["store/source.py<br/>save_run & prune"] --> db1[("DB1<br/>airline_source")]
     ing --> chk["checker/<br/>rules.py -> reports.py"]
-    db1 -.->|"--rebuild (DR)"| chk
-    db1 -.->|"pemulihan DB2"| db2
+    db1 -.->|"--rebuild (jika perlu)"| chk
+    db1 -.->|"rebuild DB2 dari DB1 (jika perlu)"| db2
     chk --> pub["store/write.py<br/>publish atomik"] --> db2[("DB2<br/>airline_dashboard")]
 
     classDef db fill:#0f294a,stroke:#0b0f19,stroke-width:2px,color:#f8fafc
