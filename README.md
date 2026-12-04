@@ -9,11 +9,12 @@ Laporan bulanan angkutan udara dari maskapai yang terintegrasi melalui HUBNET se
 ```mermaid
 %%{init: {"flowchart": {"nodeSpacing": 36, "rankSpacing": 64, "curve": "stepAfter"}, "themeVariables": {"fontSize": "20px"}}}%%
 flowchart LR
-    subgraph WRITE["Single-Pass ETL -> DB1 :3307 & DB2 :3308"]
+    subgraph WRITE["DB2 Queue + Portless ETL Worker -> DB1 :3307 & DB2 :3308"]
         direction TB
-        etl["etl-api :8001<br/>atau worker.py (Cron/CLI)"] ==>|"airline_ingest"| db1[("airline_source<br/>source_runs · source_records")]
+        etl["etl-api :8001<br/>enqueue DB2 runs"] -.->|"airline_etl_control"| db2[("airline_dashboard<br/>runs · flights · summaries")]
+        wrk["etl-worker (tanpa port)<br/>worker.py --serve"] ==>|"airline_ingest"| db1[("airline_source<br/>source_runs · source_records")]
         db1 -.->|"rebuild DB2 dari DB1 (jika perlu)"| db2
-        etl ==>|"airline_builder"| db2[("airline_dashboard<br/>runs · flights · summaries")]
+        wrk ==>|"airline_builder"| db2
     end
 
     subgraph READ["Read Side - DB2 :3308"]
@@ -29,7 +30,7 @@ flowchart LR
     style WRITE fill:#f8fafc,stroke:#0f294a,stroke-width:1.5px,color:#0b0f19
     style READ fill:#f8fafc,stroke:#0f294a,stroke-width:1.5px,color:#0b0f19
     class db1,db2 db
-    class etl,api,ui svc
+    class etl,wrk,api,ui svc
 ```
 
 Diagram berikut menampilkan dua jalur aktif: jalur ETL single-pass bulanan (`worker.py` / `etl-api`, atas) dan jalur baca user (`read-api`, bawah) yang bertemu di DB2.
@@ -37,18 +38,20 @@ Diagram berikut menampilkan dua jalur aktif: jalur ETL single-pass bulanan (`wor
 ```mermaid
 %%{init: {"flowchart": {"nodeSpacing": 36, "rankSpacing": 64, "curve": "stepAfter"}, "themeVariables": {"fontSize": "20px"}}}%%
 flowchart LR
-    cron["Cron / Task Scheduler / CLI"] -->|"worker.py atau POST /runs"| etl["worker.py / etl-api :8001"]
-    src["fake_hubnet :8100"] -->|"JSON bulanan (1x fetch)"| etl
-    etl ==>|"simpan mentah"| db1[("DB1 :3307")]
+    cron["Cron / Task Scheduler / CLI"] -->|"POST /runs (Bearer)"| etl["etl-api :8001 (antre ke DB2)"]
+    etl -.->|"INSERT status='queued'"| db2[("DB2 :3308")]
+    db2 -.->|"klaim queued"| wrk["etl-worker (tanpa port)"]
+    src["fake_hubnet :8100"] -->|"JSON bulanan (1x fetch)"| wrk
+    wrk ==>|"simpan mentah"| db1[("DB1 :3307")]
     db1 -.->|"rebuild DB2 dari DB1 (jika perlu)"| db2
-    etl ==>|"evaluasi in-memory & publish atomik"| db2[("DB2 :3308")]
+    wrk ==>|"evaluasi in-memory & publish atomik"| db2
     ui["Browser :8080"] -->|"GET /api/*"| api["read-api :8000"]
     api -.->|"SELECT"| db2
 
     classDef db fill:#0f294a,stroke:#0b0f19,stroke-width:2px,color:#f8fafc
     classDef svc fill:#f8fafc,stroke:#111827,stroke-width:1.5px,color:#0b0f19
     class db1,db2 db
-    class cron,src,etl,api,ui svc
+    class cron,src,etl,wrk,api,ui svc
 ```
 
 | Komponen / Database | Host dan Port | Peran dan Koneksi Database |
@@ -56,8 +59,8 @@ flowchart LR
 | **DB1 (`airline_source`)** | `127.0.0.1:3307` | Menyimpan JSON mentah pada `source_runs` dan `source_records` (payload bulan lama dipangkas setelah DB2 publish). |
 | **DB2 (`airline_dashboard`)** | `127.0.0.1:3308` | Menyimpan hasil evaluasi pada `runs`, `flights`, dan `summaries`. |
 | **`fake_hubnet`** | `127.0.0.1:8100` | Mengirim file JSON bulanan melalui HTTP saat simulasi lokal. |
-| **`etl-api` (`api/etl.py`)** | `127.0.0.1:8001` (internal) | Layanan pemicu HTTP bertoken Bearer (`POST /runs`, `GET /runs/{run_id}`) yang memanggil `worker.run()` di background thread. |
-| **`worker.py`** | Tidak ada port inbound (CLI / Cron) | Worker eksternal single-pass: terhubung *outbound* ke HUBNET, DB1 (`airline_ingest`), dan DB2 (`airline_builder`) untuk arsip mentah, evaluasi `checker`, publish atomik, serta `--rebuild`. |
+| **`etl-api` (`api/etl.py`)** | `127.0.0.1:8001` (internal) | Layanan kontrol bertoken Bearer (`POST /runs` menulis status `'queued'` ke tabel `runs` DB2 via `airline_etl_control`, `GET /runs/{run_id}`). **Tidak memegang kredensial HUBNET maupun DB1.** |
+| **`etl-worker` (`worker.py`)** | Tidak ada port inbound (`--serve` / CLI) | Container worker tanpa port: mengambil antrean `'queued'` dari DB2, menarik HUBNET 1x, menulis DB1 (`airline_ingest`), evaluasi `checker` di memori, publish atomik ke DB2 (`airline_builder`), dan `--rebuild`. |
 | **`read-api`** | `127.0.0.1:8000` | Layanan strictly read-only untuk API JSON dashboard via DB2 (`airline_dashboard_reader`); meneruskan `POST /api/runs` ke `etl-api` hanya saat `SIMULATION_MODE=true`. |
 | **`frontend`** | `127.0.0.1:8080` | Menyajikan halaman web statis yang memanggil `read-api` pada port `8000`. |
 

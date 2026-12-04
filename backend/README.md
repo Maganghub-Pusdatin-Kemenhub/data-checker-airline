@@ -17,8 +17,8 @@ Layanan backend berbasis FastAPI + MySQL (`11` file inti di `backend/src/`) untu
 
 Alih-alih pipeline multi-hop atau polling daemon, sistem cukup memiliki **dua jalur utama** dengan batas impor satu arah:
 
-1. **Data Masuk (Single-Pass ETL):**
-   Cron, Task Scheduler, `simulation.py`, atau `api/etl.py` (`POST /runs`) menjalankan `worker.run()`. Worker **mengunci DB1 lebih dulu** (`source.recover_interrupted`), menarik & menormalkan JSON HUBNET **sekali di memori** (`ingest.py`), mengarsipkannya ke DB1 (`source.save_run`), lalu mengunci DB2 (`write.recover_interrupted` + `write.start_run`), menjalankan `checker/rules.py` dan `checker/reports.py` di memori, menerbitkan hasil atomik ke **DB2** (`write.publish`), dan memangkas payload bulan lama di **DB1** (`source.prune_older_payloads`). Untuk pemulihan bencana DB2, `worker.py --rebuild` membaca arsip **DB1** lalu membangun ulang **DB2** tanpa memanggil HUBNET.
+1. **Data Masuk (Queue Control + Portless Worker):**
+   `api/etl.py` (`POST /runs`) hanya memvalidasi Bearer token dan menulis baris `'queued'` ke tabel `runs` di **DB2** (`db.enqueue_run` via `airline_etl_control`, tanpa kredensial HUBNET atau DB1). Container **`etl-worker`** (`worker.py --serve`, tanpa port inbound — atau sekali jalan lewat CLI `--month`) mengklaim antrean DB2 (`FOR UPDATE SKIP LOCKED`), **mengunci DB1 lebih dulu** (`source.recover_interrupted`), menarik & menormalkan JSON HUBNET **sekali di memori** (`ingest.py`), mengarsipkannya ke DB1 (`source.save_run`), lalu mengunci DB2 (`write.start_run`), menjalankan `checker/rules.py` dan `checker/reports.py` di memori, menerbitkan hasil atomik ke **DB2** (`write.publish`), dan memangkas payload bulan lama di **DB1** (`source.prune_older_payloads`). Untuk pemulihan bencana DB2, `worker.py --rebuild` membaca arsip **DB1** lalu membangun ulang **DB2** tanpa memanggil HUBNET.
 
 ```mermaid
 %%{init: {"flowchart": {"nodeSpacing": 20, "rankSpacing": 32, "curve": "stepAfter"}, "themeVariables": {"fontSize": "14px"}}}%%
