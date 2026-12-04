@@ -18,20 +18,22 @@ Layanan backend berbasis FastAPI + MySQL (`11` file inti di `backend/src/`) untu
 Alih-alih pipeline multi-hop atau polling daemon, sistem cukup memiliki **dua jalur utama** dengan batas impor satu arah:
 
 1. **Data Masuk (Single-Pass ETL):**
-   Cron, Task Scheduler, `simulation.py`, atau `api/etl.py` (`POST /runs`) menjalankan `worker.run()`. Worker mengambil lock DB2 (`write.recover_interrupted` + `write.start_run`), menarik & menormalkan JSON HUBNET **sekali di memori** (`ingest.py`), mengunci DB1 (`source.recover_interrupted` + `source.save_run`), menjalankan `checker/rules.py` dan `checker/reports.py` di memori, lalu menerbitkan hasil atomik ke **DB2** (`write.publish`) dan memangkas payload bulan lama di **DB1** (`source.prune_older_payloads`).
+   Cron, Task Scheduler, `simulation.py`, atau `api/etl.py` (`POST /runs`) menjalankan `worker.run()`. Worker **mengunci DB1 lebih dulu** (`source.recover_interrupted`), menarik & menormalkan JSON HUBNET **sekali di memori** (`ingest.py`), mengarsipkannya ke DB1 (`source.save_run`), lalu mengunci DB2 (`write.recover_interrupted` + `write.start_run`), menjalankan `checker/rules.py` dan `checker/reports.py` di memori, menerbitkan hasil atomik ke **DB2** (`write.publish`), dan memangkas payload bulan lama di **DB1** (`source.prune_older_payloads`). Untuk pemulihan bencana DB2, `worker.py --rebuild` membaca arsip **DB1** lalu membangun ulang **DB2** tanpa memanggil HUBNET.
 
 ```mermaid
 %%{init: {"flowchart": {"nodeSpacing": 20, "rankSpacing": 32, "curve": "stepAfter"}, "themeVariables": {"fontSize": "14px"}}}%%
 flowchart LR
     trg["Cron / worker.py<br/>atau POST :8001/runs"] --> ing["ingest.py<br/>fetch & normalize"]
-    ing --> src["store/source.py<br/>DB1 source_runs/records"]
+    ing --> src["store/source.py<br/>save_run & prune"] --> db1[("DB1<br/>airline_source")]
     ing --> chk["checker/<br/>rules.py -> reports.py"]
+    db1 -.->|"--rebuild (DR)"| chk
+    db1 -.->|"pemulihan DB2"| db2
     chk --> pub["store/write.py<br/>publish atomik"] --> db2[("DB2<br/>airline_dashboard")]
 
     classDef db fill:#0f294a,stroke:#0b0f19,stroke-width:2px,color:#f8fafc
     classDef svc fill:#f8fafc,stroke:#111827,stroke-width:1.5px,color:#0b0f19
     classDef core fill:#e0f2fe,stroke:#0369a1,stroke-width:1.5px,color:#0c4a6e
-    class db2 db
+    class db1,db2 db
     class trg,src svc
     class ing,chk,pub core
 ```

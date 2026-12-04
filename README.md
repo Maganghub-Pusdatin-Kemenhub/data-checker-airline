@@ -12,6 +12,7 @@ flowchart LR
     subgraph WRITE["Single-Pass ETL -> DB1 :3307 & DB2 :3308"]
         direction TB
         etl["etl-api :8001<br/>atau worker.py (Cron/CLI)"] ==>|"airline_ingest"| db1[("airline_source<br/>source_runs · source_records")]
+        db1 -.->|"DR / --rebuild via worker.py"| db2
         etl ==>|"airline_builder"| db2[("airline_dashboard<br/>runs · flights · summaries")]
     end
 
@@ -39,6 +40,7 @@ flowchart LR
     cron["Cron / Task Scheduler / CLI"] -->|"worker.py atau POST /runs"| etl["worker.py / etl-api :8001"]
     src["fake_hubnet :8100"] -->|"JSON bulanan (1x fetch)"| etl
     etl ==>|"simpan mentah"| db1[("DB1 :3307")]
+    db1 -.->|"DR / --rebuild (tanpa HUBNET)"| db2
     etl ==>|"evaluasi in-memory & publish atomik"| db2[("DB2 :3308")]
     ui["Browser :8080"] -->|"GET /api/*"| api["read-api :8000"]
     api -.->|"SELECT"| db2
