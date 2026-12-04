@@ -9,6 +9,7 @@ import pytest
 import mysql.connector
 
 from checker import reports, rules
+import ingest
 from store import db, read
 import worker
 
@@ -115,6 +116,20 @@ def test_real_dual_db_single_pass_publish_prune_and_isolation(monkeypatch, fligh
         worker.run(month, lambda: [{"id": "bad"}], source="hubnet", connect=connect, run_id=bad_id)
     assert read.run_status(run_id=bad_id)["status"] == "failed"
     assert read.overview("2026-08")["meta"]["run_id"] == second_id
+
+    # 7. Option B DB2 queue: db.enqueue_run inserts 'queued' and portless worker.run_queued_once completes it.
+    queued_id = str(uuid4())
+    queued = db.enqueue_run(month, queued_id, source="hubnet")
+    assert queued["status"] == "queued" and queued["running"] is True
+    assert read.run_status(run_id=queued_id)["running"] is True
+    with pytest.raises(db.WorkerBusy):
+        db.enqueue_run(month, str(uuid4()), source="hubnet")
+
+    monkeypatch.setattr(ingest, "fetch_month", lambda m: flight_records)
+    served = worker.run_queued_once(connect=connect)
+    assert served is not None and served["run_id"] == queued_id and served["status"] == "published"
+    assert worker.run_queued_once(connect=connect) is None
+    assert read.overview("2026-08")["meta"]["run_id"] == queued_id
 
 
 def test_read_pool_reuses_connection_and_preserves_utc(monkeypatch, scratch_mysql):

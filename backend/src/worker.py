@@ -5,6 +5,7 @@ import functools
 import json
 import logging
 import sys
+import time
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -215,6 +216,30 @@ def rebuild(
         db2.close()
 
 
+# Function to claim and execute the oldest queued DB2 run via DB1-first flow, because etl-api only queues runs
+def run_queued_once(*, connect: Callable[[str], Any] | None = None) -> dict[str, Any] | None:
+    connector = db.connect if connect is None else connect
+    db2 = connector("dashboard_writer")
+    db2_lock: str | None = None
+    try:
+        db2_lock = db.acquire_lock(db2)
+        write.recover_interrupted(db2)
+        queued = write.claim_next_queued(db2)
+    finally:
+        if db2_lock is not None:
+            db.release_lock(db2, db2_lock)
+        db2.close()
+
+    if queued is None:
+        return None
+
+    target_month = config.parse_month(queued["period_month"])
+    load_records = functools.partial(ingest.fetch_month, target_month.strftime("%Y-%m"))
+    return run(
+        target_month, load_records, source=str(queued["source"]), connect=connect, run_id=str(queued["run_id"]),
+    )
+
+
 # --- CLI HELPERS & ENTRYPOINT ---
 
 # Function to parse --month into a month-start date, because argparse needs ArgumentTypeError for clean CLI messages
@@ -233,13 +258,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--run-id", type=config.parse_run_id)
     parser.add_argument("--all-months", action="store_true", help="Rebuild seluruh bulan aktif terbaru di DB1.")
     parser.add_argument("--force", action="store_true", help="Paksa rebuild dengan run_id baru walau DB2 sudah punya run tersebut.")
+    parser.add_argument("--poll-seconds", type=float, default=2.0, help="Jeda polling antrean DB2 dalam detik untuk --serve.")
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--file", help="Ekspor lokal satu bulan yang sudah tersedia.")
     source.add_argument("--hubnet", action="store_true", help="Ambil satu bulan dari HUBNET_BASE_URL lewat HTTP.")
     source.add_argument("--rebuild", action="store_true", help="Bangun ulang DB2 dari arsip mentah DB1 tanpa memanggil HUBNET.")
+    source.add_argument("--serve", action="store_true", help="Jalankan worker antrean DB2 secara terus-menerus tanpa port.")
     args = parser.parse_args(argv)
 
-    if args.rebuild:
+    if args.poll_seconds <= 0:
+        parser.error("--poll-seconds harus lebih dari 0.")
+    if args.serve:
+        if args.month is not None or args.run_id is not None or args.all_months or args.force:
+            parser.error("--serve tidak menerima --month, --run-id, --all-months, atau --force.")
+    elif args.rebuild:
         if (args.month is None and not args.all_months) or (args.month is not None and args.all_months):
             parser.error("--rebuild mewajibkan tepat satu antara --month YYYY-MM atau --all-months.")
         if args.run_id is not None:
@@ -251,6 +283,22 @@ def main(argv: Sequence[str] | None = None) -> int:
             parser.error("--all-months dan --force hanya untuk mode --rebuild.")
 
     try:
+        if args.serve:
+            logger.info("Starting portless DB2 queue worker (poll=%.2fs).", args.poll_seconds)
+            while True:
+                try:
+                    outcome = run_queued_once()
+                except (db.WorkerBusy, mysql.connector.Error, OSError) as exc:
+                    logger.warning("Queue worker wait/retry (%s).", type(exc).__name__)
+                    time.sleep(args.poll_seconds)
+                    continue
+                except Exception as exc:
+                    logger.warning("Queue worker run failed (%s).", type(exc).__name__)
+                    time.sleep(args.poll_seconds)
+                    continue
+                if outcome is None:
+                    time.sleep(args.poll_seconds)
+
         if args.rebuild:
             rebuilt = rebuild(month=args.month, all_months=args.all_months, force=args.force)
             for item in rebuilt:
@@ -273,6 +321,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         result = run(target_month, load_records, source=source_name, run_id=args.run_id)
         print(f"Run: {UUID(result['run_id'])} status={result['status']}")
         return 0 if result["status"] in ("published", "superseded") else 1
+    except KeyboardInterrupt:
+        return 0
     except db.WorkerBusy:
         print("Worker lain masih berjalan.", file=sys.stderr)
         return 2

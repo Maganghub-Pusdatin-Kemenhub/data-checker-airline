@@ -56,6 +56,21 @@ def test_split_role_cannot_silently_fall_back_to_localhost(monkeypatch):
         db.connect("source")
 
 
+def test_etl_control_needs_no_source_or_writer_credentials(monkeypatch):
+    monkeypatch.setenv("DASHBOARD_DB_DATABASE", "dashboard")
+    monkeypatch.setenv("DASHBOARD_DB_CONTROL_USER", "airline_etl_control")
+    monkeypatch.setenv("DASHBOARD_DB_HOST", "dashboard-host")
+    monkeypatch.setenv("DASHBOARD_DB_PORT", "14322")
+    monkeypatch.delenv("SOURCE_DB_HOST", raising=False)
+    monkeypatch.delenv("SOURCE_DB_USER", raising=False)
+    monkeypatch.delenv("DASHBOARD_DB_WRITER_USER", raising=False)
+    monkeypatch.setattr(db.mysql.connector, "connect", lambda **kw: kw)
+    result = db.connect("etl_control")
+    assert result["host"] == "dashboard-host"
+    assert result["user"] == "airline_etl_control"
+    assert result["database"] == "dashboard"
+
+
 @pytest.mark.parametrize("bad_size", ["0", "33", "abc"])
 def test_invalid_dashboard_pool_size_raises_configuration_error(monkeypatch, bad_size):
     monkeypatch.setenv("DASHBOARD_DB_DATABASE", "dashboard")

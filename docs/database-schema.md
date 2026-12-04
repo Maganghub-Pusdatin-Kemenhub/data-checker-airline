@@ -70,7 +70,7 @@ Definisi SQL: [`backend/src/store/sql/split/db2_dashboard.sql`](../backend/src/s
 | `run_id` | `cd593ff2-c783-...` | Primary key UUID yang sama dengan `source_runs.run_id` di DB1. |
 | `period_month` | `2026-08-01` | Bulan laporan (selalu tanggal `01`). |
 | `source` | `hubnet` | Asal sumber data (`hubnet` / `file`). |
-| `status` | `published` | Siklus hidup publikasi: `running`, `published` (aktif di dashboard), `superseded` (tergantikan run baru), atau `failed`. |
+| `status` | `published` | Siklus hidup publikasi: `queued` (antrean dari `etl-api`), `running`, `published` (aktif di dashboard), `superseded` (tergantikan run baru), atau `failed`. |
 | `started_at` | `2026-11-26 03:54:00.754830` | Waktu mulai (UTC). |
 | `finished_at` | `2026-11-26 03:56:12.104727` | Waktu selesai (UTC; `NULL` saat `running`). |
 | `published_at` | `2026-11-26 03:56:12.104727` | Waktu mulai tampil di dashboard (UTC; `NULL` jika belum/gagal terbit). |

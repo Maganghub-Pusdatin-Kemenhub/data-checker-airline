@@ -1,7 +1,5 @@
-import functools
 import logging
 import secrets
-import threading
 from typing import Any
 from uuid import UUID
 
@@ -10,9 +8,7 @@ from fastapi.responses import JSONResponse
 import mysql.connector
 
 import config
-import ingest
 from store import db, read
-import worker
 
 # --- APP & ERROR HANDLERS ---
 
@@ -49,7 +45,7 @@ def _authenticate(authorization: str | None) -> None:
         raise HTTPException(status_code=401, detail="Autentikasi ditolak.", headers={"WWW-Authenticate": "Bearer"})
 
 
-# Function to launch one background ETL run on its own DB connections and signal 202/409 immediately
+# Function to enqueue one ETL run into DB2 without holding HUBNET or DB1 credentials, returning 202/200/409
 @app.post("/runs")
 def start_run(month: str, run_id: UUID, authorization: str | None = Header(default=None)) -> JSONResponse:
     _authenticate(authorization)
@@ -58,45 +54,11 @@ def start_run(month: str, run_id: UUID, authorization: str | None = Header(defau
     except ValueError as exc:
         raise HTTPException(status_code=422, detail="Gunakan bulan YYYY-MM, misalnya 2026-08.") from exc
 
-    canonical_id = str(run_id)
-    month_text = month_date.strftime("%Y-%m")
-    ready = threading.Event()
-    slot: dict[str, Any] = {}
+    try:
+        status = db.enqueue_run(month_date, str(run_id), source="hubnet")
+    except (db.WorkerBusy, db.RunConflict) as exc:
+        raise HTTPException(status_code=409, detail="Run sedang berlangsung atau run_id tidak cocok.") from exc
 
-    def on_started(status: dict[str, Any]) -> None:
-        slot["status"] = status
-        ready.set()
-
-    load_records = functools.partial(ingest.fetch_month, month_text)
-
-    def execute_run() -> None:
-        try:
-            outcome = worker.run(
-                month_date, load_records, source="hubnet", run_id=canonical_id, on_started=on_started,
-            )
-            if not ready.is_set():
-                slot["status"] = outcome
-        except BaseException as exc:
-            if not ready.is_set():
-                slot["error"] = exc
-            else:
-                logger.exception("Background ETL run %s failed.", canonical_id)
-        finally:
-            ready.set()
-
-    threading.Thread(target=execute_run, name=f"etl-{canonical_id}", daemon=True).start()
-    if not ready.wait(timeout=15.0):
-        raise HTTPException(status_code=504, detail=f"Worker belum mengonfirmasi run; periksa run_id {canonical_id}.")
-
-    err = slot.get("error")
-    if isinstance(err, (db.WorkerBusy, db.RunConflict)):
-        raise HTTPException(status_code=409, detail="Run sedang berlangsung atau run_id tidak cocok.")
-    if isinstance(err, (mysql.connector.Error, db.DatabaseConfigurationError)):
-        raise HTTPException(status_code=503, detail="Layanan data sedang tidak tersedia.")
-    if err is not None:
-        raise HTTPException(status_code=503, detail="Gagal memulai pemeriksaan.")
-
-    status = slot["status"]
     return JSONResponse(status_code=202 if status["running"] else 200, content=status)
 
 

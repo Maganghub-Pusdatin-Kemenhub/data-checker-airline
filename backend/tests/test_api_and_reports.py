@@ -7,7 +7,6 @@ import config
 import httpx
 import pytest
 from store import db, read
-import worker
 from fastapi.testclient import TestClient
 
 
@@ -272,9 +271,7 @@ def test_manual_proxy_rejects_mismatched_etl_receipt(client, monkeypatch):
     assert response.status_code == 502
 
 
-def test_etl_api_routes_auth_thread_event_and_readonly_status(monkeypatch, caplog):
-    import threading
-
+def test_etl_api_routes_auth_enqueue_and_readonly_status(monkeypatch):
     etl_module = importlib.import_module("api.etl")
     monkeypatch.setattr(config, "ETL_CONTROL_TOKEN", "etl-secret")
     run_id = "00000000-0000-4000-8000-000000000021"
@@ -292,32 +289,22 @@ def test_etl_api_routes_auth_thread_event_and_readonly_status(monkeypatch, caplo
         assert etl_client.get(f"/runs/{run_id}", headers=headers).status_code == 503
         monkeypatch.setattr(config, "ETL_CONTROL_TOKEN", "etl-secret")
 
-        logged = threading.Event()
-        orig_exception = etl_module.logger.exception
+        queued_calls = []
 
-        def record_exception(*args, **kwargs):
-            orig_exception(*args, **kwargs)
-            logged.set()
+        def fake_enqueue(month, rid, source="hubnet"):
+            queued_calls.append((month, rid, source))
+            return {
+                "run_id": rid, "month": month.strftime("%Y-%m"), "status": "queued",
+                "running": True, "pct": 0, "fase": "Menunggu worker", "error": None, "result_available": False,
+            }
 
-        monkeypatch.setattr(etl_module.logger, "exception", record_exception)
+        monkeypatch.setattr(db, "enqueue_run", fake_enqueue)
+        resp = etl_client.post("/runs", params={"month": "2026-08", "run_id": run_id}, headers=headers)
+        assert resp.status_code == 202
+        assert resp.json()["status"] == "queued"
+        assert queued_calls == [(date(2026, 8, 1), run_id, "hubnet")]
 
-        def started_then_fail(month, load_records, source="file", connect=None, run_id=None, on_started=None):
-            if on_started:
-                on_started({
-                    "run_id": run_id, "month": month.strftime("%Y-%m"), "status": "running",
-                    "running": True, "pct": 5, "fase": "Memulai pemeriksaan", "error": None,
-                })
-            raise RuntimeError("boom after 202")
-
-        monkeypatch.setattr(worker, "run", started_then_fail)
-        with caplog.at_level("ERROR"):
-            resp = etl_client.post("/runs", params={"month": "2026-08", "run_id": run_id}, headers=headers)
-            assert resp.status_code == 202
-            assert resp.json()["run_id"] == run_id
-            assert logged.wait(timeout=2.0)
-            assert "Background ETL run" in caplog.text
-
-        monkeypatch.setattr(worker, "run", lambda *a, **kw: {
+        monkeypatch.setattr(db, "enqueue_run", lambda *a, **kw: {
             "run_id": run_id, "month": "2026-08", "status": "published",
             "running": False, "pct": 100, "fase": "Selesai", "error": None, "result_available": True,
         })
@@ -325,10 +312,10 @@ def test_etl_api_routes_auth_thread_event_and_readonly_status(monkeypatch, caplo
         assert done_resp.status_code == 200
         assert done_resp.json()["status"] == "published"
 
-        def busy_worker(*args, **kwargs):
+        def busy_queue(*args, **kwargs):
             raise db.WorkerBusy("busy")
 
-        monkeypatch.setattr(worker, "run", busy_worker)
+        monkeypatch.setattr(db, "enqueue_run", busy_queue)
         assert etl_client.post("/runs", params={"month": "2026-08", "run_id": run_id}, headers=headers).status_code == 409
 
         monkeypatch.setattr(read, "run_status", lambda month=None, run_id=None: {

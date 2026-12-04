@@ -12,6 +12,5 @@ FROM base AS runtime
 WORKDIR /app
 COPY --from=dependencies /opt/airline /opt/airline
 ENV PATH="/opt/airline/bin:$PATH"
-RUN mkdir -p /app/backend/results && chown 10001:10001 /app/backend/results
 COPY backend/src ./backend/src
 USER 10001:10001

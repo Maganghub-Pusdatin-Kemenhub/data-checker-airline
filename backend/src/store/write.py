@@ -34,6 +34,18 @@ def start_run(conn: Any, run_id: str, month: date, source: str) -> dict[str, Any
         ex_id, ex_month, ex_source, ex_status, ex_phase, ex_pct, ex_error, deleted_at = existing[0]
         if ex_month != month or ex_source != source:
             raise db.RunConflict("run_id sudah dipakai untuk bulan atau sumber lain.")
+        if ex_status == "queued":
+            db.execute(
+                conn,
+                "UPDATE runs SET status='running', started_at=UTC_TIMESTAMP(6), phase='Memulai pemeriksaan', progress_pct=5 "
+                "WHERE run_id=%s AND status='queued'",
+                (run_id,),
+            )
+            conn.commit()
+            return {
+                "run_id": ex_id, "month": ex_month.strftime("%Y-%m"), "status": "running",
+                "running": True, "pct": 5, "fase": "Memulai pemeriksaan", "error": None, "result_available": False,
+            }
         return {
             "run_id": ex_id, "month": ex_month.strftime("%Y-%m"), "status": ex_status,
             "running": ex_status == "running", "pct": int(ex_pct), "fase": ex_phase, "error": ex_error,
@@ -53,6 +65,20 @@ def start_run(conn: Any, run_id: str, month: date, source: str) -> dict[str, Any
         "running": True, "pct": 5, "fase": "Memulai pemeriksaan", "error": None,
         "result_available": False,
     }
+
+
+# Function to claim the oldest queued run from DB2 under worker_lock using SKIP LOCKED, because portless workers pull jobs from DB2
+def claim_next_queued(conn: Any) -> dict[str, Any] | None:
+    db.assert_lock(conn)
+    rows = db.execute(
+        conn,
+        "SELECT run_id, period_month, source FROM runs "
+        "WHERE status='queued' ORDER BY started_at ASC, run_id ASC LIMIT 1 FOR UPDATE SKIP LOCKED",
+    )
+    if not rows:
+        return None
+    queued_id, period_month, source = rows[0]
+    return {"run_id": queued_id, "period_month": period_month, "source": source}
 
 
 # Function to update phase and percent on an active DB2 run, because UI status polls live progress

@@ -1,0 +1,7 @@
+FROM nginx:1.27-alpine
+
+ENV READ_API_UPSTREAM=http://read-api:8000
+
+COPY frontend/*.html /usr/share/nginx/html/
+COPY frontend/assets /usr/share/nginx/html/assets
+COPY docker/frontend.nginx.conf.template /etc/nginx/templates/default.conf.template

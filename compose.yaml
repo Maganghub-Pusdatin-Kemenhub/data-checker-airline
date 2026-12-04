@@ -19,6 +19,10 @@ x-db2-reader: &db2-reader
   DASHBOARD_DB_USER: airline_dashboard_reader
   DASHBOARD_DB_PASSWORD: demo-dashboard-reader
 
+x-db2-control: &db2-control
+  DASHBOARD_DB_CONTROL_USER: airline_etl_control
+  DASHBOARD_DB_CONTROL_PASSWORD: demo-etl-control
+
 x-etl-worker: &etl-worker
   SOURCE_DB_USER: airline_ingest
   SOURCE_DB_PASSWORD: demo-source-ingest
@@ -112,7 +116,6 @@ services:
         read_only: true
         bind:
           create_host_path: false
-      - etl-results:/app/backend/results
     healthcheck:
       <<: *app-health
       test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8100/', timeout=3).close()"]
@@ -121,7 +124,21 @@ services:
     <<: *runtime
     command: ["python", "-m", "uvicorn", "api.etl:app", "--app-dir", "backend/src", "--host", "0.0.0.0", "--port", "8001"]
     environment:
-      <<: [*db1-connection, *db2-connection, *db2-reader, *etl-worker, *etl]
+      <<: [*db2-connection, *db2-reader, *db2-control, *etl]
+    depends_on:
+      db2:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8001:8001"
+    healthcheck:
+      <<: *app-health
+      test: ["CMD", "python", "-c", "from socket import create_connection; create_connection(('127.0.0.1', 8001), 3).close()"]
+
+  etl-worker:
+    <<: *runtime
+    command: ["python", "backend/src/worker.py", "--serve"]
+    environment:
+      <<: [*db1-connection, *db2-connection, *etl-worker]
     depends_on:
       db1:
         condition: service_healthy
@@ -129,11 +146,6 @@ services:
         condition: service_healthy
       fake-hubnet:
         condition: service_healthy
-    volumes:
-      - etl-results:/app/backend/results
-    healthcheck:
-      <<: *app-health
-      test: ["CMD", "python", "-c", "from socket import create_connection; create_connection(('127.0.0.1', 8001), 3).close()"]
 
   read-api:
     <<: *runtime
@@ -155,15 +167,19 @@ services:
       test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/api/months', timeout=3).close()"]
 
   frontend:
-    <<: *runtime
-    command: ["python", "-m", "http.server", "8080", "--bind", "0.0.0.0", "--directory", "frontend"]
-    volumes:
-      - ./frontend:/app/frontend:ro
+    build:
+      context: .
+      dockerfile: Dockerfile.frontend
+    environment:
+      READ_API_UPSTREAM: http://read-api:8000
+    depends_on:
+      read-api:
+        condition: service_healthy
     ports:
-      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:8080:80"
     healthcheck:
       <<: *app-health
-      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8080/', timeout=3).close()"]
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:80/ >/dev/null 2>&1 || exit 1"]
 
 configs:
   db1-roles:
@@ -175,11 +191,12 @@ configs:
   db2-roles:
     content: |
       CREATE USER 'airline_dashboard_reader'@'%' IDENTIFIED BY 'demo-dashboard-reader';
+      CREATE USER 'airline_etl_control'@'%' IDENTIFIED BY 'demo-etl-control';
       CREATE USER 'airline_builder'@'%' IDENTIFIED BY 'demo-dashboard-builder';
       GRANT SELECT ON airline_dashboard.* TO 'airline_dashboard_reader'@'%';
+      GRANT SELECT, INSERT ON airline_dashboard.runs TO 'airline_etl_control'@'%';
       GRANT SELECT, INSERT, UPDATE, DELETE ON airline_dashboard.* TO 'airline_builder'@'%';
 
 volumes:
   db1-data:
   db2-data:
-  etl-results:

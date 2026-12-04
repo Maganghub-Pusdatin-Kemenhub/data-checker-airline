@@ -4,7 +4,7 @@ import argparse
 from datetime import date
 import hashlib
 import json
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock
 from uuid import UUID
 
 import mysql.connector
@@ -428,7 +428,56 @@ def test_worker_main_rebuild_cli_flags_and_dispatch(monkeypatch, capsys):
         ["--rebuild", "--month", "2026-08", "--all-months"],
         ["--rebuild", "--month", "2026-08", "--run-id", "00000000-0000-4000-8000-000000000041"],
         ["--hubnet", "--month", "2026-08", "--force"],
+        ["--serve", "--month", "2026-08"],
+        ["--serve", "--poll-seconds", "0"],
         ["--hubnet"],
     ):
         with pytest.raises(SystemExit):
             worker.main(bad_args)
+
+
+def test_write_start_run_promotes_queued_and_claim_next_queued(monkeypatch):
+    conn = MagicMock()
+    cursor = MagicMock()
+    conn.cursor.return_value.__enter__.return_value = cursor
+    monkeypatch.setattr(db, "assert_lock", lambda c: None)
+
+    run_id = "00000000-0000-4000-8000-000000000077"
+    cursor.fetchall.return_value = [
+        (run_id, date(2026, 8, 1), "hubnet", "queued", "Menunggu worker", 0, None, None),
+    ]
+    promoted = write.start_run(conn, run_id, date(2026, 8, 1), "hubnet")
+    assert promoted["status"] == "running" and promoted["running"] is True and promoted["pct"] == 5
+    assert "status='running'" in cursor.execute.call_args_list[-1].args[0]
+
+    cursor.fetchall.return_value = []
+    assert write.claim_next_queued(conn) is None
+
+    cursor.fetchall.return_value = [(run_id, date(2026, 8, 1), "hubnet")]
+    claimed = write.claim_next_queued(conn)
+    assert claimed == {"run_id": run_id, "period_month": date(2026, 8, 1), "source": "hubnet"}
+    assert "FOR UPDATE SKIP LOCKED" in cursor.execute.call_args_list[-1].args[0]
+
+
+def test_worker_run_queued_once_claims_and_runs(monkeypatch):
+    queued_id = "00000000-0000-4000-8000-000000000088"
+    events = []
+    monkeypatch.setattr(db, "acquire_lock", lambda c: "lock-1")
+    monkeypatch.setattr(db, "release_lock", lambda c, n: None)
+    monkeypatch.setattr(write, "recover_interrupted", lambda c: 0)
+    monkeypatch.setattr(
+        write, "claim_next_queued",
+        lambda c: {"run_id": queued_id, "period_month": date(2026, 8, 1), "source": "hubnet"},
+    )
+    monkeypatch.setattr(ingest, "fetch_month", lambda m: [{"id": "1"}])
+    monkeypatch.setattr(
+        worker, "run",
+        lambda month, loader, source="file", connect=None, run_id=None: (
+            events.append((month, source, run_id, loader()))
+            or {"run_id": run_id, "status": "published"}
+        ),
+    )
+
+    out = worker.run_queued_once(connect=lambda role: MagicMock())
+    assert out == {"run_id": queued_id, "status": "published"}
+    assert events == [(date(2026, 8, 1), "hubnet", queued_id, [{"id": "1"}])]

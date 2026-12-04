@@ -228,6 +228,10 @@ print("\n".join(config.FRONTEND_ORIGINS))
         -LogPrefix "etl-api"
     Wait-ForHttp -Process $etl -Url "http://127.0.0.1:$EtlPort/docs" -Name "ETL API service"
 
+    $etlWorker = Start-LocalProcess -Name "ETL queue worker (portless)" `
+        -Arguments @("backend/src/worker.py", "--serve") `
+        -LogPrefix "etl-worker"
+
     $api = Start-LocalProcess -Name "read API" `
         -Arguments @("-m", "uvicorn", "api.app:app", "--app-dir", "backend/src", "--host", "127.0.0.1", "--port", "8000") `
         -LogPrefix "read-api"

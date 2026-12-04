@@ -13,7 +13,7 @@ Keputusan untuk rancangan target ada pada tabel berikut.
 | Bagian | Rancangan target |
 | --- | --- |
 | Aktor | Pembaca dashboard meninjau hasil. Operator sistem menjalankan worker/pemicu dan mengelola jadwal. Hak akses pengguna dashboard belum ditentukan. |
-| Pemicu & Single-Pass | Cron / Task Scheduler menjalankan `worker.py --month YYYY-MM --hubnet` langsung, atau memanggil `POST /runs` bertoken ke `etl-api` (`api/etl.py :8001`) yang mengeksekusi `worker.run()` di daemon thread. |
+| Pemicu & Single-Pass | `etl-api` (`api/etl.py :8001`, hanya `airline_etl_control` DB2 `runs`) mengantrekan status `'queued'` ke DB2; container portless `etl-worker` (`worker.py --serve`) mengklaim antrean atau Cron menjalankan `worker.py --month YYYY-MM --hubnet` langsung. |
 | Pemisahan baca vs tulis | `worker.py` menulis arsip mentah ke **DB1 (`airline_source`)**, mengevaluasi `checker/` di memori, dan publish atomik ke **DB2 (`airline_dashboard`)**. `read-api` (`api/app.py`) hanya membaca DB2 memakai `airline_dashboard_reader` (`SELECT` saja) dan tidak pernah mengimpor `worker` atau `ingest`. |
 | Penyaji halaman | Server berkas statis terpisah mengirim `frontend/`. API baca hanya menyajikan JSON. |
 | Penyimpanan | DB1 menyimpan `source_runs` dan `source_records` (payload bulan lama dipangkas setelah DB2 publish sukses, metadata `source_runs` tetap ada). DB2 menyimpan `runs`, `flights`, dan `summaries`. Publikasi baru mengganti payload lama pada bulan yang sama di DB2 secara atomik. |
@@ -22,8 +22,8 @@ Tujuan penerapan adalah menjalankan ETL otomatis tanpa polling berantai, memuat 
 
 | Status | Bagian | Kondisi saat ini | Perlu diperiksa / diputuskan |
 | --- | --- | --- | --- |
-| Sudah ada | Worker single-pass (`worker.py`) | CLI `--month YYYY-MM [--run-id UUID] (--hubnet \| --file)` memegang `worker_lock` DB1 lalu DB2, memulihkan run yatim (`InterruptedRun`), fetch+normalize 1x, simpan ke DB1, cek `checker/` in-memory, publish atomik ke DB2, lalu pangkas payload lama DB1. | Adapter HUBNET (`ingest.py`) perlu diverifikasi terhadap endpoint, auth, dan payload HUBNET asli. |
-| Sudah ada | Layanan pemicu ETL (`etl-api`) | FastAPI (`api/etl.py :8001`) dengan Bearer `ETL_CONTROL_TOKEN`: `POST /runs` menjalankan `worker.run()` di daemon thread dengan sinkronisasi `threading.Event` (mengembalikan `202`, `200`, `409`, `503`, `504`) dan `GET /runs/{run_id}` membaca status DB2. | Penjadwal produksi (Cron host vs container `etl-worker`) ditetapkan oleh operator server. |
+| Sudah ada | Worker single-pass (`worker.py`) | CLI `--serve` (portless queue daemon), `--month YYYY-MM [--run-id UUID] (--hubnet \| --file)`, atau `--rebuild` memegang `worker_lock` DB1 lalu DB2, memulihkan run yatim (`InterruptedRun`), fetch+normalize 1x, simpan ke DB1, cek `checker/` in-memory, publish atomik ke DB2, lalu pangkas payload lama DB1. | Adapter HUBNET (`ingest.py`) perlu diverifikasi terhadap endpoint, auth, dan payload HUBNET asli. |
+| Sudah ada | Layanan pemicu ETL (`etl-api`) | FastAPI (`api/etl.py :8001`) dengan Bearer `ETL_CONTROL_TOKEN`: `POST /runs` mencatat baris `'queued'` ke DB2 (`db.enqueue_run`, mengembalikan `202`, `200`, `409`, `503`) dan `GET /runs/{run_id}` membaca status DB2. Tidak memegang kredensial HUBNET maupun DB1. | Penjadwal produksi (Cron host vs `etl-worker --serve`) ditetapkan oleh operator server. |
 | Sudah ada | API baca (`read-api`) | FastAPI (`api/app.py :8000`) *strictly read-only* pada DB2 melalui `store/read.py`. Hanya meneruskan `POST /api/runs` ke `etl-api :8001` saat `SIMULATION_MODE=true`. | Batas jaringan, CORS produksi, dan terminasi TLS belum ditetapkan. |
 | Sudah ada | Penyaji halaman | Server berkas statis terpisah mengirim `frontend/` (`:8080` pada `compose.yaml` dan `start-local.ps1`). | Hosting statis / reverse proxy produksi belum ditetapkan. |
 | Sudah ada | Skema Split 2-DB | `store/sql/split/db1_source.sql` (2 tabel) dan `db2_dashboard.sql` (3 tabel), total 5 tabel dengan akun DB berhak minimum per peran. | Host, penyimpanan persisten, backup terenkripsi, dan retensi data jangka panjang pada server produksi. |
@@ -71,8 +71,8 @@ flowchart TB
     subgraph boundary["Software System: Data Checker Airline (Split 2-DB Single-Pass)"]
         direction TB
         scheduler["Container: Penjadwal simulasi<br/>simulation.ps1 / simulation.py<br/>Task Scheduler 5 menit (lokal)"]
-        etl["Container: Layanan pemicu ETL<br/>api/etl.py · :8001<br/>Bearer token & thread worker"]
-        worker["Container: Worker single-pass<br/>worker.py (CLI / Thread)<br/>Fetch, simpan DB1, cek & publish DB2"]
+        etl["Container: Layanan pemicu ETL<br/>api/etl.py · :8001<br/>Bearer token & antre DB2 (tanpa HUBNET/DB1)"]
+        worker["Container: Worker single-pass (tanpa port)<br/>worker.py --serve / CLI<br/>Klaim antrean, DB1, cek & publish DB2"]
         db1[("DB1 airline_source<br/>MySQL 8.4 · :3307<br/>source_runs · source_records")]
         db2[("DB2 airline_dashboard<br/>MySQL 8.4 · :3308<br/>runs · flights · summaries")]
 
@@ -84,7 +84,8 @@ flowchart TB
     operator -->|"CLI --month YYYY-MM"| worker
     scheduler -->|"Panggil worker bulanan"| worker
     operator -->|"POST / GET Bearer"| etl
-    etl -->|"worker.run() in-process"| worker
+    etl -->|"airline_etl_control (enqueue queued DB2)"| db2
+    db2 -.->|"FOR UPDATE SKIP LOCKED"| worker
     worker -->|"HTTP bulanan (1x fetch)"| hubnet
     worker -->|"airline_ingest (RW)"| db1
     db1 -.->|"--rebuild (RO DB1, DR)"| worker
@@ -105,7 +106,7 @@ flowchart TB
 | Dashboard | JavaScript browser (`frontend/assets/js/app.js`) meminta katalog bulan, overview, ringkasan, temuan, dan detail. | Menyimpan `month` dan `run_id` aktif di sisi browser. Tidak menyentuh MySQL, HUBNET, atau layanan pemicu secara langsung. |
 | Penyaji halaman | Server statis (`python -m http.server` atau Nginx reverse proxy) mengirim isi `frontend/` di port `8080`. | Tidak terhubung ke database. |
 | API baca (`read-api`) | Uvicorn menjalankan `api.app:app` di port `8000`. Strictly read-only untuk rute JSON (`GET /api/*`) plus proxy `POST /api/runs` saat `SIMULATION_MODE=true`. | Membaca DB2 lewat akun `airline_dashboard_reader` (`SELECT` saja); tidak memiliki kredensial write. |
-| Layanan pemicu (`etl-api`) | Uvicorn menjalankan `api.etl:app` di port `8001` (internal). Memeriksa Bearer `ETL_CONTROL_TOKEN`, menjalankan `worker.run()` di daemon thread, dan menyediakan `GET /runs/{run_id}`. | Menulis DB1 (`airline_ingest`) & DB2 (`airline_builder`) via `worker.run()`; membaca status DB2 via `store/read.py`. |
+| Layanan pemicu (`etl-api`) | Uvicorn menjalankan `api.etl:app` di port `8001` (internal). Memeriksa Bearer `ETL_CONTROL_TOKEN`, mengantrekan status `'queued'` ke DB2 (`db.enqueue_run`), dan menyediakan `GET /runs/{run_id}`. | Hanya memegang kredensial DB2 terbatas (`airline_etl_control` pada `runs` + `airline_dashboard_reader`); **tidak memegang kredensial HUBNET maupun DB1**. |
 | Worker single-pass (`worker.py`) | `backend/src/worker.py --month YYYY-MM [--hubnet \| --file]` atau `--rebuild (--month YYYY-MM \| --all-months) [--force]`. | Menarik HUBNET via HTTP, mengarsip ke DB1 (`airline_ingest`), mengevaluasi `checker/`, lalu publish atomik ke DB2 (`airline_builder`) serta memulihkan DB2 dari DB1 tanpa HUBNET. |
 | DB1 (`airline_source`) | Server MySQL 8.4 (`:3307`) menyimpan `source_runs` dan payload JSON mentah di `source_records`. | Didefinisikan oleh [`backend/src/store/sql/split/db1_source.sql`](../backend/src/store/sql/split/db1_source.sql). |
 | DB2 (`airline_dashboard`) | Server MySQL 8.4 (`:3308`) menyimpan `runs`, `flights`, dan `summaries`. | Didefinisikan oleh [`backend/src/store/sql/split/db2_dashboard.sql`](../backend/src/store/sql/split/db2_dashboard.sql). |
@@ -347,7 +348,7 @@ Split 2-DB single-pass menangani kondisi gagal secara deterministik tanpa state 
 | Worker menerbitkan versi baru saat pengguna membaca | Pasangan `month` + `run_id` menjaga tampilan konsisten sampai payload lama dihapus saat commit baru; request terhadap payload terhapus menerima HTTP `410` (`ReplacedReport`). |
 | Belum ada hasil untuk bulan tertentu | API mengembalikan status `404` (`MissingReport`); UI tidak memakai file JSON statis atau angka contoh. |
 
-Konsistensi perilaku dan aturan pemeriksaan diuji melalui unit test `pytest backend/tests`, gate byte-identity [`verification/golden_lock.py`](../verification/golden_lock.py), gate AST batas paket [`verification/check_store_boundary.py`](../verification/check_store_boundary.py), static type-check `pyright`, serta uji integrasi MySQL nyata pada Split 2-DB di `backend/tests/test_split_db_mysql.py`.
+Konsistensi perilaku dan aturan pemeriksaan diuji melalui unit test `pytest backend/tests`, batas impor paket di `backend/tests/test_store_boundary.py`, lint `ruff`, static type-check `pyright`, serta uji integrasi MySQL nyata pada Split 2-DB di `backend/tests/test_split_db_mysql.py`.
 
 ## 9. Hal yang belum diputuskan untuk produksi
 
@@ -365,4 +366,4 @@ Konsistensi perilaku dan aturan pemeriksaan diuji melalui unit test `pytest back
 | --- | --- | --- |
 | Ingest, evaluasi & publish | Cron / Task Scheduler / `etl-api :8001` → `worker.py` → `fake_hubnet :8100` → DB1 (`source_runs`, `source_records`) → `checker/` in-memory → DB2 (`runs`, `flights`, `summaries`). | Penjadwal produksi (`compose.prod.yaml`) → `worker.py` / `etl-api` → **HUBNET asli** → DB1 → `checker/` → DB2. |
 | Penyajian & API baca | Server statis (`frontend/ :8080`) + `read-api` (`api/app.py :8000`) membaca DB2 via `store/read.py` (strictly read-only). | Reverse proxy + TLS ke `frontend/` dan `read-api` dengan batas jaringan privat terpasang. |
-| Kemasan & pengujian | `compose.yaml`, `compose.prod.yaml`, `start-windows.ps1`, `pytest backend/tests`, `golden_lock.py --check`, `check_store_boundary.py`, `pyright`, dan uji MySQL nyata (`test_split_db_mysql.py`). | Tambahkan uji beban serentak target `< 10` detik pada infrastruktur target. |
+| Kemasan & pengujian | `compose.yaml`, `compose.prod.yaml`, `start-windows.ps1`, `pytest backend/tests`, `test_store_boundary.py`, `ruff`, `pyright`, dan uji MySQL nyata (`test_split_db_mysql.py`). | Tambahkan uji beban serentak target `< 10` detik pada infrastruktur target. |
