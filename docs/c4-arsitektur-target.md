@@ -22,7 +22,7 @@ Tujuan penerapan adalah menjalankan ETL otomatis tanpa polling berantai, memuat 
 
 | Status | Bagian | Kondisi saat ini | Perlu diperiksa / diputuskan |
 | --- | --- | --- | --- |
-| Sudah ada | Worker single-pass (`worker.py`) | CLI `--month YYYY-MM [--run-id UUID] (--hubnet \| --file)` memegang `worker_lock` DB2 & DB1, memulihkan run yatim (`InterruptedRun`), fetch+normalize 1x, simpan ke DB1, cek `checker/` in-memory, publish atomik ke DB2, lalu pangkas payload lama DB1. | Adapter HUBNET (`ingest.py`) perlu diverifikasi terhadap endpoint, auth, dan payload HUBNET asli. |
+| Sudah ada | Worker single-pass (`worker.py`) | CLI `--month YYYY-MM [--run-id UUID] (--hubnet \| --file)` memegang `worker_lock` DB1 lalu DB2, memulihkan run yatim (`InterruptedRun`), fetch+normalize 1x, simpan ke DB1, cek `checker/` in-memory, publish atomik ke DB2, lalu pangkas payload lama DB1. | Adapter HUBNET (`ingest.py`) perlu diverifikasi terhadap endpoint, auth, dan payload HUBNET asli. |
 | Sudah ada | Layanan pemicu ETL (`etl-api`) | FastAPI (`api/etl.py :8001`) dengan Bearer `ETL_CONTROL_TOKEN`: `POST /runs` menjalankan `worker.run()` di daemon thread dengan sinkronisasi `threading.Event` (mengembalikan `202`, `200`, `409`, `503`, `504`) dan `GET /runs/{run_id}` membaca status DB2. | Penjadwal produksi (Cron host vs container `etl-worker`) ditetapkan oleh operator server. |
 | Sudah ada | API baca (`read-api`) | FastAPI (`api/app.py :8000`) *strictly read-only* pada DB2 melalui `store/read.py`. Hanya meneruskan `POST /api/runs` ke `etl-api :8001` saat `SIMULATION_MODE=true`. | Batas jaringan, CORS produksi, dan terminasi TLS belum ditetapkan. |
 | Sudah ada | Penyaji halaman | Server berkas statis terpisah mengirim `frontend/` (`:8080` pada `compose.yaml` dan `start-local.ps1`). | Hosting statis / reverse proxy produksi belum ditetapkan. |
@@ -88,6 +88,7 @@ flowchart TB
     worker -->|"HTTP bulanan (1x fetch)"| hubnet
     worker -->|"airline_ingest (RW)"| db1
     db1 -.->|"--rebuild (RO DB1, DR)"| worker
+    db1 -.->|"DR / sumber rebuild DB2 (via worker.py --rebuild)"| db2
     worker -->|"airline_builder (RW)"| db2
 
     reader -->|"Buka halaman & filter"| dashboard
@@ -135,7 +136,7 @@ flowchart TB
 
     subgraph wrk["Single-Pass Worker | worker.py"]
         direction TB
-        w_ctrl["Component: Orkestrator worker<br/>worker.py::run<br/>Lock DB2/DB1, recover InterruptedRun & fase progres"]
+        w_ctrl["Component: Orkestrator worker<br/>worker.py::run<br/>Lock DB1 -> DB2, recover InterruptedRun & fase progres"]
         w_ing["Component: Fetch & normalizer<br/>ingest.py::fetch_month, normalize, check_ready<br/>Permintaan HTTP & normalisasi skema 1x di memori"]
         w_src["Component: Penyimpan DB1<br/>store/source.py<br/>recover_interrupted, save_run & prune_older_payloads"]
         w_rul["Component: Pemeriksa aturan<br/>checker/rules.py<br/>Kelengkapan, format, ISO2 & duplikat"]
@@ -144,17 +145,18 @@ flowchart TB
     end
 
     trg -->|"Mulai run bulan + run_id"| w_ctrl
-    w_ctrl -->|"Lock DB2 & start_run"| w_pub
     w_ctrl -->|"Fetch & normalisasi 1x"| w_ing
     w_ing -->|"HTTP POST bulanan"| hubnet
-    w_ctrl -->|"Arsip mentah DB1"| w_src
+    w_ctrl -->|"Stage 1: Lock DB1 & arsip mentah"| w_src
     w_src -->|"INSERT source_runs + source_records"| db1
     db1 -.->|"--rebuild: list_latest_completed & load_records"| w_src
+    db1 -.->|"DR / sumber rebuild DB2 (via worker.py --rebuild)"| db2
+    w_ctrl -->|"Stage 2: Lock DB2 & start_run"| w_pub
     w_ing -->|"DataFrame siap periksa"| w_rul
     w_rul -->|"CheckedRows"| w_rep
     w_rep -->|"Payloads flights & summaries"| w_pub
     w_pub -->|"Transaksi penggantian atomik DB2"| db2
-    w_ctrl -->|"Setelah DB2 publish"| w_src
+    w_ctrl -->|"Stage 3: Setelah DB2 publish"| w_src
 ```
 
 ### Kode saat ini (`11` file inti `backend/src/`) dan peran komponen
