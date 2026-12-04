@@ -105,7 +105,7 @@ function Invoke-DockerTick {
     $prevPref = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     try {
-        $output = & docker compose exec -T etl-control python backend/src/trigger_etl.py --month $selectedMonth 2>&1
+        $output = & docker compose exec -T etl-api python backend/src/worker.py --month $selectedMonth --hubnet 2>&1
         $code = $LASTEXITCODE
     } finally {
         $ErrorActionPreference = $prevPref

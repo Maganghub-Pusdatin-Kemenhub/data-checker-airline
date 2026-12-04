@@ -521,11 +521,6 @@ FLUSH PRIVILEGES;
         Write-Host "Applying db2_dashboard.sql to DB2 (airline_dashboard)..."
         $null = Invoke-MySqlQuery -MySqlExe $mysqlExe -DefaultsFile $db2Ini -Sql "USE airline_dashboard;`nSOURCE backend/src/store/sql/split/db2_dashboard.sql;"
     }
-    $builderCount = [int](Invoke-MySqlQuery -MySqlExe $mysqlExe -DefaultsFile $db2Ini -Sql "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='airline_dashboard' AND table_name='builder_checkpoints';")
-    if ($builderCount -lt 1) {
-        Write-Host "Applying db2_builder.sql to DB2 (airline_dashboard)..."
-        $null = Invoke-MySqlQuery -MySqlExe $mysqlExe -DefaultsFile $db2Ini -Sql "USE airline_dashboard;`nSOURCE backend/src/store/sql/split/db2_builder.sql;"
-    }
     $db2UsersSql = @"
 CREATE USER IF NOT EXISTS 'airline_dashboard_reader'@'127.0.0.1' IDENTIFIED BY 'demo_dashboard_reader';
 CREATE USER IF NOT EXISTS 'airline_dashboard_reader'@'localhost' IDENTIFIED BY 'demo_dashboard_reader';
@@ -629,15 +624,12 @@ while time.time() < deadline:
         published_months = {item.get('month') for item in (data.get('months') or []) if isinstance(item, dict)}
         if '$Month' in published_months:
             sys.exit(0)
-        trigger_env = dict(os.environ)
-        trigger_env['ETL_BASE_URL'] = 'http://127.0.0.1:8001'
         result = subprocess.run(
-            [sys.executable, 'backend/src/trigger_etl.py', '--month', '$Month'],
+            [sys.executable, 'backend/src/worker.py', '--month', '$Month', '--hubnet'],
             check=False,
-            env=trigger_env,
         )
         if result.returncode != 0:
-            print(f'Sample month seeding failed for $Month (trigger_etl.py exited with {result.returncode}).', file=sys.stderr, flush=True)
+            print(f'Sample month seeding failed for $Month (worker.py exited with {result.returncode}).', file=sys.stderr, flush=True)
             sys.exit(result.returncode)
         sys.exit(0)
     except SystemExit:

@@ -2,12 +2,12 @@ name: airline-checker-prod
 
 # Stack produksi tanpa fake-hubnet maupun container DB demo.
 # Sajikan folder `frontend/` lewat reverse proxy (Nginx/Caddy/IIS) dengan TLS dan arahkan `/api` ke 127.0.0.1:${READ_API_PORT:-8000}.
-# Jadwalkan ETL bulanan lewat:
-#   docker compose -f compose.prod.yaml --env-file .env.prod exec -T etl-control python backend/src/trigger_etl.py --month YYYY-MM
+# Jadwalkan ETL bulanan lewat Cron / Task Scheduler (CLI atau POST :8001/runs):
+#   docker compose -f compose.prod.yaml --env-file .env.prod run --rm etl-worker python backend/src/worker.py --month YYYY-MM --hubnet
 
 x-runtime: &runtime
-  image: ${COMPOSE_PROJECT_NAME:-airline-checker-prod}-runtime:local
-  pull_policy: never
+  build:
+    context: .
   restart: unless-stopped
 
 x-app-health: &app-health
@@ -16,11 +16,9 @@ x-app-health: &app-health
   retries: 12
 
 services:
-  etl-control:
+  etl-api:
     <<: *runtime
-    build:
-      context: .
-    command: ["python", "-m", "uvicorn", "api.etl_app:app", "--app-dir", "backend/src", "--host", "0.0.0.0", "--port", "8001"]
+    command: ["python", "-m", "uvicorn", "api.etl:app", "--app-dir", "backend/src", "--host", "0.0.0.0", "--port", "8001"]
     environment:
       SOURCE_DB_HOST: ${SOURCE_DB_HOST:?SOURCE_DB_HOST wajib diisi di .env.prod}
       SOURCE_DB_PORT: ${SOURCE_DB_PORT:-3306}
@@ -32,31 +30,38 @@ services:
       DASHBOARD_DB_DATABASE: ${DASHBOARD_DB_DATABASE:-airline_dashboard}
       DASHBOARD_DB_USER: ${DASHBOARD_DB_USER:-airline_dashboard_reader}
       DASHBOARD_DB_PASSWORD: ${DASHBOARD_DB_PASSWORD:?DASHBOARD_DB_PASSWORD wajib diisi di .env.prod}
+      DASHBOARD_DB_WRITER_USER: ${DASHBOARD_DB_WRITER_USER:-airline_builder}
+      DASHBOARD_DB_WRITER_PASSWORD: ${DASHBOARD_DB_WRITER_PASSWORD:?DASHBOARD_DB_WRITER_PASSWORD wajib diisi di .env.prod}
       HUBNET_BASE_URL: ${HUBNET_BASE_URL:-https://hubnet.kemenhub.go.id/backend/api}
       HUBNET_USER: ${HUBNET_USER:?HUBNET_USER wajib diisi di .env.prod}
       HUBNET_PASS: ${HUBNET_PASS:?HUBNET_PASS wajib diisi di .env.prod}
-      ETL_BASE_URL: http://etl-control:8001
       ETL_CONTROL_TOKEN: ${ETL_CONTROL_TOKEN:?ETL_CONTROL_TOKEN wajib diisi di .env.prod}
+    ports:
+      - "127.0.0.1:${ETL_API_PORT:-8001}:8001"
     volumes:
       - etl-results:/app/backend/results
     healthcheck:
       <<: *app-health
       test: ["CMD", "python", "-c", "from socket import create_connection; create_connection(('127.0.0.1', 8001), 3).close()"]
 
-  builder:
+  etl-worker:
     <<: *runtime
-    command: ["python", "backend/src/builder.py"]
+    profiles: ["etl"]
+    restart: "no"
     environment:
       SOURCE_DB_HOST: ${SOURCE_DB_HOST:?SOURCE_DB_HOST wajib diisi di .env.prod}
       SOURCE_DB_PORT: ${SOURCE_DB_PORT:-3306}
       SOURCE_DB_DATABASE: ${SOURCE_DB_DATABASE:-airline_source}
-      SOURCE_DB_READER_USER: ${SOURCE_DB_READER_USER:-airline_source_reader}
-      SOURCE_DB_READER_PASSWORD: ${SOURCE_DB_READER_PASSWORD:?SOURCE_DB_READER_PASSWORD wajib diisi di .env.prod}
+      SOURCE_DB_USER: ${SOURCE_DB_USER:-airline_ingest}
+      SOURCE_DB_PASSWORD: ${SOURCE_DB_PASSWORD:?SOURCE_DB_PASSWORD wajib diisi di .env.prod}
       DASHBOARD_DB_HOST: ${DASHBOARD_DB_HOST:?DASHBOARD_DB_HOST wajib diisi di .env.prod}
       DASHBOARD_DB_PORT: ${DASHBOARD_DB_PORT:-3306}
       DASHBOARD_DB_DATABASE: ${DASHBOARD_DB_DATABASE:-airline_dashboard}
       DASHBOARD_DB_WRITER_USER: ${DASHBOARD_DB_WRITER_USER:-airline_builder}
       DASHBOARD_DB_WRITER_PASSWORD: ${DASHBOARD_DB_WRITER_PASSWORD:?DASHBOARD_DB_WRITER_PASSWORD wajib diisi di .env.prod}
+      HUBNET_BASE_URL: ${HUBNET_BASE_URL:-https://hubnet.kemenhub.go.id/backend/api}
+      HUBNET_USER: ${HUBNET_USER:?HUBNET_USER wajib diisi di .env.prod}
+      HUBNET_PASS: ${HUBNET_PASS:?HUBNET_PASS wajib diisi di .env.prod}
     volumes:
       - etl-results:/app/backend/results
 
