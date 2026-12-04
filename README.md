@@ -56,7 +56,8 @@ flowchart LR
 | **DB1 (`airline_source`)** | `127.0.0.1:3307` | Menyimpan JSON mentah pada `source_runs` dan `source_records` (payload bulan lama dipangkas setelah DB2 publish). |
 | **DB2 (`airline_dashboard`)** | `127.0.0.1:3308` | Menyimpan hasil evaluasi pada `runs`, `flights`, dan `summaries`. |
 | **`fake_hubnet`** | `127.0.0.1:8100` | Mengirim file JSON bulanan melalui HTTP saat simulasi lokal. |
-| **`etl-api` / `worker.py`** | `127.0.0.1:8001` (internal) | Layanan pemicu Bearer-protected (`POST /runs`, `GET /runs/{run_id}`) dan CLI single-pass (`worker.py`): menulis ke DB1 (`airline_ingest`), mengevaluasi `checker` di memori, lalu publish atomik ke DB2 (`airline_builder`). |
+| **`etl-api` (`api/etl.py`)** | `127.0.0.1:8001` (internal) | Layanan pemicu HTTP bertoken Bearer (`POST /runs`, `GET /runs/{run_id}`) yang memanggil `worker.run()` di background thread. |
+| **`worker.py`** | Tidak ada port inbound (CLI / Cron) | Worker eksternal single-pass: terhubung *outbound* ke HUBNET, DB1 (`airline_ingest`), dan DB2 (`airline_builder`) untuk arsip mentah, evaluasi `checker`, publish atomik, serta `--rebuild`. |
 | **`read-api`** | `127.0.0.1:8000` | Layanan strictly read-only untuk API JSON dashboard via DB2 (`airline_dashboard_reader`); meneruskan `POST /api/runs` ke `etl-api` hanya saat `SIMULATION_MODE=true`. |
 | **`frontend`** | `127.0.0.1:8080` | Menyajikan halaman web statis yang memanggil `read-api` pada port `8000`. |
 
