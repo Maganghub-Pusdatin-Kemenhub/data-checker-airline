@@ -11,8 +11,8 @@ import json
 import pandas as pd
 import pytest
 
-from checker import spec_rules
-from ingest import normalizer
+from checker import rules
+import ingest
 
 EJAAN_LAMA = {
     "PASSENGER": "PASSANGER",
@@ -24,7 +24,7 @@ EJAAN_LAMA = {
 # Function to read and normalize a JSON test file, because normalizer no longer owns file I/O
 def _load(path):
     records = json.loads(path.read_text(encoding="utf-8"))
-    return normalizer.check_ready(normalizer.normalize(records), origin=f"Berkas sumber {path}")
+    return ingest.check_ready(ingest.normalize(records), origin=f"Berkas sumber {path}")
 
 
 def ke_ejaan_lama(record):
@@ -37,7 +37,7 @@ def test_dua_ejaan_menghasilkan_tabel_yang_sama(make_record):
     lama = ke_ejaan_lama(spec)
 
     pd.testing.assert_frame_equal(
-        normalizer.normalize([spec]), normalizer.normalize([lama])
+        ingest.normalize([spec]), ingest.normalize([lama])
     )
 
 
@@ -49,14 +49,14 @@ def test_jalur_berkas_dan_jalur_api_menghasilkan_tabel_yang_sama(tmp_path, make_
     path.write_text(json.dumps([lama], ensure_ascii=False), encoding="utf-8")
 
     pd.testing.assert_frame_equal(
-        _load(path), normalizer.normalize([spec])
+        _load(path), ingest.normalize([spec])
     )
 
 
 def test_normalisasi_tidak_mengubah_record_sumber(make_record):
     lama = ke_ejaan_lama(make_record())
     asli = dict(lama)
-    normalizer.normalize([lama])
+    ingest.normalize([lama])
     assert lama == asli
 
 
@@ -64,8 +64,8 @@ def test_normalisasi_tidak_mengubah_record_sumber(make_record):
 def test_kolom_wajib_yang_tidak_ada_ditolak(make_record, kolom):
     record = make_record()
     record.pop(kolom)
-    with pytest.raises(normalizer.SourceError) as galat:
-        normalizer.normalize([record])
+    with pytest.raises(ValueError) as galat:
+        ingest.normalize([record])
     assert kolom in str(galat.value)
 
 
@@ -73,33 +73,33 @@ def test_kolom_opsional_boleh_tidak_dikirim(make_record):
     record = make_record()
     record.pop("ref_id")
     record.pop("IS_INTERNATIONAL")
-    df = normalizer.normalize([record])
+    df = ingest.normalize([record])
     assert pd.isna(df.at[0, "ref_id"])
     assert pd.isna(df.at[0, "IS_INTERNATIONAL"])
 
 
 def test_kolom_di_luar_kontrak_dibuang(make_record):
-    df = normalizer.normalize([make_record(KOLOM_TAMBAHAN="tidak dipakai")])
+    df = ingest.normalize([make_record(KOLOM_TAMBAHAN="tidak dipakai")])
     assert "KOLOM_TAMBAHAN" not in df.columns
 
 
 def test_sumber_bukan_daftar_ditolak():
-    with pytest.raises(normalizer.SourceError):
-        normalizer.normalize({"bukan": "daftar"})
+    with pytest.raises(ValueError):
+        ingest.normalize({"bukan": "daftar"})
 
 
 def test_sumber_kosong_ditolak_sebelum_pemeriksaan(tmp_path):
     path = tmp_path / "kosong.json"
     path.write_text("[]", encoding="utf-8")
-    with pytest.raises(normalizer.EmptySourceError):
+    with pytest.raises(ValueError):
         _load(path)
 
 
 def test_normalisasi_daftar_kosong_tetap_menghasilkan_kolom_kontrak():
-    df = normalizer.normalize([])
+    df = ingest.normalize([])
     assert df.empty
-    assert list(df.columns) == normalizer.CONTRACT_COLS + [
-        c + "_N" for c in normalizer.NUM_COLS
+    assert list(df.columns) == ingest.CONTRACT_COLS + [
+        c + "_N" for c in ingest.NUM_COLS
     ]
 
 
@@ -112,7 +112,7 @@ def test_sumber_tanpa_tanggal_terbaca_ditolak(tmp_path, make_record):
         ]),
         encoding="utf-8",
     )
-    with pytest.raises(normalizer.EmptySourceError) as galat:
+    with pytest.raises(ValueError) as galat:
         _load(path)
     assert "FLT_DATE" in str(galat.value)
 
@@ -137,13 +137,11 @@ def test_indeks_berurutan_dan_bukan_identitas_penerbangan(make_record):
         make_record(id="id-sama"),
         make_record(id="id-lain"),
     ]
-    df = normalizer.normalize(records)
+    df = ingest.normalize(records)
     assert list(df.index) == [0, 1, 2]
     # Dua baris ber-id sama bukan duplikat: kunci duplikat adalah kode
     # penerbangan + tanggal + rute, bukan id maupun posisi baris.
-    from checker import labels
-
-    assert not labels.duplicate_mask(df).any()
+    assert not rules.duplicate_mask(df).any()
 
 
 def test_detail_kebangsaan_tetap_menempel_setelah_disaring_dan_diurutkan(make_record):
@@ -155,16 +153,16 @@ def test_detail_kebangsaan_tetap_menempel_setelah_disaring_dan_diurutkan(make_re
         make_record(PASSENGER_DETAIL=None),
         make_record(PASSENGER_DETAIL=[{"NATIONALITY": "MY", "PAX_NATIONALITY": 100}]),
     ]
-    df = normalizer.normalize(records)
+    df = ingest.normalize(records)
 
     saring = df[df["id"] != records[1]["id"]].reset_index(drop=True)
-    F, nat = spec_rules.evaluate(saring)
+    F, nat = rules.evaluate(saring)
     assert list(F.index) == list(saring.index)
     assert set(nat["idx"]).issubset(set(saring.index))
     assert nat.loc[nat["raw"] == "MY", "idx"].tolist() == [1]
 
     urut_balik = saring.iloc[::-1].reset_index(drop=True)
-    F2, nat2 = spec_rules.evaluate(urut_balik)
+    F2, nat2 = rules.evaluate(urut_balik)
     assert list(F2.index) == list(urut_balik.index)
     assert nat2.loc[nat2["raw"] == "MY", "idx"].tolist() == [0]
     # Detail mengikuti barisnya, bukan posisi lama.

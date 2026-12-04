@@ -1,4 +1,4 @@
--- DB2: Read model for published dashboard results (runs, flights, summaries + builder_checkpoints).
+-- DB2: Read model for published dashboard results (runs, flights, summaries).
 -- Development schema, MySQL 8.4 LTS. Apply only to an empty development database.
 -- No DROP, ALTER, implicit upgrades, credentials, or production database selection.
 -- UTC DATETIME values; period_month is the first day of the requested month.

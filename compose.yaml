@@ -2,8 +2,8 @@ name: airline-checker-demo
 
 # Semua akun dan token di sini hanya untuk data sintetis pada loopback.
 x-runtime: &runtime
-  image: ${COMPOSE_PROJECT_NAME:-airline-checker-demo}-runtime:local
-  pull_policy: never
+  build:
+    context: .
 
 x-db1-connection: &db1-connection
   SOURCE_DB_HOST: db1
@@ -19,8 +19,17 @@ x-db2-reader: &db2-reader
   DASHBOARD_DB_USER: airline_dashboard_reader
   DASHBOARD_DB_PASSWORD: demo-dashboard-reader
 
+x-etl-worker: &etl-worker
+  SOURCE_DB_USER: airline_ingest
+  SOURCE_DB_PASSWORD: demo-source-ingest
+  DASHBOARD_DB_WRITER_USER: airline_builder
+  DASHBOARD_DB_WRITER_PASSWORD: demo-dashboard-builder
+  HUBNET_BASE_URL: http://fake-hubnet:8100
+  HUBNET_USER: demo-hubnet
+  HUBNET_PASS: demo-hubnet
+
 x-etl: &etl
-  ETL_BASE_URL: http://etl-control:8001
+  ETL_BASE_URL: http://etl-api:8001
   ETL_CONTROL_TOKEN: airline-local-demo-etl
 
 x-mysql: &mysql
@@ -70,7 +79,6 @@ services:
     volumes:
       - db2-data:/var/lib/mysql
       - ./backend/src/store/sql/split/db2_dashboard.sql:/docker-entrypoint-initdb.d/010-dashboard.sql:ro
-      - ./backend/src/store/sql/split/db2_builder.sql:/docker-entrypoint-initdb.d/020-builder.sql:ro
     configs:
       - source: db2-roles
         target: /docker-entrypoint-initdb.d/030-roles.sql
@@ -80,12 +88,10 @@ services:
         - CMD-SHELL
         - >-
           MYSQL_PWD="$${MYSQL_ROOT_PASSWORD}" mysql --protocol=TCP -h127.0.0.1 -uroot
-          "$${MYSQL_DATABASE}" -e "SELECT 1 FROM runs LIMIT 1; SELECT 1 FROM builder_checkpoints LIMIT 1"
+          "$${MYSQL_DATABASE}" -e "SELECT 1 FROM runs LIMIT 1; SELECT 1 FROM flights LIMIT 1"
 
   fake-hubnet:
     <<: *runtime
-    build:
-      context: .
     environment:
       FAKE_HUBNET_USER: demo-hubnet
       FAKE_HUBNET_PASS: demo-hubnet
@@ -111,18 +117,15 @@ services:
       <<: *app-health
       test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8100/', timeout=3).close()"]
 
-  etl-control:
+  etl-api:
     <<: *runtime
-    command: ["python", "-m", "uvicorn", "api.etl_app:app", "--app-dir", "backend/src", "--host", "0.0.0.0", "--port", "8001"]
+    command: ["python", "-m", "uvicorn", "api.etl:app", "--app-dir", "backend/src", "--host", "0.0.0.0", "--port", "8001"]
     environment:
-      <<: [*db1-connection, *db2-connection, *db2-reader, *etl]
-      SOURCE_DB_USER: airline_ingest
-      SOURCE_DB_PASSWORD: demo-source-ingest
-      HUBNET_BASE_URL: http://fake-hubnet:8100
-      HUBNET_USER: demo-hubnet
-      HUBNET_PASS: demo-hubnet
+      <<: [*db1-connection, *db2-connection, *db2-reader, *etl-worker, *etl]
     depends_on:
       db1:
+        condition: service_healthy
+      db2:
         condition: service_healthy
       fake-hubnet:
         condition: service_healthy
@@ -131,23 +134,6 @@ services:
     healthcheck:
       <<: *app-health
       test: ["CMD", "python", "-c", "from socket import create_connection; create_connection(('127.0.0.1', 8001), 3).close()"]
-
-  builder:
-    <<: *runtime
-    command: ["python", "backend/src/builder.py"]
-    environment:
-      <<: [*db1-connection, *db2-connection]
-      SOURCE_DB_READER_USER: airline_source_reader
-      SOURCE_DB_READER_PASSWORD: demo-source-reader
-      DASHBOARD_DB_WRITER_USER: airline_builder
-      DASHBOARD_DB_WRITER_PASSWORD: demo-dashboard-builder
-    depends_on:
-      db1:
-        condition: service_healthy
-      db2:
-        condition: service_healthy
-    volumes:
-      - etl-results:/app/backend/results
 
   read-api:
     <<: *runtime
@@ -159,6 +145,8 @@ services:
       DASHBOARD_DB_POOL_SIZE: "8"
     depends_on:
       db2:
+        condition: service_healthy
+      etl-api:
         condition: service_healthy
     ports:
       - "127.0.0.1:8000:8000"

@@ -1,12 +1,11 @@
 import pytest
 
-from checker import findings, scorecard
-from checker import reports, rows
+from checker import reports, rules
 
 
 def test_synthetic_fixture_global_metrics(classified_flights):
     df, flags, _ = classified_flights
-    assert scorecard.global_metrics(df, flags) == {
+    assert reports.global_metrics(df, flags) == {
         "kelengkapan": 75.0, "kesesuaian": 75.0, "kewajaran": 75.0,
         "keunikan": 66.7, "skor": 72.9,
         "metric_counts": {
@@ -20,7 +19,7 @@ def test_synthetic_fixture_global_metrics(classified_flights):
 
 def test_synthetic_airline_counts_exclude_duplicate_submissions(classified_flights):
     df, flags, nat = classified_flights
-    rows = {r["airline"]: r for r in scorecard.build(df, flags, nat)}
+    rows = {r["airline"]: r for r in reports.build_scorecard(df, flags, nat)}
     assert rows["ZX"]["flights"] == 4
     assert rows["ZX"]["dup_rows"] == 2
     assert rows["ZX"]["valid"] == 1
@@ -44,26 +43,26 @@ def test_synthetic_airline_counts_exclude_duplicate_submissions(classified_fligh
 def test_halfway_score_rounding_agrees_between_global_and_airline(make_record, evaluate):
     records = [make_record(PCF=0 if i < 2 else 100) for i in range(9)]
     df, flags, nat = evaluate(records)
-    overall = scorecard.global_metrics(df, flags)
-    airline = scorecard.build(df, flags, nat)[0]
+    overall = reports.global_metrics(df, flags)
+    airline = reports.build_scorecard(df, flags, nat)[0]
     assert overall["kewajaran"] == 77.8
     assert overall["skor"] == airline["skor"] == 94.4
-    assert scorecard.metric_percentage({"passed": 1, "eligible": 16}) == 6.2
-    assert scorecard.metric_percentage({"passed": 3, "eligible": 16}) == 18.8
+    assert reports.metric_percentage({"passed": 1, "eligible": 16}) == 6.2
+    assert reports.metric_percentage({"passed": 3, "eligible": 16}) == 18.8
 
 
 def test_daily_counts_reconcile_to_airline_and_global_counts(classified_flights):
     df, flags, nat = classified_flights
-    daily = scorecard.daily(df, flags)
-    grid = scorecard.daily_by_airline(df, flags)
-    sc = scorecard.build(df, flags, nat)
+    daily = reports.daily(df, flags)
+    grid = reports.daily_by_airline(df, flags)
+    sc = reports.build_scorecard(df, flags, nat)
     for count in ("total", "pax", "lengkap", "tidak_lengkap", "valid",
                   "tidak_sesuai", "warning", "duplikat"):
         assert sum(r[count] for r in grid) == sum(r[count] for r in daily)
     assert sum(r["valid"] for r in grid) == sum(r["valid"] for r in sc)
     assert sum(r["duplikat"] for r in grid) == sum(r["dup_rows"] for r in sc)
-    overall = scorecard.global_metrics(df, flags)["metric_counts"]
-    for metric in scorecard.METRICS:
+    overall = reports.global_metrics(df, flags)["metric_counts"]
+    for metric in reports.METRICS:
         for field in ("passed", "eligible"):
             assert sum(r["metric_counts"][metric][field] for r in daily) == overall[metric][field]
             assert sum(r["metric_counts"][metric][field] for r in grid) == overall[metric][field]
@@ -71,17 +70,17 @@ def test_daily_counts_reconcile_to_airline_and_global_counts(classified_flights)
 
 def test_no_flight_day_has_zero_counts_and_unavailable_metrics(classified_flights):
     df, flags, _ = classified_flights
-    row = next(r for r in scorecard.daily_by_airline(df, flags)
+    row = next(r for r in reports.daily_by_airline(df, flags)
                if r["airline"] == "ZY" and r["tanggal"] == "2026-08-01")
     assert row["total"] == 0
-    assert all(row[key] is None for key in scorecard.METRICS)
+    assert all(row[key] is None for key in reports.METRICS)
 
 
 def test_missing_inputs_do_not_pass_content_checks_by_default(make_record, evaluate):
     row = make_record(DISTANCE=None, PCF=None, AIRCRAFT_HOUR=None,
                       PASSENGER_SEAT=None, PASSENGER=None, PASSENGER_DETAIL=None)
     df, flags, _ = evaluate([row])
-    metrics = scorecard.global_metrics(df, flags)
+    metrics = reports.global_metrics(df, flags)
     assert flags.at[0, "ISI"] == "Tidak Dinilai"
     assert metrics["kelengkapan"] == 0
     assert metrics["kesesuaian"] is None
@@ -97,16 +96,16 @@ def test_format_priority_does_not_hide_reasonableness_failure(make_record, evalu
     assert flags.at[0, "ISI"] == "Tidak Sesuai"
     assert flags.at[0, "WARN_PCF_ZERO"]
     if scope == "global":
-        metrics = scorecard.global_metrics(df, flags)
-        result = reports.build(rows.build(df))
+        metrics = reports.global_metrics(df, flags)
+        result = reports.build(rules.build(df))
         assert result["kpis"]["tidak_sesuai"] == 1
         assert result["kpis"]["warning"] == 0
         assert result["scorecard"][0]["warning"] == 0
         assert result["metrics"]["kewajaran"] == 0
     elif scope == "airline":
-        metrics = scorecard.build(df, flags, nat)[0]
+        metrics = reports.build_scorecard(df, flags, nat)[0]
     else:
-        metrics = getattr(scorecard, scope)(df, flags)[0]
+        metrics = getattr(reports, scope)(df, flags)[0]
     assert metrics["kesesuaian"] == 0
     assert metrics["kewajaran"] == 0, (
         "Kewajaran must reflect the warning flag even when the display label is Tidak Sesuai"
@@ -115,7 +114,7 @@ def test_format_priority_does_not_hide_reasonableness_failure(make_record, evalu
 
 def test_every_problem_is_kept_on_an_incomplete_record(make_record, evaluate):
     df, flags, nat = evaluate([make_record(DISTANCE=None, PCF=0, AIRCRAFT_HOUR="1:0")])
-    rows, totals = findings.build(df, flags, nat)
+    rows, totals = reports.build_findings(df, flags, nat)
     row = rows[0]
     assert set(row["flags"]) == {"MISS_DIST", "FORMAT_HOUR", "WARN_PCF_ZERO"}
     assert len(row["problems"]) == 3
@@ -127,7 +126,7 @@ def test_every_problem_is_kept_on_an_incomplete_record(make_record, evaluate):
 
 def test_valid_and_findings_form_a_complete_disjoint_partition(classified_flights):
     df, flags, nat = classified_flights
-    rows, totals = findings.build(df, flags, nat)
+    rows, totals = reports.build_findings(df, flags, nat)
     problems = [r for r, flagged in zip(rows, flags["IS_FINDING"]) if flagged]
     valid = [r for r, flagged in zip(rows, flags["IS_FINDING"]) if not flagged]
     assert len(rows) == len(df)
@@ -142,7 +141,7 @@ def test_valid_and_findings_form_a_complete_disjoint_partition(classified_flight
 
 def test_duplicate_details_keep_both_submission_ids(classified_flights):
     df, flags, nat = classified_flights
-    rows, _ = findings.build(df, flags, nat)
+    rows, _ = reports.build_findings(df, flags, nat)
     duplicates = [r for r in rows if "dup" in r]
     assert len(duplicates) == 2
     for row in duplicates:
@@ -154,7 +153,7 @@ def test_duplicate_details_keep_both_submission_ids(classified_flights):
 
 def test_findings_keep_original_nationality_and_numeric_values(classified_flights):
     df, flags, nat = classified_flights
-    rows, _ = findings.build(df, flags, nat)
+    rows, _ = reports.build_findings(df, flags, nat)
     row = next(r for r in rows if r.get("teknis", {}).get("id") == "synthetic-format")
     assert row["teknis"]["nat"] == [["IDN", "40"]]
     assert row["teknis"]["nat_bad"] == ["IDN"]
@@ -165,7 +164,7 @@ def test_findings_are_deterministic_when_source_order_changes(flight_records, ev
     results = []
     for records in (flight_records, list(reversed(flight_records))):
         df, flags, nat = evaluate(records)
-        results.append(findings.build(df, flags, nat))
+        results.append(reports.build_findings(df, flags, nat))
     assert results[0][0] == list(reversed(results[1][0]))
     assert results[0][1] == results[1][1]
 
@@ -174,7 +173,7 @@ def test_nationality_top_counts_bad_entries_and_keeps_stable_ties(make_record, e
     records = [make_record(PASSENGER_DETAIL=[{"NATIONALITY": code, "PAX_NATIONALITY": 100}])
                for code in ("ZZ", "IDN", "ZZ", "IDN")]
     df, flags, nat = evaluate(records)
-    row = scorecard.build(df, flags, nat)[0]
+    row = reports.build_scorecard(df, flags, nat)[0]
     assert row["nationality_bad_total"] == 4
     assert row["nationality_top"] == [{"code": "IDN", "entries": 2},
                                       {"code": "ZZ", "entries": 2}]
@@ -182,21 +181,21 @@ def test_nationality_top_counts_bad_entries_and_keeps_stable_ties(make_record, e
 
 def test_airline_sort_uses_code_as_secondary_key(make_record, evaluate):
     df, flags, nat = evaluate([make_record(airlines_id="ZY"), make_record(airlines_id="ZX")])
-    assert [r["airline"] for r in scorecard.build(df, flags, nat)] == ["ZX", "ZY"]
+    assert [r["airline"] for r in reports.build_scorecard(df, flags, nat)] == ["ZX", "ZY"]
 
 
 @pytest.mark.regression
 def test_daily_metrics_preserve_unavailable_values_as_json_null(make_record, evaluate):
     df, flags, _ = evaluate([make_record(DISTANCE=None, PCF=None, AIRCRAFT_HOUR=None,
                                        PASSENGER_SEAT=None, PASSENGER=None, PASSENGER_DETAIL=None)])
-    row = scorecard.daily(df, flags)[0]
+    row = reports.daily(df, flags)[0]
     assert row["kesesuaian"] is None
     assert row["kewajaran"] is None
 
 
 def test_flag_counts_cover_each_rule_without_replacing_labels(classified_flights):
     df, flags, nat = classified_flights
-    row = next(r for r in scorecard.build(df, flags, nat) if r["airline"] == "ZY")
+    row = next(r for r in reports.build_scorecard(df, flags, nat) if r["airline"] == "ZY")
     assert row["flag_counts"]["FORMAT_NAT"] == 1
     assert row["flag_counts"]["WARN_PCF_ZERO"] == 1
-    assert set(row["flag_counts"]) == set(spec for spec, _ in findings.PRIORITY)
+    assert set(row["flag_counts"]) == set(spec for spec, _ in reports.PRIORITY)

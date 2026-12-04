@@ -3,7 +3,7 @@ from copy import deepcopy
 import pandas as pd
 import pytest
 
-from checker import findings, labels, scorecard, spec_rules
+from checker import reports, rules
 
 
 @pytest.mark.parametrize(("field", "value", "flag"), [
@@ -104,12 +104,12 @@ def test_agreed_reasonableness_cases_are_warning(make_record, evaluate, changes,
     (True, True, True, "Tidak Sesuai"),
 ])
 def test_two_marker_truth_table(missing, format_bad, warning, expected):
-    columns = spec_rules.MISS_FLAGS + spec_rules.FORMAT_FLAGS + spec_rules.WARN_FLAGS
+    columns = rules.MISS_FLAGS + rules.FORMAT_FLAGS + rules.WARN_FLAGS
     flags = pd.DataFrame(False, index=[0], columns=columns)
     flags.loc[0, ["MISS_DIST", "FORMAT_HOUR", "WARN_PCF_ZERO"]] = [
         missing, format_bad, warning,
     ]
-    result = labels.classify(flags)
+    result = rules.classify(flags)
     assert bool(result.at[0, "LENGKAP"]) is not missing
     assert result.at[0, "ISI"] == expected
 
@@ -146,17 +146,17 @@ def test_nationality_checks_preserve_row_identity_after_filtering(make_record, m
     contiguous = make_frame(records)
     filtered = contiguous.copy()
     filtered.index = [10, 20]
-    expected, _ = spec_rules.evaluate(contiguous)
-    actual, nat = spec_rules.evaluate(filtered)
+    expected, _ = rules.evaluate(contiguous)
+    actual, nat = rules.evaluate(filtered)
     pd.testing.assert_frame_equal(actual.reset_index(drop=True), expected)
 
-    actual = labels.classify(actual)
-    expected = labels.classify(expected)
-    actual["DUP"] = labels.duplicate_mask(filtered)
-    expected["DUP"] = labels.duplicate_mask(contiguous)
-    assert findings.build(filtered, actual, nat)[0] == findings.build(
-        contiguous, expected, spec_rules.evaluate(contiguous)[1]
+    actual = rules.classify(actual)
+    expected = rules.classify(expected)
+    actual["DUP"] = rules.duplicate_mask(filtered)
+    expected["DUP"] = rules.duplicate_mask(contiguous)
+    assert reports.build_findings(filtered, actual, nat)[0] == reports.build_findings(
+        contiguous, expected, rules.evaluate(contiguous)[1]
     )[0]
-    assert scorecard.build(filtered, actual, nat) == scorecard.build(
-        contiguous, expected, spec_rules.evaluate(contiguous)[1]
+    assert reports.build_scorecard(filtered, actual, nat) == reports.build_scorecard(
+        contiguous, expected, rules.evaluate(contiguous)[1]
     )

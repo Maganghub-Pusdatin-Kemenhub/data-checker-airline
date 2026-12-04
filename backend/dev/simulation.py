@@ -1,6 +1,7 @@
 import argparse
 import json
 import re
+import shutil
 import sys
 import time
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
@@ -9,8 +10,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 import config
-import trigger_etl
-from worker import parse_month
+import worker
 
 
 # --- PATHS & PERSISTENCE HELPERS ---
@@ -53,10 +53,26 @@ def tick_lock():
 
 # --- SCHEDULER & TICK ENGINE ---
 
+# Function to copy legacy 202508 and simulation_* exports to hubnet_YYYY-MM.json, because teammates may still have old names
+def ensure_standard_export_name(data_dir):
+    if not data_dir.is_dir():
+        return []
+    pairs = [(data_dir / 'dummy_passanger_airlines_export_202508.json', data_dir / config.STANDARD_EXPORT_2026_08_NAME)]
+    for legacy_sim in sorted(data_dir.glob('simulation_*.json')):
+        pairs.append((legacy_sim, data_dir / ('hubnet_' + legacy_sim.name.removeprefix('simulation_'))))
+    copied = []
+    for legacy_path, standard_path in pairs:
+        if standard_path.is_file() or not legacy_path.is_file():
+            continue
+        shutil.copy2(legacy_path, standard_path)
+        copied.append(standard_path)
+    return copied
+
+
 # Function to discover month source files and reset scheduler state, because mode changes start from a clean slate
 def configure(mode, custom=None):
     data_dir = config.DATA_FILE.parent
-    config.ensure_standard_export_name(data_dir)
+    ensure_standard_export_name(data_dir)
 
     mappings = {}
     for path in sorted(data_dir.glob('hubnet_*.json')):
@@ -124,7 +140,7 @@ def tick():
 
     start = time.monotonic()
     try:
-        exit_code = trigger_etl.execute(month, wait_for_publication=False)
+        exit_code = worker.main(['--month', month, '--hubnet'])
         event['exit_code'] = exit_code
 
         if exit_code == 0:
@@ -142,11 +158,12 @@ def tick():
 
 # Function to parse --month flags into normalized YYYY-MM text, because simulation config expects canonical month keys
 def _parse_month_arg(value):
-    return parse_month(value).strftime('%Y-%m')
+    return worker.parse_month(value).strftime('%Y-%m')
 
 
 # Function to dispatch configure, status, and tick actions from CLI or pythonw scheduler, because ps1 wraps all three
 def main():
+    config.load_env(refresh=True)
     parser = argparse.ArgumentParser(description='Kendali status simulasi ETL bulanan.')
     parser.add_argument('action', choices=('configure', 'tick', 'status'))
     parser.add_argument('--mode', choices=('rotate', 'latest', 'custom'), default='rotate')

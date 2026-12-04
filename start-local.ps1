@@ -163,13 +163,14 @@ import sys
 sys.path.insert(0, os.path.join(os.getcwd(), "backend", "src"))
 try:
     import config
+    config.load_env(refresh=True)
 except Exception:
     raise SystemExit(6)
 if not config.ETL_CONTROL_TOKEN:
     raise SystemExit(3)
 try:
     import mysql.connector
-    from store.connection import connect, DatabaseConfigurationError
+    from store.db import connect, DatabaseConfigurationError
 except ImportError:
     raise SystemExit(4)
 if not os.environ.get("SOURCE_DB_DATABASE") or not os.environ.get("DASHBOARD_DB_DATABASE"):
@@ -198,7 +199,7 @@ print("\n".join(config.FRONTEND_ORIGINS))
     Write-Host "Split 2-DB mode ready. Database connections are checked by their own services."
 
     Assert-PortAvailable -Port $HubnetPort -Name "Fake HUBNET"
-    Assert-PortAvailable -Port $EtlPort -Name "ETL control service"
+    Assert-PortAvailable -Port $EtlPort -Name "ETL API service"
     Assert-PortAvailable -Port 8000 -Name "Read API"
     Assert-PortAvailable -Port $FrontendPort -Name "Static frontend"
 
@@ -222,14 +223,10 @@ print("\n".join(config.FRONTEND_ORIGINS))
     $fake = Start-LocalProcess -Name "fake HUBNET" -Arguments $fakeArguments -LogPrefix "fake-hubnet"
     Wait-ForHttp -Process $fake -Url "http://127.0.0.1:$HubnetPort/" -Name "Fake HUBNET"
 
-    $etl = Start-LocalProcess -Name "ETL control service" `
-        -Arguments @("-m", "uvicorn", "api.etl_app:app", "--app-dir", "backend/src", "--host", "127.0.0.1", "--port", "$EtlPort") `
-        -LogPrefix "etl-control"
-    Wait-ForHttp -Process $etl -Url "http://127.0.0.1:$EtlPort/docs" -Name "ETL control service"
-
-    $builder = Start-LocalProcess -Name "dashboard builder" `
-        -Arguments @("-m", "builder") -LogPrefix "dashboard-builder" `
-        -WorkingDirectory (Join-Path $repoRoot "backend/src")
+    $etl = Start-LocalProcess -Name "ETL API service" `
+        -Arguments @("-m", "uvicorn", "api.etl:app", "--app-dir", "backend/src", "--host", "127.0.0.1", "--port", "$EtlPort") `
+        -LogPrefix "etl-api"
+    Wait-ForHttp -Process $etl -Url "http://127.0.0.1:$EtlPort/docs" -Name "ETL API service"
 
     $api = Start-LocalProcess -Name "read API" `
         -Arguments @("-m", "uvicorn", "api.app:app", "--app-dir", "backend/src", "--host", "127.0.0.1", "--port", "8000") `
@@ -242,8 +239,7 @@ print("\n".join(config.FRONTEND_ORIGINS))
     Wait-ForHttp -Process $frontend -Url "http://127.0.0.1:$FrontendPort/" -Name "Static frontend"
 
     Write-Host "Local services are ready. Dashboard: http://127.0.0.1:$FrontendPort/"
-    Write-Host "Dashboard builder is running separately and retries database errors. Apply backend/src/store/sql/split/db2_builder.sql to the dashboard database before starting."
-    Write-Host "No ETL run was started. In a second terminal, run python backend/src/trigger_etl.py --month YYYY-MM when ready."
+    Write-Host "No ETL run was started. In a second terminal, run python backend/src/worker.py --month YYYY-MM --hubnet when ready."
     Write-Host "Press Ctrl+C to stop only this launcher's services."
     while ($true) {
         foreach ($process in $processes) {

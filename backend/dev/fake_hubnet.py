@@ -90,6 +90,7 @@ async def get_data_pax(request: Request, _=Depends(_cek_kredensial)):
 # Function to configure simulated month-file mappings from CLI args and start uvicorn, because local setups override paths
 def main():
     import uvicorn
+    config.load_env(refresh=True)
 
     parser = argparse.ArgumentParser(description="Simulator HUBNET untuk pengembangan.")
     parser.add_argument("--host", default="127.0.0.1")
@@ -111,7 +112,6 @@ def main():
                 parser.error("Pemetaan ganda atau berkas tidak tersedia.")
 
             file_path = Path(raw_path)
-            config.ensure_standard_export_name(file_path.parent)
             if not file_path.is_file():
                 parser.error("Pemetaan ganda atau berkas tidak tersedia.")
 
@@ -119,7 +119,6 @@ def main():
 
     # This part verifies every configured monthly file exists on disk before binding the port
     for path in MONTH_FILES.values():
-        config.ensure_standard_export_name(path.parent)
         if not path.is_file():
             parser.error("Berkas sumber bulanan tidak tersedia.")
 
