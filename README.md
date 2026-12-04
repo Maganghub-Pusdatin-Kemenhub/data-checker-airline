@@ -6,52 +6,24 @@ Laporan bulanan angkutan udara dari maskapai yang terintegrasi melalui HUBNET se
 
 > **Catatan:** Penyimpanan dibagi menjadi dua database MySQL terpisah (Split 2-DB): **DB1 (`:3307`)** menyimpan JSON mentah hasil ingest, sedangkan **DB2 (`:3308`)** menyimpan hasil evaluasi siap baca untuk dashboard.
 
+**Write / ETL**
+
 ```mermaid
-%%{init: {"flowchart": {"nodeSpacing": 36, "rankSpacing": 64, "curve": "stepAfter"}, "themeVariables": {"fontSize": "20px"}}}%%
 flowchart LR
-    subgraph WRITE["DB2 Queue + Portless ETL Worker -> DB1 :3307 & DB2 :3308"]
-        direction TB
-        etl["etl-api :8001<br/>enqueue DB2 runs"] -.->|"airline_etl_control"| db2[("airline_dashboard<br/>runs · flights · summaries")]
-        wrk["etl-worker (tanpa port)<br/>worker.py --serve"] ==>|"airline_ingest"| db1[("airline_source<br/>source_runs · source_records")]
-        db1 -.->|"rebuild DB2 dari DB1 (jika perlu)"| db2
-        wrk ==>|"airline_builder"| db2
-    end
-
-    subgraph READ["Read Side - DB2 :3308"]
-        direction TB
-        db2 -.->|"airline_dashboard_reader"| api["read-api :8000"]
-    end
-
-    ui["frontend :8080"]
-    api --> ui
-
-    classDef db fill:#0f294a,stroke:#0b0f19,stroke-width:2px,color:#f8fafc
-    classDef svc fill:#f8fafc,stroke:#111827,stroke-width:1.5px,color:#0b0f19
-    style WRITE fill:#f8fafc,stroke:#0f294a,stroke-width:1.5px,color:#0b0f19
-    style READ fill:#f8fafc,stroke:#0f294a,stroke-width:1.5px,color:#0b0f19
-    class db1,db2 db
-    class etl,wrk,api,ui svc
+    hub["HUBNET"] -->|"ambil data bulanan"| wrk["etl-worker"]
+    wrk -->|"1. arsip sumber"| db1[("DB1 :3307<br/>airline_source")]
+    wrk -->|"2. simpan hasil"| db2[("DB2 :3308<br/>airline_dashboard")]
+    etl["etl-api :8001"] -.->|"antrekan run"| db2
+    db1 -.->|"rebuild (jika perlu)"| db2
 ```
 
-Diagram berikut menampilkan dua jalur aktif: jalur ETL single-pass bulanan (`worker.py` / `etl-api`, atas) dan jalur baca user (`read-api`, bawah) yang bertemu di DB2.
+**Read / Dashboard**
 
 ```mermaid
-%%{init: {"flowchart": {"nodeSpacing": 36, "rankSpacing": 64, "curve": "stepAfter"}, "themeVariables": {"fontSize": "20px"}}}%%
 flowchart LR
-    cron["Cron / Task Scheduler / CLI"] -->|"POST /runs (Bearer)"| etl["etl-api :8001 (antre ke DB2)"]
-    etl -.->|"INSERT status='queued'"| db2[("DB2 :3308")]
-    db2 -.->|"klaim queued"| wrk["etl-worker (tanpa port)"]
-    src["fake_hubnet :8100"] -->|"JSON bulanan (1x fetch)"| wrk
-    wrk ==>|"simpan mentah"| db1[("DB1 :3307")]
-    db1 -.->|"rebuild DB2 dari DB1 (jika perlu)"| db2
-    wrk ==>|"evaluasi in-memory & publish atomik"| db2
-    ui["Browser :8080"] -->|"GET /api/*"| api["read-api :8000"]
-    api -.->|"SELECT"| db2
-
-    classDef db fill:#0f294a,stroke:#0b0f19,stroke-width:2px,color:#f8fafc
-    classDef svc fill:#f8fafc,stroke:#111827,stroke-width:1.5px,color:#0b0f19
-    class db1,db2 db
-    class cron,src,etl,wrk,api,ui svc
+    db2[("DB2 :3308<br/>airline_dashboard")] -.->|"SELECT"| api["read-api :8000"]
+    api -->|"/api/*"| ui["frontend :8080"]
+    ui --> user["Browser"]
 ```
 
 | Komponen / Database | Host dan Port | Peran dan Koneksi Database |
