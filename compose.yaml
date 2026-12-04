@@ -19,6 +19,10 @@ x-db2-reader: &db2-reader
   DASHBOARD_DB_USER: airline_dashboard_reader
   DASHBOARD_DB_PASSWORD: demo-dashboard-reader
 
+x-db2-control: &db2-control
+  DASHBOARD_DB_CONTROL_USER: airline_etl_control
+  DASHBOARD_DB_CONTROL_PASSWORD: demo-etl-control
+
 x-etl-worker: &etl-worker
   SOURCE_DB_USER: airline_ingest
   SOURCE_DB_PASSWORD: demo-source-ingest
@@ -121,7 +125,21 @@ services:
     <<: *runtime
     command: ["python", "-m", "uvicorn", "api.etl:app", "--app-dir", "backend/src", "--host", "0.0.0.0", "--port", "8001"]
     environment:
-      <<: [*db1-connection, *db2-connection, *db2-reader, *etl-worker, *etl]
+      <<: [*db2-connection, *db2-reader, *db2-control, *etl]
+    depends_on:
+      db2:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8001:8001"
+    healthcheck:
+      <<: *app-health
+      test: ["CMD", "python", "-c", "from socket import create_connection; create_connection(('127.0.0.1', 8001), 3).close()"]
+
+  etl-worker:
+    <<: *runtime
+    command: ["python", "backend/src/worker.py", "--serve"]
+    environment:
+      <<: [*db1-connection, *db2-connection, *etl-worker]
     depends_on:
       db1:
         condition: service_healthy
@@ -131,9 +149,6 @@ services:
         condition: service_healthy
     volumes:
       - etl-results:/app/backend/results
-    healthcheck:
-      <<: *app-health
-      test: ["CMD", "python", "-c", "from socket import create_connection; create_connection(('127.0.0.1', 8001), 3).close()"]
 
   read-api:
     <<: *runtime
@@ -175,8 +190,10 @@ configs:
   db2-roles:
     content: |
       CREATE USER 'airline_dashboard_reader'@'%' IDENTIFIED BY 'demo-dashboard-reader';
+      CREATE USER 'airline_etl_control'@'%' IDENTIFIED BY 'demo-etl-control';
       CREATE USER 'airline_builder'@'%' IDENTIFIED BY 'demo-dashboard-builder';
       GRANT SELECT ON airline_dashboard.* TO 'airline_dashboard_reader'@'%';
+      GRANT SELECT, INSERT ON airline_dashboard.runs TO 'airline_etl_control'@'%';
       GRANT SELECT, INSERT, UPDATE, DELETE ON airline_dashboard.* TO 'airline_builder'@'%';
 
 volumes:

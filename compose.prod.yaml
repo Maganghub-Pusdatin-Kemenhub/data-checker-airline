@@ -20,34 +20,23 @@ services:
     <<: *runtime
     command: ["python", "-m", "uvicorn", "api.etl:app", "--app-dir", "backend/src", "--host", "0.0.0.0", "--port", "8001"]
     environment:
-      SOURCE_DB_HOST: ${SOURCE_DB_HOST:?SOURCE_DB_HOST wajib diisi di .env.prod}
-      SOURCE_DB_PORT: ${SOURCE_DB_PORT:-3306}
-      SOURCE_DB_DATABASE: ${SOURCE_DB_DATABASE:-airline_source}
-      SOURCE_DB_USER: ${SOURCE_DB_USER:-airline_ingest}
-      SOURCE_DB_PASSWORD: ${SOURCE_DB_PASSWORD:?SOURCE_DB_PASSWORD wajib diisi di .env.prod}
       DASHBOARD_DB_HOST: ${DASHBOARD_DB_HOST:?DASHBOARD_DB_HOST wajib diisi di .env.prod}
       DASHBOARD_DB_PORT: ${DASHBOARD_DB_PORT:-3306}
       DASHBOARD_DB_DATABASE: ${DASHBOARD_DB_DATABASE:-airline_dashboard}
       DASHBOARD_DB_USER: ${DASHBOARD_DB_USER:-airline_dashboard_reader}
       DASHBOARD_DB_PASSWORD: ${DASHBOARD_DB_PASSWORD:?DASHBOARD_DB_PASSWORD wajib diisi di .env.prod}
-      DASHBOARD_DB_WRITER_USER: ${DASHBOARD_DB_WRITER_USER:-airline_builder}
-      DASHBOARD_DB_WRITER_PASSWORD: ${DASHBOARD_DB_WRITER_PASSWORD:?DASHBOARD_DB_WRITER_PASSWORD wajib diisi di .env.prod}
-      HUBNET_BASE_URL: ${HUBNET_BASE_URL:-https://hubnet.kemenhub.go.id/backend/api}
-      HUBNET_USER: ${HUBNET_USER:?HUBNET_USER wajib diisi di .env.prod}
-      HUBNET_PASS: ${HUBNET_PASS:?HUBNET_PASS wajib diisi di .env.prod}
+      DASHBOARD_DB_CONTROL_USER: ${DASHBOARD_DB_CONTROL_USER:-airline_etl_control}
+      DASHBOARD_DB_CONTROL_PASSWORD: ${DASHBOARD_DB_CONTROL_PASSWORD:?DASHBOARD_DB_CONTROL_PASSWORD wajib diisi di .env.prod}
       ETL_CONTROL_TOKEN: ${ETL_CONTROL_TOKEN:?ETL_CONTROL_TOKEN wajib diisi di .env.prod}
     ports:
       - "127.0.0.1:${ETL_API_PORT:-8001}:8001"
-    volumes:
-      - etl-results:/app/backend/results
     healthcheck:
       <<: *app-health
       test: ["CMD", "python", "-c", "from socket import create_connection; create_connection(('127.0.0.1', 8001), 3).close()"]
 
   etl-worker:
     <<: *runtime
-    profiles: ["etl"]
-    restart: "no"
+    command: ["python", "backend/src/worker.py", "--serve"]
     environment:
       SOURCE_DB_HOST: ${SOURCE_DB_HOST:?SOURCE_DB_HOST wajib diisi di .env.prod}
       SOURCE_DB_PORT: ${SOURCE_DB_PORT:-3306}

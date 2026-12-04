@@ -24,10 +24,10 @@ CREATE TABLE runs (
     UNIQUE KEY uq_one_public_run (published_month),
     KEY ix_runs_month_status (period_month, status, started_at),
     CONSTRAINT ck_run_month CHECK (DAYOFMONTH(period_month) = 1),
-    CONSTRAINT ck_run_status CHECK (status IN ('running', 'published', 'superseded', 'failed')),
+    CONSTRAINT ck_run_status CHECK (status IN ('queued', 'running', 'published', 'superseded', 'failed')),
     CONSTRAINT ck_run_progress CHECK (progress_pct <= 100),
     CONSTRAINT ck_run_finished CHECK (
-        (status = 'running' AND finished_at IS NULL AND published_at IS NULL)
+        (status IN ('queued', 'running') AND finished_at IS NULL AND published_at IS NULL)
         OR (status = 'failed' AND finished_at IS NOT NULL AND published_at IS NULL)
         OR (status IN ('published', 'superseded') AND finished_at IS NOT NULL AND published_at IS NOT NULL)
     )

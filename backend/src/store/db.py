@@ -1,3 +1,4 @@
+from datetime import date
 import hashlib
 import logging
 import os
@@ -64,6 +65,7 @@ def connect(role: str) -> Any:
         "source": ("SOURCE_DB", "SOURCE_DB"),
         "read": ("DASHBOARD_DB", "DASHBOARD_DB"),
         "dashboard_writer": ("DASHBOARD_DB", "DASHBOARD_DB_WRITER"),
+        "etl_control": ("DASHBOARD_DB", "DASHBOARD_DB_CONTROL"),
     }
     prefix, account = prefixes[role]
     database = os.environ.get(f"{prefix}_DATABASE", "")
@@ -155,3 +157,50 @@ def release_lock(conn: Any, name: str) -> None:
         execute(conn, "SELECT RELEASE_LOCK(%s)", (name,))
     except (mysql.connector.Error, OSError) as cleanup_exc:
         logger.warning("Worker lock cleanup skipped (%s).", type(cleanup_exc).__name__)
+
+
+# --- ETL QUEUE CONTROL (DB2) ---
+
+# Function to enqueue a run in DB2 runs using least-privilege etl_control, because etl-api must not hold HUBNET or DB1 creds
+def enqueue_run(month: date, run_id: str, source: str = "hubnet") -> dict[str, Any]:
+    conn = connect("etl_control")
+    try:
+        existing = execute(
+            conn,
+            "SELECT run_id,period_month,source,status,phase,progress_pct,error_message,payload_deleted_at "
+            "FROM runs WHERE run_id=%s FOR UPDATE",
+            (run_id,),
+        )
+        if existing:
+            ex_id, ex_month, ex_source, ex_status, ex_phase, ex_pct, ex_error, deleted_at = existing[0]
+            if ex_month != month or ex_source != source:
+                raise RunConflict("run_id sudah dipakai untuk bulan atau sumber lain.")
+            conn.commit()
+            return {
+                "run_id": ex_id, "month": ex_month.strftime("%Y-%m"), "status": ex_status,
+                "running": ex_status in ("queued", "running"), "pct": int(ex_pct),
+                "fase": ex_phase, "error": ex_error,
+                "result_available": ex_status in ("published", "superseded") and deleted_at is None,
+            }
+
+        active = execute(conn, "SELECT run_id FROM runs WHERE status IN ('queued','running') LIMIT 1 FOR UPDATE")
+        if active:
+            raise WorkerBusy("Run lain sedang antre atau berjalan.")
+
+        execute(
+            conn,
+            "INSERT INTO runs (run_id,period_month,source,status,started_at,finished_at,published_at,"
+            "phase,progress_pct,error_message,schema_version,record_count) "
+            "VALUES (%s,%s,%s,'queued',UTC_TIMESTAMP(6),NULL,NULL,'Menunggu worker',0,NULL,%s,0)",
+            (run_id, month, source, config.SCHEMA_VERSION),
+        )
+        conn.commit()
+        return {
+            "run_id": run_id, "month": month.strftime("%Y-%m"), "status": "queued",
+            "running": True, "pct": 0, "fase": "Menunggu worker", "error": None, "result_available": False,
+        }
+    except BaseException:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()

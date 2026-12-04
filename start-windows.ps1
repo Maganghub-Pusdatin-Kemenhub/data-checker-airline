@@ -524,9 +524,12 @@ FLUSH PRIVILEGES;
     $db2UsersSql = @"
 CREATE USER IF NOT EXISTS 'airline_dashboard_reader'@'127.0.0.1' IDENTIFIED BY 'demo_dashboard_reader';
 CREATE USER IF NOT EXISTS 'airline_dashboard_reader'@'localhost' IDENTIFIED BY 'demo_dashboard_reader';
+CREATE USER IF NOT EXISTS 'airline_etl_control'@'127.0.0.1' IDENTIFIED BY 'demo_etl_control';
+CREATE USER IF NOT EXISTS 'airline_etl_control'@'localhost' IDENTIFIED BY 'demo_etl_control';
 CREATE USER IF NOT EXISTS 'airline_builder'@'127.0.0.1' IDENTIFIED BY 'demo_builder';
 CREATE USER IF NOT EXISTS 'airline_builder'@'localhost' IDENTIFIED BY 'demo_builder';
 GRANT SELECT ON airline_dashboard.* TO 'airline_dashboard_reader'@'127.0.0.1', 'airline_dashboard_reader'@'localhost';
+GRANT SELECT, INSERT ON airline_dashboard.runs TO 'airline_etl_control'@'127.0.0.1', 'airline_etl_control'@'localhost';
 GRANT SELECT, INSERT, UPDATE, DELETE ON airline_dashboard.* TO 'airline_builder'@'127.0.0.1', 'airline_builder'@'localhost';
 FLUSH PRIVILEGES;
 "@
@@ -597,6 +600,8 @@ function Ensure-BackendEnv {
         "DASHBOARD_DB_DATABASE=airline_dashboard",
         "DASHBOARD_DB_USER=airline_dashboard_reader",
         "DASHBOARD_DB_PASSWORD=demo_dashboard_reader",
+        "DASHBOARD_DB_CONTROL_USER=airline_etl_control",
+        "DASHBOARD_DB_CONTROL_PASSWORD=demo_etl_control",
         "DASHBOARD_DB_WRITER_USER=airline_builder",
         "DASHBOARD_DB_WRITER_PASSWORD=demo_builder",
         "",

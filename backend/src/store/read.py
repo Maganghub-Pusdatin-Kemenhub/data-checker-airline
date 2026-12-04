@@ -320,7 +320,7 @@ def run_status(month: str | None = None, run_id: str | None = None) -> dict[str,
     if requested is not None and result_month != requested.strftime("%Y-%m"):
         raise db.InvalidQuery("run_id tidak cocok dengan bulan.")
     return {
-        "running": status == "running", "pct": int(pct), "fase": phase,
+        "running": status in ("queued", "running"), "pct": int(pct), "fase": phase,
         "run_id": result_id, "error": error, "status": status, "month": result_month,
         "result_available": status in ("published", "superseded") and deleted_at is None,
     }
