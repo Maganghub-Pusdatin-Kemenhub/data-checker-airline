@@ -56,15 +56,16 @@ docker compose exec etl-worker python backend/src/worker.py --month 2026-08 --hu
 Open `http://localhost:8080/`. To reset demo databases cleanly: `docker compose down -v`.
 
 ### Docker Compose — Production (`compose.prod.yaml`)
+Default `up -d` starts only `read-api` and `frontend` (all UI vendor assets are bundled locally for offline/intranet use; each VM only needs the env vars for its own services). Use [`prod_setup.sql.example`](../backend/src/store/sql/split/prod_setup.sql.example) to provision external MySQL 8.4 databases and roles.
 ```powershell
-Copy-Item .env.prod.example .env.prod   # fill HUBNET_*, DB1/DB2, DASHBOARD_DB_CONTROL_PASSWORD, ETL_CONTROL_TOKEN, FRONTEND_ORIGINS, *_BIND, READ_API_UPSTREAM
+Copy-Item .env.prod.example .env.prod   # fill service env vars needed on this VM
 docker compose -f compose.prod.yaml --env-file .env.prod up -d --build --wait
 ```
-Schedule monthly ETL via Cron / Task Scheduler:
+Schedule ETL via Cron / Task Scheduler (one-shot, no 24/7 polling daemon):
 ```powershell
 docker compose -f compose.prod.yaml --env-file .env.prod run --rm etl-worker python backend/src/worker.py --month YYYY-MM --hubnet
 ```
-*(Or trigger the internal `:8001` endpoint with `Authorization: Bearer $ETL_CONTROL_TOKEN` via `POST http://127.0.0.1:8001/runs?month=YYYY-MM&run_id=<uuid>`.)*
+*(Optional: add `--profile etl-queue` on `up -d` to enable `etl-api :8001` and `etl-worker-queue`, then trigger `POST http://127.0.0.1:8001/runs?month=YYYY-MM&run_id=<uuid>` with `Authorization: Bearer $ETL_CONTROL_TOKEN`.)*
 
 ### Windows Local (MySQL + `.venv`)
 - **Automated:** `.\start-windows.ps1` (initializes local MySQL `DB1 :3307` and `DB2 :3308`, starts `fake-hubnet`, `etl-api`, `etl-worker`, `read-api`, and `frontend`, and seeds `2026-08`).
