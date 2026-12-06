@@ -199,7 +199,53 @@ Cocok jika Anda sudah menaruh berkas JSON ekspor di `backend/data/`. Penamaan st
 
 Mode ini menghilangkan `fake-hubnet` serta container DB demo, dan secara default hanya menyalakan `frontend` + `read-api` terhadap server MySQL produksi (`SIMULATION_MODE=false`), sementara ETL berjalan via Cron/Scheduler (`run --rm etl-worker`). Seluruh aset UI (`Tailwind`, `Poppins`, `Chart.js`, `XLSX`) sudah dibundel lokal di `frontend/assets/vendor/` sehingga berjalan offline/intranet.
 
-1. Siapkan database & user di server MySQL 8.4 produksi memakai templat [`prod_setup.sql.example`](backend/src/store/sql/split/prod_setup.sql.example) (terapkan [`db1_source.sql`](backend/src/store/sql/split/db1_source.sql) ke `airline_source` dan [`db2_dashboard.sql`](backend/src/store/sql/split/db2_dashboard.sql) ke `airline_dashboard`; akun `airline_etl_control` bersifat opsional jika tidak memakai `--profile etl-queue`).
+1. Siapkan database & akun pada server MySQL 8.4 produksi (dapat memakai 1 server MySQL bersama dengan 2 database terpisah, atau 2 server DB1 & DB2 terpisah). Ganti `'IP_VM_APP'` dan `'GANTI_PASSWORD_KUAT'` lalu jalankan lewat **DBeaver** (`Alt+X`) atau **Terminal** (`mysql>`):
+
+   <details>
+   <summary>Setup database &amp; akun MySQL 8.4 produksi (DBeaver / Terminal)</summary>
+
+   **A. Buat database &amp; akun peran (DBeaver SQL Editor atau `mysql>`):**
+
+   ```sql
+   -- 1. DB1: airline_source (Source Data dari HUBNET)
+   CREATE DATABASE IF NOT EXISTS airline_source
+       CHARACTER SET utf8mb4
+       COLLATE utf8mb4_bin;
+
+   CREATE USER IF NOT EXISTS 'airline_ingest'@'IP_VM_APP' IDENTIFIED BY 'GANTI_PASSWORD_KUAT';
+   GRANT SELECT, INSERT, UPDATE, DELETE ON airline_source.* TO 'airline_ingest'@'IP_VM_APP';
+
+   -- 2. DB2: airline_dashboard (Hasil evaluasi & ringkasan dashboard)
+   CREATE DATABASE IF NOT EXISTS airline_dashboard
+       CHARACTER SET utf8mb4
+       COLLATE utf8mb4_bin;
+
+   -- Wajib untuk Cron ETL (etl-worker):
+   CREATE USER IF NOT EXISTS 'airline_builder'@'IP_VM_APP' IDENTIFIED BY 'GANTI_PASSWORD_KUAT';
+   GRANT SELECT, INSERT, UPDATE, DELETE ON airline_dashboard.* TO 'airline_builder'@'IP_VM_APP';
+
+   -- Wajib untuk dashboard API (read-api, SELECT saja):
+   CREATE USER IF NOT EXISTS 'airline_dashboard_reader'@'IP_VM_APP' IDENTIFIED BY 'GANTI_PASSWORD_KUAT';
+   GRANT SELECT ON airline_dashboard.* TO 'airline_dashboard_reader'@'IP_VM_APP';
+
+   -- Opsional: hanya diperlukan jika menyalakan `--profile etl-queue` (`etl-api :8001`).
+   -- CREATE USER IF NOT EXISTS 'airline_etl_control'@'IP_VM_APP' IDENTIFIED BY 'GANTI_PASSWORD_KUAT';
+   -- GRANT SELECT, INSERT ON airline_dashboard.runs TO 'airline_etl_control'@'IP_VM_APP';
+
+   FLUSH PRIVILEGES;
+   ```
+
+   **B. Terapkan tabel skema DB1 &amp; DB2:**
+
+   - **Via DBeaver:** buka [`db1_source.sql`](backend/src/store/sql/split/db1_source.sql) pada database `airline_source` lalu jalankan (`Alt+X`), dan buka [`db2_dashboard.sql`](backend/src/store/sql/split/db2_dashboard.sql) pada database `airline_dashboard` lalu jalankan (`Alt+X`).
+   - **Via Terminal:**
+
+     ```bash
+     mysql -h <HOST_DB1> -u root -p airline_source < backend/src/store/sql/split/db1_source.sql
+     mysql -h <HOST_DB2> -u root -p airline_dashboard < backend/src/store/sql/split/db2_dashboard.sql
+     ```
+
+   </details>
 
 2. Salin templat environment produksi (`.env.prod` diabaikan Git) lalu isi kredensial sesuai layanan yang berjalan di VM (untuk multi-VM, VM `frontend` cukup mengisi `FRONTEND_BIND` dan `READ_API_UPSTREAM` tanpa kredensial DB/HUBNET):
 
@@ -682,7 +728,7 @@ Buka bagian di bawah sesuai kebutuhan operasi atau pengujian lanjutan.
 <details>
 <summary>Host terpisah dan koneksi HUBNET asli</summary>
 
-1. Pastikan MySQL 8.4 aktif pada host DB1 dan DB2 dengan charset `utf8mb4` dan collation `utf8mb4_bin` (lihat templat [`prod_setup.sql.example`](backend/src/store/sql/split/prod_setup.sql.example)).
+1. Pastikan MySQL 8.4 aktif pada host DB1 dan DB2 dengan charset `utf8mb4` dan collation `utf8mb4_bin` (lihat blok SQL pada [Opsi A.2: Mode Produksi](#opsi-a-docker)).
 2. Terapkan [`db1_source.sql`](backend/src/store/sql/split/db1_source.sql) ke `airline_source` di DB1, lalu buat akun `airline_ingest` dengan IP host aplikasi.
 3. Terapkan [`db2_dashboard.sql`](backend/src/store/sql/split/db2_dashboard.sql) ke `airline_dashboard` di DB2, lalu buat akun `airline_dashboard_reader` dan `airline_builder` (serta `airline_etl_control` hanya bila mengaktifkan `--profile etl-queue`) dengan IP host aplikasi.
 4. Isi `SOURCE_DB_HOST`, `DASHBOARD_DB_HOST`, `HUBNET_BASE_URL`, `HUBNET_USER`, `HUBNET_PASS`, lalu setel `SIMULATION_MODE=false` pada `backend\.env`.

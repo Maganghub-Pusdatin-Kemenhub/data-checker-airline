@@ -56,7 +56,7 @@ docker compose exec etl-worker python backend/src/worker.py --month 2026-08 --hu
 Open `http://localhost:8080/`. To reset demo databases cleanly: `docker compose down -v`.
 
 ### Docker Compose — Production (`compose.prod.yaml`)
-Default `up -d` starts only `read-api` and `frontend` (all UI vendor assets are bundled locally for offline/intranet use; each VM only needs the env vars for its own services). Use [`prod_setup.sql.example`](../backend/src/store/sql/split/prod_setup.sql.example) to provision external MySQL 8.4 databases and roles.
+Default `up -d` starts only `read-api` and `frontend` (all UI vendor assets are bundled locally for offline/intranet use; each VM only needs the env vars for its own services). Create `airline_source` / `airline_dashboard` and minimal-privilege roles using the SQL block in [`README.md` (Opsi A.2)](../README.md#opsi-a-docker) together with [`db1_source.sql`](../backend/src/store/sql/split/db1_source.sql) and [`db2_dashboard.sql`](../backend/src/store/sql/split/db2_dashboard.sql).
 ```powershell
 Copy-Item .env.prod.example .env.prod   # fill service env vars needed on this VM
 docker compose -f compose.prod.yaml --env-file .env.prod up -d --build --wait
