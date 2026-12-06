@@ -9,13 +9,13 @@ Penyimpanan **Data Checker Airline** dibagi menjadi dua database MySQL 8.4 terpi
 
 ## Bagaimana DB1 dan DB2 Berinteraksi
 
-**DB1** dan **DB2** tidak pernah berkomunikasi langsung (tidak ada replikasi MySQL maupun `JOIN` lintas database). Seluruh alur single-pass dijalankan oleh `worker.py` (dipicu Cron/CLI atau `api/etl.py`) dengan akun berhak akses minimal:
+**DB1** dan **DB2** tidak pernah berkomunikasi langsung (tidak ada replikasi MySQL maupun `JOIN` lintas database). Seluruh alur single-pass dijalankan oleh `worker.py` (dipicu Cron/CLI atau mengklaim antrean DB2 dari `api/etl.py :8001`) dengan akun berhak akses minimal:
 
 ```mermaid
 flowchart LR
-    wrk["worker.py (Cron/CLI) / etl-api :8001"] -->|"airline_ingest: simpan mentah"| db1[("DB1: source_runs + source_records")]
-    wrk -->|"evaluasi checker/ di memori & publish atomik"| db2[("DB2: runs + flights + summaries")]
-    wrk -.->|"airline_ingest: pangkas payload lama"| db1
+    etl["etl-api :8001"] -.->|"airline_etl_control: antre queued"| db2[("DB2: runs + flights + summaries")]
+    wrk["etl-worker / worker.py"] -->|"airline_ingest: simpan & pangkas"| db1[("DB1: source_runs + source_records")]
+    wrk -->|"airline_builder: publish atomik"| db2
     db2 -.->|"airline_dashboard_reader: SELECT published"| api["read-api :8000 -> Dashboard"]
 ```
 

@@ -281,12 +281,12 @@ Browser (:8080 frontend)
 </tr>
 <tr>
 <td>Worker Single-Pass (<code>worker.py</code>)</td>
-<td>Berjalan lewat Cron/CLI maupun thread <code>etl-api :8001</code>, fetch+normalisasi 1x, simpan DB1, jalankan <code>checker/</code> di memori, publish atomik ke DB2, dan pangkas payload DB1 lama.</td>
+<td>Berjalan lewat Cron/CLI maupun mode antrean <code>--serve</code> (mengklaim antrean DB2 dari <code>etl-api :8001</code>), fetch+normalisasi 1x, simpan DB1, jalankan <code>checker/</code> di memori, publish atomik ke DB2, dan pangkas payload DB1 lama.</td>
 <td>Penjadwal produksi serta batas waktu / strategi retry terhadap HUBNET asli perlu ditetapkan.</td>
 </tr>
 <tr>
 <td>Layanan Pemicu (<code>api/etl.py :8001</code>)</td>
-<td>Endpoint internal ber-Bearer token (<code>POST /runs</code> memakai <code>threading.Event</code> + <code>finally: ready.set()</code>, dan <code>GET /runs/{run_id}</code> read-only).</td>
+<td>Endpoint internal ber-Bearer token (<code>POST /runs</code> mengantrekan status <code>'queued'</code> ke DB2 via <code>airline_etl_control</code> tanpa kredensial HUBNET/DB1, dan <code>GET /runs/{run_id}</code> read-only).</td>
 <td>Pembatasan jaringan privat agar port <code>8001</code> tidak terekspos ke publik.</td>
 </tr>
 <tr>

@@ -86,8 +86,8 @@ flowchart LR
 | `store/source.py` | `recover_interrupted`, `save_run`, `prune_older_payloads` | Menandai run yatim DB1, menyimpan `source_runs` + `source_records`, dan memangkas payload bulan lama |
 | `store/write.py` | `recover_interrupted`, `start_run`, `update_progress`, `publish`, `fail_run`, `validate_month` | Lock penulis tunggal & transaksi publish atomik ke DB2 (`published` vs `superseded`) |
 | `store/read.py` | `months`, `overview`, `daily`, `findings`, `flight`, `run_status` | Pembaca snapshot dashboard DB2 (mengembalikan HTTP `410` jika payload telah diganti) |
-| `worker.py` | `run`, `main` | CLI single-pass ETL untuk Cron / Task Scheduler dan backend runner bagi `api/etl.py` |
-| `api/etl.py` | `start_run`, `get_run` | Layanan HTTP internal Bearer-protected (`:8001`) dengan eksekusi thread + `threading.Event` |
+| `worker.py` | `run`, `rebuild`, `run_queued_once`, `main` | Worker ETL portless (`--serve`), CLI single-pass (`--month`) untuk Cron/Task Scheduler, dan DR `--rebuild` DB1→DB2 |
+| `api/etl.py` | `start_run`, `get_run` | Layanan HTTP internal Bearer-protected (`:8001`) untuk antre run `'queued'` ke DB2 via `airline_etl_control` (tanpa kredensial HUBNET/DB1) dan cek status read-only |
 | `api/app.py` | `months`, `overview`, `flight`, `daily`, `findings`, `create_run`, `run_status` | API dashboard read-only (`:8000`) tanpa import `worker`, `ingest`, `store.write`, atau `store.source` |
 | `store/sql/split/` | `db1_source.sql`, `db2_dashboard.sql` | Skema DDL 5 tabel di DB1 (2 tabel) dan DB2 (3 tabel) |
 
