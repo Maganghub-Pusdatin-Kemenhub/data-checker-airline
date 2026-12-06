@@ -14,9 +14,13 @@ Penyimpanan **Data Checker Airline** dibagi menjadi dua database MySQL 8.4 terpi
 ```mermaid
 flowchart LR
     etl["ETL API :8001"] -.->|"antrekan proses ETL"| db2[("DB2<br/>Hasil & Ringkasan")]
-    wrk["ETL Worker"] -->|"simpan source data"| db1[("DB1<br/>Source Data")]
+    db2 -.->|"ambil antrean ETL"| wrk["ETL Worker"]
+    wrk -->|"simpan source data"| db1[("DB1<br/>Source Data")]
     wrk -->|"terbitkan hasil"| db2
     db2 -.->|"baca saja"| api["Read API :8000"]
+
+    style etl stroke:#d97706,stroke-width:2px,stroke-dasharray: 5 5
+    linkStyle 0,1 stroke:#d97706,stroke-width:2px
 ```
 
 1. **Lock DB1, Fetch & Arsip Mentah (`worker.py` + `ingest.py` + `store/source.py`):** Worker lebih dulu mengambil `worker_lock` di DB1 dan memulihkan `source_runs` yang terputus (`source.recover_interrupted` → `InterruptedRun`). Jika DB1 down, eksekusi berhenti bersih tanpa menyentuh HUBNET atau DB2. Data bulanan ditarik dan dinormalisasi sekali di memori (`normalize` → `check_ready`), lalu metadata (`source_runs`) dan payload mentah (`source_records`) disimpan memakai akun `airline_ingest`.

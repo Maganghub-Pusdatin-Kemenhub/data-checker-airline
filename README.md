@@ -15,6 +15,10 @@ flowchart LR
     db1 -.->|"baca source data jika rebuild DB2"| wrk
     wrk -->|"2. cek & simpan hasil"| db2[("DB2 :3308<br/>airline_dashboard")]
     etl["etl-api :8001"] -.->|"antrekan proses ETL"| db2
+    db2 -.->|"ambil antrean ETL"| wrk
+
+    style etl stroke:#d97706,stroke-width:2px,stroke-dasharray: 5 5
+    linkStyle 4,5 stroke:#d97706,stroke-width:2px
 ```
 
 **Read / Dashboard**
