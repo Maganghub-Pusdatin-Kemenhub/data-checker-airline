@@ -15,7 +15,7 @@ The system uses a **Split 2-DB** MySQL 8.4 topology (`airline_source` + `airline
 | **`etl-worker`** (`worker.py --serve`) | `python backend/src/worker.py --serve` *(or `--month` / `--rebuild`)* | None *(outbound only)* | — | DB1 `airline_ingest` (RW) + DB2 `airline_builder` (RW) | `SOURCE_DB_*`, `DASHBOARD_DB_HOST/PORT/DATABASE`, `DASHBOARD_DB_WRITER_*`, `HUBNET_*` |
 | **`etl-api`** | `uvicorn api.etl:app --port 8001` | `127.0.0.1:8001` *(internal)* | `8001` | DB2 `airline_etl_control` (`SELECT, INSERT ON runs` only) + DB2 read (`SELECT`) — **ZERO HUBNET / DB1 creds** | `DASHBOARD_DB_HOST/PORT/DATABASE`, `DASHBOARD_DB_USER/PASSWORD`, `DASHBOARD_DB_CONTROL_USER/PASSWORD`, `ETL_CONTROL_TOKEN` |
 | **`read-api`** | `uvicorn api.app:app --port 8000` | `127.0.0.1:8000` | `8000` | DB2 `airline_dashboard_reader` (**SELECT only**, zero DB1/write creds) | `DASHBOARD_DB_HOST/PORT/DATABASE`, `DASHBOARD_DB_USER/PASSWORD`, `FRONTEND_ORIGINS`, `SIMULATION_MODE`, `ETL_BASE_URL`, `ETL_CONTROL_TOKEN` |
-| **`frontend`** | `python -m http.server 8080` / proxy | `127.0.0.1:8080` | `8080` | None | `<meta name="api-base-url">` in HTML (defaults to `:8000`) |
+| **`frontend`** | `nginx:1.27-alpine` *(Docker)* / `python -m http.server 8080` *(local)* | `0.0.0.0:8080` *(prod)* / `127.0.0.1:8080` *(demo)* | `80` *(Docker)* / `8080` *(local)* | None | `READ_API_UPSTREAM`, `FRONTEND_BIND` *(Docker)*; `<meta name="api-base-url">` *(static)* |
 | **`fake-hubnet`** *(demo only)* | `python backend/dev/fake_hubnet.py` | `127.0.0.1:8100` | `8100` | None | `FAKE_HUBNET_USER`, `FAKE_HUBNET_PASS` |
 
 > **Zero shared credentials:** `read-api` never holds `SOURCE_DB_*` or `DASHBOARD_DB_WRITER_*` credentials, and `etl-api` never holds `SOURCE_DB_*`, `HUBNET_*`, or `DASHBOARD_DB_WRITER_*` credentials (it only queues runs into DB2). Only the portless `etl-worker` container holds HUBNET and write credentials.
@@ -51,23 +51,24 @@ Step-by-step execution inside `worker.run()` (DB1-first so DB2 outages never blo
 ### Docker Compose — Local Demo (`compose.yaml`)
 ```powershell
 docker compose up --build -d --wait
-docker compose exec etl-api python backend/src/worker.py --month 2026-08 --hubnet
+docker compose exec etl-worker python backend/src/worker.py --month 2026-08 --hubnet
 ```
 Open `http://localhost:8080/`. To reset demo databases cleanly: `docker compose down -v`.
 
 ### Docker Compose — Production (`compose.prod.yaml`)
+Default `up -d` starts only `read-api` and `frontend` (all UI vendor assets are bundled locally for offline/intranet use; each VM only needs the env vars for its own services). Create `airline_source` / `airline_dashboard` and minimal-privilege roles using the SQL block in [`README.md` (Opsi A.2)](../README.md#opsi-a-docker) together with [`db1_source.sql`](../backend/src/store/sql/split/db1_source.sql) and [`db2_dashboard.sql`](../backend/src/store/sql/split/db2_dashboard.sql).
 ```powershell
-Copy-Item .env.prod.example .env.prod   # fill HUBNET_*, DB1/DB2, ETL_CONTROL_TOKEN, FRONTEND_ORIGINS
+Copy-Item .env.prod.example .env.prod   # fill service env vars needed on this VM
 docker compose -f compose.prod.yaml --env-file .env.prod up -d --build --wait
 ```
-Schedule monthly ETL via Cron / Task Scheduler:
+Schedule ETL via Cron / Task Scheduler (one-shot, no 24/7 polling daemon):
 ```powershell
 docker compose -f compose.prod.yaml --env-file .env.prod run --rm etl-worker python backend/src/worker.py --month YYYY-MM --hubnet
 ```
-*(Or trigger the internal `:8001` endpoint with `Authorization: Bearer $ETL_CONTROL_TOKEN` via `POST http://127.0.0.1:8001/runs?month=YYYY-MM`.)*
+*(Optional: add `--profile etl-queue` on `up -d` to enable `etl-api :8001` and `etl-worker-queue`, then trigger `POST http://127.0.0.1:8001/runs?month=YYYY-MM&run_id=<uuid>` with `Authorization: Bearer $ETL_CONTROL_TOKEN`.)*
 
 ### Windows Local (MySQL + `.venv`)
-- **Automated:** `.\start-windows.ps1` (initializes local MySQL `DB1 :3307` and `DB2 :3308`, starts `fake-hubnet`, `etl-api`, `read-api`, and `frontend`, and seeds `2026-08`).
+- **Automated:** `.\start-windows.ps1` (initializes local MySQL `DB1 :3307` and `DB2 :3308`, starts `fake-hubnet`, `etl-api`, `etl-worker`, `read-api`, and `frontend`, and seeds `2026-08`).
 - **App services only (DB1/DB2 already running):** `.\start-local.ps1`
 - **Task Scheduler 5-minute rotation:** `.\simulation.ps1 -Target Local -Action Install` then `-Action Start` (or `-Target Docker`).
 

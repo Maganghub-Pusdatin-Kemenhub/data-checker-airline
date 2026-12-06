@@ -9,14 +9,14 @@ Penyimpanan **Data Checker Airline** dibagi menjadi dua database MySQL 8.4 terpi
 
 ## Bagaimana DB1 dan DB2 Berinteraksi
 
-**DB1** dan **DB2** tidak pernah berkomunikasi langsung (tidak ada replikasi MySQL maupun `JOIN` lintas database). Seluruh alur single-pass dijalankan oleh `worker.py` (dipicu Cron/CLI atau `api/etl.py`) dengan akun berhak akses minimal:
+**DB1** dan **DB2** tidak pernah berkomunikasi langsung (tidak ada replikasi MySQL maupun `JOIN` lintas database). Seluruh alur single-pass dijalankan oleh `worker.py` (dipicu Cron/CLI atau mengklaim antrean DB2 dari `api/etl.py :8001`) dengan akun berhak akses minimal:
 
 ```mermaid
 flowchart LR
-    wrk["worker.py (Cron/CLI) / etl-api :8001"] -->|"airline_ingest: simpan mentah"| db1[("DB1: source_runs + source_records")]
-    wrk -->|"evaluasi checker/ di memori & publish atomik"| db2[("DB2: runs + flights + summaries")]
-    wrk -.->|"airline_ingest: pangkas payload lama"| db1
-    db2 -.->|"airline_dashboard_reader: SELECT published"| api["read-api :8000 -> Dashboard"]
+    etl["ETL API :8001"] -.->|"antrekan proses ETL"| db2[("DB2<br/>Hasil & Ringkasan")]
+    wrk["ETL Worker"] -->|"simpan source data"| db1[("DB1<br/>Source Data")]
+    wrk -->|"terbitkan hasil"| db2
+    db2 -.->|"baca saja"| api["Read API :8000"]
 ```
 
 1. **Lock DB1, Fetch & Arsip Mentah (`worker.py` + `ingest.py` + `store/source.py`):** Worker lebih dulu mengambil `worker_lock` di DB1 dan memulihkan `source_runs` yang terputus (`source.recover_interrupted` → `InterruptedRun`). Jika DB1 down, eksekusi berhenti bersih tanpa menyentuh HUBNET atau DB2. Data bulanan ditarik dan dinormalisasi sekali di memori (`normalize` → `check_ready`), lalu metadata (`source_runs`) dan payload mentah (`source_records`) disimpan memakai akun `airline_ingest`.

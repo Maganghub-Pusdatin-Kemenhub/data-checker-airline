@@ -11,10 +11,10 @@ Laporan bulanan angkutan udara dari maskapai yang terintegrasi melalui HUBNET se
 ```mermaid
 flowchart LR
     hub["HUBNET"] -->|"ambil data bulanan"| wrk["etl-worker"]
-    wrk -->|"1. arsip sumber"| db1[("DB1 :3307<br/>airline_source")]
-    wrk -->|"2. simpan hasil"| db2[("DB2 :3308<br/>airline_dashboard")]
-    etl["etl-api :8001"] -.->|"antrekan run"| db2
-    db1 -.->|"rebuild (jika perlu)"| db2
+    wrk -->|"1. simpan source data"| db1[("DB1 :3307<br/>airline_source")]
+    db1 -.->|"baca source data jika rebuild DB2"| wrk
+    wrk -->|"2. cek & simpan hasil"| db2[("DB2 :3308<br/>airline_dashboard")]
+    etl["etl-api :8001"] -.->|"antrekan proses ETL"| db2
 ```
 
 **Read / Dashboard**
@@ -126,7 +126,7 @@ Cocok untuk sekadar mencoba alur sistem memakai 6 rekaman sintetis bawaan (`samp
 2. Jalankan ETL untuk bulan sampel `2026-08`.
 
    ```powershell
-   docker compose exec etl-api python backend/src/worker.py --month 2026-08 --hubnet
+   docker compose exec etl-worker python backend/src/worker.py --month 2026-08 --hubnet
    ```
 
    Hasil: Output berakhir dengan status `published` (`"status": "published"`) lalu buka [http://localhost:8080/](http://localhost:8080/).
@@ -155,9 +155,9 @@ Cocok jika Anda sudah menaruh berkas JSON ekspor di `backend/data/`. Penamaan st
 3. Jalankan ETL untuk setiap bulan yang didaftarkan pada `compose.override.yaml`.
 
    ```powershell
-   docker compose exec etl-api python backend/src/worker.py --month 2026-06 --hubnet
-   docker compose exec etl-api python backend/src/worker.py --month 2026-07 --hubnet
-   docker compose exec etl-api python backend/src/worker.py --month 2026-08 --hubnet
+   docker compose exec etl-worker python backend/src/worker.py --month 2026-06 --hubnet
+   docker compose exec etl-worker python backend/src/worker.py --month 2026-07 --hubnet
+   docker compose exec etl-worker python backend/src/worker.py --month 2026-08 --hubnet
    ```
 
    Hasil: Seluruh bulan berstatus `published` lalu buka [http://localhost:8080/](http://localhost:8080/).
@@ -197,29 +197,77 @@ Cocok jika Anda sudah menaruh berkas JSON ekspor di `backend/data/`. Penamaan st
 <details>
 <summary><strong>Opsi A.2: Mode Produksi — HUBNET Asli (<code>compose.prod.yaml</code>)</strong></summary>
 
-Mode ini menghilangkan `fake-hubnet` serta container DB demo, dan menghubungkan `etl-api`, `etl-worker`, serta `read-api` langsung ke HUBNET dan server MySQL produksi (`SIMULATION_MODE=false`).
+Mode ini menghilangkan `fake-hubnet` serta container DB demo, dan secara default hanya menyalakan `frontend` + `read-api` terhadap server MySQL produksi (`SIMULATION_MODE=false`), sementara ETL berjalan via Cron/Scheduler (`run --rm etl-worker`). Seluruh aset UI (`Tailwind`, `Poppins`, `Chart.js`, `XLSX`) sudah dibundel lokal di `frontend/assets/vendor/` sehingga berjalan offline/intranet.
 
-1. Pastikan skema dan akun peran pada DB1 (`db1_source.sql`) serta DB2 (`db2_dashboard.sql`) sudah diterapkan di server MySQL produksi.
+1. Siapkan database & akun pada server MySQL 8.4 produksi (dapat memakai 1 server MySQL bersama dengan 2 database terpisah, atau 2 server DB1 & DB2 terpisah). Ganti `'IP_VM_APP'` dan `'GANTI_PASSWORD_KUAT'` lalu jalankan lewat **DBeaver** (`Alt+X`) atau **Terminal** (`mysql>`):
 
-2. Salin templat environment produksi (`.env.prod` diabaikan Git) lalu isi kredensial `HUBNET_*`, `SOURCE_DB_*`, `DASHBOARD_DB_*`, `ETL_CONTROL_TOKEN`, dan `FRONTEND_ORIGINS`.
+   <details>
+   <summary>Setup database &amp; akun MySQL 8.4 produksi (DBeaver / Terminal)</summary>
+
+   **A. Buat database &amp; akun peran (DBeaver SQL Editor atau `mysql>`):**
+
+   ```sql
+   -- 1. DB1: airline_source (Source Data dari HUBNET)
+   CREATE DATABASE IF NOT EXISTS airline_source
+       CHARACTER SET utf8mb4
+       COLLATE utf8mb4_bin;
+
+   CREATE USER IF NOT EXISTS 'airline_ingest'@'IP_VM_APP' IDENTIFIED BY 'GANTI_PASSWORD_KUAT';
+   GRANT SELECT, INSERT, UPDATE, DELETE ON airline_source.* TO 'airline_ingest'@'IP_VM_APP';
+
+   -- 2. DB2: airline_dashboard (Hasil evaluasi & ringkasan dashboard)
+   CREATE DATABASE IF NOT EXISTS airline_dashboard
+       CHARACTER SET utf8mb4
+       COLLATE utf8mb4_bin;
+
+   -- Wajib untuk Cron ETL (etl-worker):
+   CREATE USER IF NOT EXISTS 'airline_builder'@'IP_VM_APP' IDENTIFIED BY 'GANTI_PASSWORD_KUAT';
+   GRANT SELECT, INSERT, UPDATE, DELETE ON airline_dashboard.* TO 'airline_builder'@'IP_VM_APP';
+
+   -- Wajib untuk dashboard API (read-api, SELECT saja):
+   CREATE USER IF NOT EXISTS 'airline_dashboard_reader'@'IP_VM_APP' IDENTIFIED BY 'GANTI_PASSWORD_KUAT';
+   GRANT SELECT ON airline_dashboard.* TO 'airline_dashboard_reader'@'IP_VM_APP';
+
+   -- Opsional: hanya diperlukan jika menyalakan `--profile etl-queue` (`etl-api :8001`).
+   -- CREATE USER IF NOT EXISTS 'airline_etl_control'@'IP_VM_APP' IDENTIFIED BY 'GANTI_PASSWORD_KUAT';
+   -- GRANT SELECT, INSERT ON airline_dashboard.runs TO 'airline_etl_control'@'IP_VM_APP';
+
+   FLUSH PRIVILEGES;
+   ```
+
+   **B. Terapkan tabel skema DB1 &amp; DB2:**
+
+   - **Via DBeaver:** buka [`db1_source.sql`](backend/src/store/sql/split/db1_source.sql) pada database `airline_source` lalu jalankan (`Alt+X`), dan buka [`db2_dashboard.sql`](backend/src/store/sql/split/db2_dashboard.sql) pada database `airline_dashboard` lalu jalankan (`Alt+X`).
+   - **Via Terminal:**
+
+     ```bash
+     mysql -h <HOST_DB1> -u root -p airline_source < backend/src/store/sql/split/db1_source.sql
+     mysql -h <HOST_DB2> -u root -p airline_dashboard < backend/src/store/sql/split/db2_dashboard.sql
+     ```
+
+   </details>
+
+2. Salin templat environment produksi (`.env.prod` diabaikan Git) lalu isi kredensial sesuai layanan yang berjalan di VM (untuk multi-VM, VM `frontend` cukup mengisi `FRONTEND_BIND` dan `READ_API_UPSTREAM` tanpa kredensial DB/HUBNET):
 
    ```powershell
    Copy-Item .env.prod.example .env.prod
    ```
 
-3. Build image dan jalankan service produksi di latar belakang.
+3. Build image dan jalankan layanan serving (`frontend` & `read-api`) di latar belakang.
 
    ```powershell
    docker compose -f compose.prod.yaml --env-file .env.prod up -d --build --wait
    ```
 
-   Hasil: `etl-api` dan `read-api` berjalan tanpa `fake-hubnet` (`etl-worker` berjalan sesuai jadwal via profile `etl`).
+   Hasil: `frontend` (Nginx) dan `read-api` berjalan tanpa `fake-hubnet`, container DB demo, maupun daemon polling. *(Jika ingin mengaktifkan antrean HTTP `etl-api :8001` + `etl-worker-queue`, tambahkan `--profile etl-queue`.)*
 
-4. Sajikan folder `frontend/` melalui reverse proxy organisasi (Nginx/Caddy/IIS) dengan TLS dan teruskan `/api` ke `127.0.0.1:8000`, lalu jadwalkan ETL bulanan lewat:
+4. Container `frontend` sudah menyajikan UI dan meneruskan `/api/` ke `READ_API_UPSTREAM` (letakkan reverse proxy TLS organisasi di depan `FRONTEND_BIND` jika memakai HTTPS), lalu jadwalkan ETL lewat Cron/Scheduler:
 
    ```powershell
    docker compose -f compose.prod.yaml --env-file .env.prod run --rm etl-worker python backend/src/worker.py --month YYYY-MM --hubnet
    ```
+
+   *(Opsional: jika menyalakan `--profile etl-queue`, antrekan lewat `POST :8001/runs?month=YYYY-MM&run_id=<uuid>` ber-Bearer token.)*
 
 > **Catatan Performa (`read-api`):** Secara default, `read-api` otomatis mengaktifkan kompresi GZip (`>= 500` byte), *connection pool* MySQL (`DASHBOARD_DB_POOL_SIZE=8`), dan 2 worker proses (`READ_API_WORKERS=2`) tanpa perlu pengaturan tambahan. Jika mengubah keduanya di `.env.prod`, pastikan `READ_API_WORKERS × DASHBOARD_DB_POOL_SIZE` tetap jauh di bawah `max_connections` MySQL (default `151`).
 
@@ -415,8 +463,10 @@ Buka satu tab **Windows PowerShell** pada folder tempat Anda menyimpan repo.
     USE airline_dashboard;
     SOURCE backend/src/store/sql/split/db2_dashboard.sql;
     CREATE USER 'airline_dashboard_reader'@'127.0.0.1' IDENTIFIED BY 'demo_dashboard_reader';
+    CREATE USER 'airline_etl_control'@'127.0.0.1' IDENTIFIED BY 'demo_etl_control';
     CREATE USER 'airline_builder'@'127.0.0.1' IDENTIFIED BY 'demo_builder';
     GRANT SELECT ON airline_dashboard.* TO 'airline_dashboard_reader'@'127.0.0.1';
+    GRANT SELECT, INSERT ON airline_dashboard.runs TO 'airline_etl_control'@'127.0.0.1';
     GRANT SELECT, INSERT, UPDATE, DELETE ON airline_dashboard.* TO 'airline_builder'@'127.0.0.1';
     SHOW TABLES;
     exit
@@ -469,6 +519,8 @@ Gunakan [DBeaver](https://dbeaver.io/download/) sebagai pengganti langkah 13 dan
     DASHBOARD_DB_DATABASE=airline_dashboard
     DASHBOARD_DB_USER=airline_dashboard_reader
     DASHBOARD_DB_PASSWORD=demo_dashboard_reader
+    DASHBOARD_DB_CONTROL_USER=airline_etl_control
+    DASHBOARD_DB_CONTROL_PASSWORD=demo_etl_control
     DASHBOARD_DB_WRITER_USER=airline_builder
     DASHBOARD_DB_WRITER_PASSWORD=demo_builder
 
@@ -629,7 +681,7 @@ Gunakan [`simulation.ps1`](simulation.ps1) untuk menjalankan ETL otomatis setiap
   Hasil: Seluruh unit test lulus dengan ringkasan `passed`.
 
 - Tambahkan `$env:MYSQL_INTEGRATION='1'` (beserta `TEST_MYSQL_HOST`, `TEST_MYSQL_PORT`, `TEST_MYSQL_USER`, `TEST_MYSQL_PASSWORD`) sebelum `pytest` untuk menjalankan integration test MySQL penuh.
-- Ubah `<meta name="api-base-url">` pada [`frontend/index.html`](frontend/index.html), [`frontend/admin.html`](frontend/admin.html), dan [`frontend/maskapai.html`](frontend/maskapai.html) jika URL `read-api` berubah, lalu tambah origin baru ke `FRONTEND_ORIGINS` di `backend/.env`.
+- `<meta name="api-base-url">` pada [`frontend/index.html`](frontend/index.html), [`frontend/admin.html`](frontend/admin.html), dan [`frontend/maskapai.html`](frontend/maskapai.html) default-nya kosong (`""`, same-origin `/api/*` via container Nginx); isi URL `read-api` secara eksplisit hanya jika `frontend/` disajikan tanpa reverse proxy `/api/`, lalu tambah origin baru ke `FRONTEND_ORIGINS`.
 - Buka [OpenAPI docs lokal](http://127.0.0.1:8000/docs) saat `read-api` berjalan untuk meninjau seluruh endpoint.
 
 [Kembali ke atas](#data-checker-airline)
@@ -676,17 +728,17 @@ Buka bagian di bawah sesuai kebutuhan operasi atau pengujian lanjutan.
 <details>
 <summary>Host terpisah dan koneksi HUBNET asli</summary>
 
-1. Pastikan MySQL 8.4 aktif pada host DB1 dan DB2 dengan charset `utf8mb4` dan collation `utf8mb4_bin`.
-2. Terapkan [`db1_source.sql`](backend/src/store/sql/split/db1_source.sql) ke `airline_source` di DB1, lalu buat akun `airline_ingest` (dan opsional `airline_source_reader`) dengan IP host aplikasi.
-3. Terapkan [`db2_dashboard.sql`](backend/src/store/sql/split/db2_dashboard.sql) ke `airline_dashboard` di DB2, lalu buat akun `airline_dashboard_reader` dan `airline_builder` dengan IP host aplikasi.
+1. Pastikan MySQL 8.4 aktif pada host DB1 dan DB2 dengan charset `utf8mb4` dan collation `utf8mb4_bin` (lihat blok SQL pada [Opsi A.2: Mode Produksi](#opsi-a-docker)).
+2. Terapkan [`db1_source.sql`](backend/src/store/sql/split/db1_source.sql) ke `airline_source` di DB1, lalu buat akun `airline_ingest` dengan IP host aplikasi.
+3. Terapkan [`db2_dashboard.sql`](backend/src/store/sql/split/db2_dashboard.sql) ke `airline_dashboard` di DB2, lalu buat akun `airline_dashboard_reader` dan `airline_builder` (serta `airline_etl_control` hanya bila mengaktifkan `--profile etl-queue`) dengan IP host aplikasi.
 4. Isi `SOURCE_DB_HOST`, `DASHBOARD_DB_HOST`, `HUBNET_BASE_URL`, `HUBNET_USER`, `HUBNET_PASS`, lalu setel `SIMULATION_MODE=false` pada `backend\.env`.
-5. **Jika memakai Docker di produksi** (`compose.prod.yaml`, tanpa `fake-hubnet` dan DB demo): salin `.env.prod.example` menjadi `.env.prod`, isi kredensial produksi, lalu jalankan:
+5. **Jika memakai Docker di produksi** (`compose.prod.yaml`, tanpa `fake-hubnet` dan DB demo): salin `.env.prod.example` menjadi `.env.prod`, isi kredensial layanan pada VM tersebut (`FRONTEND_BIND`/`READ_API_UPSTREAM` cukup untuk VM `frontend` tanpa DB/HUBNET), lalu jalankan:
 
    ```powershell
    docker compose -f compose.prod.yaml --env-file .env.prod up -d --build --wait
    ```
 
-   Sajikan folder `frontend/` lewat reverse proxy (Nginx/Caddy/IIS) yang meneruskan `/api` ke `127.0.0.1:8000`, dan jadwalkan ETL lewat `docker compose -f compose.prod.yaml --env-file .env.prod run --rm etl-worker python backend/src/worker.py --month YYYY-MM --hubnet`.
+   Container `frontend` (Nginx) sudah menyajikan UI offline/intranet dan mem-proxy `/api/` ke `READ_API_UPSTREAM` (letakkan reverse proxy TLS di depan `FRONTEND_BIND` jika memakai HTTPS), dan jadwalkan ETL lewat `docker compose -f compose.prod.yaml --env-file .env.prod run --rm etl-worker python backend/src/worker.py --month YYYY-MM --hubnet`.
 
 </details>
 
@@ -717,7 +769,7 @@ Buka bagian di bawah sesuai kebutuhan operasi atau pengujian lanjutan.
   & .\.venv\Scripts\python.exe backend\src\worker.py --rebuild --all-months
 
   # Docker Demo / Produksi
-  docker compose exec etl-api python backend/src/worker.py --rebuild --all-months
+  docker compose exec etl-worker python backend/src/worker.py --rebuild --all-months
   docker compose -f compose.prod.yaml --env-file .env.prod run --rm etl-worker python backend/src/worker.py --rebuild --all-months
   ```
 

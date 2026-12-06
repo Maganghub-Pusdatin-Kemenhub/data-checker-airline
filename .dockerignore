@@ -1,10 +1,15 @@
 **
 !Dockerfile
+!Dockerfile.frontend
 !backend
 backend/*
 !backend/requirements-runtime.txt
 !backend/src
 !backend/src/**
+!frontend
+!frontend/**
+!docker
+!docker/frontend.nginx.conf.template
 **/__pycache__/
 **/*.py[cod]
 **/.env

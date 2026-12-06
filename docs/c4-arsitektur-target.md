@@ -88,8 +88,7 @@ flowchart TB
     db2 -.->|"FOR UPDATE SKIP LOCKED"| worker
     worker -->|"HTTP bulanan (1x fetch)"| hubnet
     worker -->|"airline_ingest (RW)"| db1
-    db1 -.->|"--rebuild (RO DB1, DR)"| worker
-    db1 -.->|"rebuild DB2 dari DB1 (jika perlu)"| db2
+    db1 -.->|"baca source data saat rebuild"| worker
     worker -->|"airline_builder (RW)"| db2
 
     reader -->|"Buka halaman & filter"| dashboard
@@ -148,10 +147,9 @@ flowchart TB
     trg -->|"Mulai run bulan + run_id"| w_ctrl
     w_ctrl -->|"Fetch & normalisasi 1x"| w_ing
     w_ing -->|"HTTP POST bulanan"| hubnet
-    w_ctrl -->|"Stage 1: Lock DB1 & arsip mentah"| w_src
+    w_ctrl -->|"Stage 1: Lock DB1 & simpan source data"| w_src
     w_src -->|"INSERT source_runs + source_records"| db1
-    db1 -.->|"--rebuild: list_latest_completed & load_records"| w_src
-    db1 -.->|"rebuild DB2 dari DB1 (jika perlu)"| db2
+    db1 -.->|"baca source data saat rebuild"| w_src
     w_ctrl -->|"Stage 2: Lock DB2 & start_run"| w_pub
     w_ing -->|"DataFrame siap periksa"| w_rul
     w_rul -->|"CheckedRows"| w_rep
@@ -178,7 +176,7 @@ flowchart TB
 
 ## 6. C3: API baca, penyaji halaman, dan layanan pemicu ETL
 
-API baca menyajikan JSON dari DB2 melalui `store/read.py` tanpa akses tulis DB maupun import ke `worker`/`ingest`. Layanan pemicu ETL (`api/etl.py`) memeriksa Bearer token, menjalankan `worker.run()` di daemon thread memakai `threading.Event` untuk respons cepat `202`/`409`, dan meneruskan query status read-only.
+API baca menyajikan JSON dari DB2 melalui `store/read.py` tanpa akses tulis DB maupun import ke `worker`/`ingest`. Layanan pemicu ETL (`api/etl.py`) memeriksa Bearer token, mengantrekan baris `'queued'` ke DB2 melalui `db.enqueue_run` (`airline_etl_control`) untuk respons cepat `202`/`200`/`409` yang kemudian diklaim oleh worker portless `etl-worker --serve`, dan menyediakan query status read-only.
 
 ```mermaid
 %%{init: {"flowchart": {"nodeSpacing": 36, "rankSpacing": 64, "curve": "stepAfter"}, "themeVariables": {"fontSize": "18px"}}}%%
@@ -200,28 +198,26 @@ flowchart TB
 ```
 
 ```mermaid
-%%{init: {"flowchart": {"nodeSpacing": 36, "rankSpacing": 64, "curve": "stepAfter"}, "themeVariables": {"fontSize": "18px"}}}%%
 flowchart TB
-    operator["Operator / Cron"]
-    api["Container: API baca<br/>Hanya mode simulasi"]
-    worker["worker.run() (Daemon Thread)"]
+    operator["Operator / Jadwal"]
+    api["Read API<br/>khusus mode simulasi"]
     db2[("DB2: airline_dashboard")]
+    wrk["ETL Worker<br/>ambil & jalankan antrean"]
 
-    subgraph etl["Container: Layanan pemicu ETL | api/etl.py :8001"]
+    subgraph etl["Layanan Pemicu ETL (:8001)"]
         direction TB
-        auth["Component: Pemeriksa token<br/>api/etl.py::_require_token<br/>Bearer token ETL_CONTROL_TOKEN"]
-        start["Component: Rute mulai run<br/>POST /runs (start_run)"]
-        status["Component: Rute status run<br/>GET /runs/{run_id} (get_run)"]
-        ev["Component: Sinkronisasi thread<br/>threading.Event (ready) + finally ready.set()"]
+        auth["Cek Token Akses"]
+        start["Terima Permintaan ETL<br/>POST /runs"]
+        status["Cek Status Proses<br/>GET /runs/{id}"]
     end
 
-    operator -->|"HTTP POST /runs & GET /runs/{id} (Bearer)"| auth
-    api -.->|"POST /api/runs saat SIMULATION_MODE=true"| auth
-    auth -->|"Token sah"| start
-    auth -->|"Token sah"| status
-    start -->|"Spawn thread"| ev
-    ev -->|"Jalankan single-pass"| worker
-    status -->|"store/read.run_status (RO)"| db2
+    operator -->|"minta & pantau proses ETL"| auth
+    api -.->|"teruskan saat simulasi"| auth
+    auth --> start
+    auth --> status
+    start -->|"antrekan proses ETL"| db2
+    db2 -.->|"ambil antrean"| wrk
+    status -->|"baca status"| db2
 ```
 
 Urutan pembacaan yang dipertahankan oleh browser (`frontend/assets/js/app.js`):
@@ -261,22 +257,20 @@ flowchart TB
 ### 7.2 Layanan HTTP ETL (`api/etl.py :8001`)
 
 ```mermaid
-%%{init: {"flowchart": {"nodeSpacing": 36, "rankSpacing": 64, "curve": "stepAfter"}, "themeVariables": {"fontSize": "18px"}}}%%
 flowchart TB
-    req["HTTP Client / proxy read-api (SIMULATION_MODE)"]
-    auth["api.etl._require_token (503 / 401)"]
-    start["POST /runs -> start_run"]
-    stat["GET /runs/{run_id} -> get_run"]
-    th["Daemon Thread: worker.run(..., on_started=...) + finally: ready.set()"]
-    ans["202 Accepted / 200 Status / 409 WorkerBusy / 504 Timeout"]
-    rd["read.run_status (404 jika MissingReport)"]
+    req["Klien HTTP / Proxy Simulasi"]
+    auth["Cek Token (_authenticate)"]
+    start["Antrekan Proses ETL (start_run -> enqueue_run)"]
+    stat["Baca Status (get_run -> run_status)"]
+    db2[("DB2: tabel runs")]
+    wrk["ETL Worker (ambil antrean -> run)"]
 
     req --> auth
-    auth -->|"POST"| start
-    auth -->|"GET"| stat
-    start -->|"ready.wait(timeout)"| th
-    th -->|"on_started / selesai / error"| ans
-    stat --> rd
+    auth -->|"POST /runs"| start
+    auth -->|"GET /runs/{id}"| stat
+    start -->|"antrekan proses ETL (202 / 409)"| db2
+    db2 -.->|"proses di latar belakang"| wrk
+    stat -->|"baca status (200 / 404)"| db2
 ```
 
 ### 7.3 Pemeriksaan baris, laporan, dan penggantian atomik DB2
@@ -344,7 +338,7 @@ Split 2-DB single-pass menangani kondisi gagal secara deterministik tanpa state 
 | Worker lain sedang memegang `worker_lock` | `db.acquire_lock` melempar `WorkerBusy`; `api/etl.py` mengembalikan HTTP `409`, dan CLI Cron keluar bersih tanpa merusak run aktif. |
 | DB1 sukses commit lalu DB2 gagal / sedang down | Transaksi DB2 melakukan `ROLLBACK` penuh (`published` lama tetap aman) sementara arsip mentah di DB1 **sudah tersimpan utuh**; saat DB2 pulih, `worker.py --rebuild` menerbitkan ulang DB2 tanpa memanggil HUBNET. |
 | DB2 kosong / corrupt sementara arsip DB1 masih utuh | `worker.py --rebuild --all-months` (atau `--month YYYY-MM [--force]`) membaca `source_records` terbaru DB1 tanpa memanggil HUBNET maupun mengubah DB1, lalu mempublikasikan ulang DB2 secara atomik. |
-| Kegagalan thread latar belakang setelah HTTP `202` | `api/etl.py` menjamin `ready.set()` selalu dipanggil di blok `finally:` dan mencatat exception penuh lewat `logger.exception("Background ETL run %s failed.", canonical_id)` serta menandai run DB2 `failed`. |
+| Kegagalan worker setelah antrean HTTP `202` diterima | `etl-worker --serve` menandai run DB2 `failed` (`write.fail_run`) sementara hasil `published` bulan yang sama tetap utuh; jika worker crash saat `running`, `recover_interrupted` menandainya `failed` (`InterruptedRun`). |
 | Worker menerbitkan versi baru saat pengguna membaca | Pasangan `month` + `run_id` menjaga tampilan konsisten sampai payload lama dihapus saat commit baru; request terhadap payload terhapus menerima HTTP `410` (`ReplacedReport`). |
 | Belum ada hasil untuk bulan tertentu | API mengembalikan status `404` (`MissingReport`); UI tidak memakai file JSON statis atau angka contoh. |
 

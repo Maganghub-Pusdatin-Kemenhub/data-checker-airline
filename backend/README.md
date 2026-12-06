@@ -21,37 +21,20 @@ Alih-alih pipeline multi-hop atau polling daemon, sistem cukup memiliki **dua ja
    `api/etl.py` (`POST /runs`) hanya memvalidasi Bearer token dan menulis baris `'queued'` ke tabel `runs` di **DB2** (`db.enqueue_run` via `airline_etl_control`, tanpa kredensial HUBNET atau DB1). Container **`etl-worker`** (`worker.py --serve`, tanpa port inbound — atau sekali jalan lewat CLI `--month`) mengklaim antrean DB2 (`FOR UPDATE SKIP LOCKED`), **mengunci DB1 lebih dulu** (`source.recover_interrupted`), menarik & menormalkan JSON HUBNET **sekali di memori** (`ingest.py`), mengarsipkannya ke DB1 (`source.save_run`), lalu mengunci DB2 (`write.start_run`), menjalankan `checker/rules.py` dan `checker/reports.py` di memori, menerbitkan hasil atomik ke **DB2** (`write.publish`), dan memangkas payload bulan lama di **DB1** (`source.prune_older_payloads`). Untuk pemulihan bencana DB2, `worker.py --rebuild` membaca arsip **DB1** lalu membangun ulang **DB2** tanpa memanggil HUBNET.
 
 ```mermaid
-%%{init: {"flowchart": {"nodeSpacing": 20, "rankSpacing": 32, "curve": "stepAfter"}, "themeVariables": {"fontSize": "14px"}}}%%
 flowchart LR
-    trg["Cron / worker.py<br/>atau POST :8001/runs"] --> ing["ingest.py<br/>fetch & normalize"]
-    ing --> src["store/source.py<br/>save_run & prune"] --> db1[("DB1<br/>airline_source")]
-    ing --> chk["checker/<br/>rules.py -> reports.py"]
-    db1 -.->|"--rebuild (jika perlu)"| chk
-    db1 -.->|"rebuild DB2 dari DB1 (jika perlu)"| db2
-    chk --> pub["store/write.py<br/>publish atomik"] --> db2[("DB2<br/>airline_dashboard")]
-
-    classDef db fill:#0f294a,stroke:#0b0f19,stroke-width:2px,color:#f8fafc
-    classDef svc fill:#f8fafc,stroke:#111827,stroke-width:1.5px,color:#0b0f19
-    classDef core fill:#e0f2fe,stroke:#0369a1,stroke-width:1.5px,color:#0c4a6e
-    class db1,db2 db
-    class trg,src svc
-    class ing,chk,pub core
+    trg["Jadwal / Pemicu ETL"] --> ing["Ambil & Rapikan Data<br/>ingest.py"]
+    ing --> db1[("DB1: Source Data<br/>airline_source")]
+    ing --> chk["Cek Aturan & Skor<br/>checker/"]
+    db1 -.->|"baca source data saat rebuild"| chk
+    chk --> db2[("DB2: Hasil Dashboard<br/>airline_dashboard")]
 ```
 
 2. **Data Keluar (Read API — Strictly Read-Only):**
    Browser memanggil `api/app.py` (`:8000`), yang membaca snapshot hasil terbit dari `store/read.py` memakai akun `airline_dashboard_reader` (`SELECT` saja di **DB2**). Saat `SIMULATION_MODE=true`, `POST /api/runs` di `app.py` hanya meneruskan request ke `ETL_BASE_URL/runs` (`api/etl.py :8001`) dengan Bearer token.
 
 ```mermaid
-%%{init: {"flowchart": {"nodeSpacing": 20, "rankSpacing": 36, "curve": "stepAfter"}, "themeVariables": {"fontSize": "14px"}}}%%
 flowchart LR
-    db2[("DB2<br/>dashboard")] --> srd["store/read.py"] --> api["api/app.py :8000"] --> ui["Browser"]
-
-    classDef db fill:#0f294a,stroke:#0b0f19,stroke-width:2px,color:#f8fafc
-    classDef svc fill:#f8fafc,stroke:#111827,stroke-width:1.5px,color:#0b0f19
-    classDef core fill:#e0f2fe,stroke:#0369a1,stroke-width:1.5px,color:#0c4a6e
-    class db2 db
-    class api,ui svc
-    class srd core
+    db2[("DB2: Hasil Dashboard<br/>airline_dashboard")] --> api["Read API :8000<br/>api/app.py"] --> ui["Browser"]
 ```
 
 ---
@@ -86,8 +69,8 @@ flowchart LR
 | `store/source.py` | `recover_interrupted`, `save_run`, `prune_older_payloads` | Menandai run yatim DB1, menyimpan `source_runs` + `source_records`, dan memangkas payload bulan lama |
 | `store/write.py` | `recover_interrupted`, `start_run`, `update_progress`, `publish`, `fail_run`, `validate_month` | Lock penulis tunggal & transaksi publish atomik ke DB2 (`published` vs `superseded`) |
 | `store/read.py` | `months`, `overview`, `daily`, `findings`, `flight`, `run_status` | Pembaca snapshot dashboard DB2 (mengembalikan HTTP `410` jika payload telah diganti) |
-| `worker.py` | `run`, `main` | CLI single-pass ETL untuk Cron / Task Scheduler dan backend runner bagi `api/etl.py` |
-| `api/etl.py` | `start_run`, `get_run` | Layanan HTTP internal Bearer-protected (`:8001`) dengan eksekusi thread + `threading.Event` |
+| `worker.py` | `run`, `rebuild`, `run_queued_once`, `main` | Worker ETL portless (`--serve`), CLI single-pass (`--month`) untuk Cron/Task Scheduler, dan DR `--rebuild` DB1→DB2 |
+| `api/etl.py` | `start_run`, `get_run` | Layanan HTTP internal Bearer-protected (`:8001`) untuk antre run `'queued'` ke DB2 via `airline_etl_control` (tanpa kredensial HUBNET/DB1) dan cek status read-only |
 | `api/app.py` | `months`, `overview`, `flight`, `daily`, `findings`, `create_run`, `run_status` | API dashboard read-only (`:8000`) tanpa import `worker`, `ingest`, `store.write`, atau `store.source` |
 | `store/sql/split/` | `db1_source.sql`, `db2_dashboard.sql` | Skema DDL 5 tabel di DB1 (2 tabel) dan DB2 (3 tabel) |
 
