@@ -88,8 +88,7 @@ flowchart TB
     db2 -.->|"FOR UPDATE SKIP LOCKED"| worker
     worker -->|"HTTP bulanan (1x fetch)"| hubnet
     worker -->|"airline_ingest (RW)"| db1
-    db1 -.->|"--rebuild (RO DB1, DR)"| worker
-    db1 -.->|"rebuild DB2 dari DB1 (jika perlu)"| db2
+    db1 -.->|"baca source data saat rebuild"| worker
     worker -->|"airline_builder (RW)"| db2
 
     reader -->|"Buka halaman & filter"| dashboard
@@ -148,10 +147,9 @@ flowchart TB
     trg -->|"Mulai run bulan + run_id"| w_ctrl
     w_ctrl -->|"Fetch & normalisasi 1x"| w_ing
     w_ing -->|"HTTP POST bulanan"| hubnet
-    w_ctrl -->|"Stage 1: Lock DB1 & arsip mentah"| w_src
+    w_ctrl -->|"Stage 1: Lock DB1 & simpan source data"| w_src
     w_src -->|"INSERT source_runs + source_records"| db1
-    db1 -.->|"--rebuild: list_latest_completed & load_records"| w_src
-    db1 -.->|"rebuild DB2 dari DB1 (jika perlu)"| db2
+    db1 -.->|"baca source data saat rebuild"| w_src
     w_ctrl -->|"Stage 2: Lock DB2 & start_run"| w_pub
     w_ing -->|"DataFrame siap periksa"| w_rul
     w_rul -->|"CheckedRows"| w_rep
@@ -200,29 +198,26 @@ flowchart TB
 ```
 
 ```mermaid
-%%{init: {"flowchart": {"nodeSpacing": 36, "rankSpacing": 64, "curve": "stepAfter"}, "themeVariables": {"fontSize": "18px"}}}%%
 flowchart TB
-    operator["Operator / Cron"]
-    api["Container: API baca<br/>Hanya mode simulasi"]
+    operator["Operator / Jadwal"]
+    api["Read API<br/>khusus mode simulasi"]
     db2[("DB2: airline_dashboard")]
-    wrk["Container: etl-worker (tanpa port)<br/>worker.py --serve (klaim antrean)"]
+    wrk["ETL Worker<br/>ambil & jalankan antrean"]
 
-    subgraph etl["Container: Layanan pemicu ETL | api/etl.py :8001"]
+    subgraph etl["Layanan Pemicu ETL (:8001)"]
         direction TB
-        auth["Component: Pemeriksa token<br/>api/etl.py::_authenticate<br/>Bearer token ETL_CONTROL_TOKEN"]
-        start["Component: Rute mulai run<br/>POST /runs (start_run)"]
-        status["Component: Rute status run<br/>GET /runs/{run_id} (get_run)"]
-        enqueue["Component: Antre run DB2<br/>store/db.py::enqueue_run (airline_etl_control)"]
+        auth["Cek Token Akses"]
+        start["Terima Permintaan ETL<br/>POST /runs"]
+        status["Cek Status Proses<br/>GET /runs/{id}"]
     end
 
-    operator -->|"HTTP POST /runs & GET /runs/{id} (Bearer)"| auth
-    api -.->|"POST /api/runs saat SIMULATION_MODE=true"| auth
-    auth -->|"Token sah"| start
-    auth -->|"Token sah"| status
-    start -->|"INSERT status='queued'"| enqueue
-    enqueue -->|"airline_etl_control (runs)"| db2
-    db2 -.->|"claim_next_queued (FOR UPDATE SKIP LOCKED)"| wrk
-    status -->|"store/read.run_status (RO)"| db2
+    operator -->|"minta & pantau proses ETL"| auth
+    api -.->|"teruskan saat simulasi"| auth
+    auth --> start
+    auth --> status
+    start -->|"antrekan proses ETL"| db2
+    db2 -.->|"ambil antrean"| wrk
+    status -->|"baca status"| db2
 ```
 
 Urutan pembacaan yang dipertahankan oleh browser (`frontend/assets/js/app.js`):
@@ -262,26 +257,20 @@ flowchart TB
 ### 7.2 Layanan HTTP ETL (`api/etl.py :8001`)
 
 ```mermaid
-%%{init: {"flowchart": {"nodeSpacing": 36, "rankSpacing": 64, "curve": "stepAfter"}, "themeVariables": {"fontSize": "18px"}}}%%
 flowchart TB
-    req["HTTP Client / proxy read-api (SIMULATION_MODE)"]
-    auth["api.etl._authenticate (503 / 401)"]
-    start["POST /runs -> start_run"]
-    stat["GET /runs/{run_id} -> get_run"]
-    enq["db.enqueue_run (INSERT queued DB2)"]
-    ans["202 Accepted / 200 Status / 409 WorkerBusy atau RunConflict"]
-    db2[("DB2: airline_dashboard (runs)")]
-    wrk["etl-worker --serve: claim_next_queued -> worker.run"]
-    rd["read.run_status (404 jika MissingReport)"]
+    req["Klien HTTP / Proxy Simulasi"]
+    auth["Cek Token (_authenticate)"]
+    start["Antrekan Proses ETL (start_run -> enqueue_run)"]
+    stat["Baca Status (get_run -> run_status)"]
+    db2[("DB2: tabel runs")]
+    wrk["ETL Worker (ambil antrean -> run)"]
 
     req --> auth
-    auth -->|"POST"| start
-    auth -->|"GET"| stat
-    start --> enq
-    enq --> db2
-    enq --> ans
-    db2 -.->|"FOR UPDATE SKIP LOCKED"| wrk
-    stat --> rd
+    auth -->|"POST /runs"| start
+    auth -->|"GET /runs/{id}"| stat
+    start -->|"antrekan proses ETL (202 / 409)"| db2
+    db2 -.->|"proses di latar belakang"| wrk
+    stat -->|"baca status (200 / 404)"| db2
 ```
 
 ### 7.3 Pemeriksaan baris, laporan, dan penggantian atomik DB2

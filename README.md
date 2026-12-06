@@ -11,10 +11,10 @@ Laporan bulanan angkutan udara dari maskapai yang terintegrasi melalui HUBNET se
 ```mermaid
 flowchart LR
     hub["HUBNET"] -->|"ambil data bulanan"| wrk["etl-worker"]
-    wrk -->|"1. arsip sumber"| db1[("DB1 :3307<br/>airline_source")]
-    wrk -->|"2. simpan hasil"| db2[("DB2 :3308<br/>airline_dashboard")]
-    etl["etl-api :8001"] -.->|"antrekan run"| db2
-    db1 -.->|"rebuild (jika perlu)"| db2
+    wrk -->|"1. simpan source data"| db1[("DB1 :3307<br/>airline_source")]
+    db1 -.->|"baca source data jika rebuild DB2"| wrk
+    wrk -->|"2. cek & simpan hasil"| db2[("DB2 :3308<br/>airline_dashboard")]
+    etl["etl-api :8001"] -.->|"antrekan proses ETL"| db2
 ```
 
 **Read / Dashboard**
