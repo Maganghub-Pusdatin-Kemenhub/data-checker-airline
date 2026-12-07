@@ -2,6 +2,8 @@
 
 Quick-reference guide for operating, debugging, and reading the **Data Checker Airline** codebase.
 
+> **Editable VM &amp; Infra Diagram:** Open [`docs/infrastruktur-handoff.drawio`](infrastruktur-handoff.drawio) in Draw.io (desktop, VS Code extension, or app.diagrams.net) for the editable infrastructure &amp; VM allocation diagram.
+
 ---
 
 ## 1. Infrastructure & Port Map
