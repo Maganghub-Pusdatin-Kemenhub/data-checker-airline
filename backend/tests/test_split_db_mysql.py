@@ -117,13 +117,43 @@ def test_real_dual_db_single_pass_publish_prune_and_isolation(monkeypatch, fligh
     assert read.run_status(run_id=bad_id)["status"] == "failed"
     assert read.overview("2026-08")["meta"]["run_id"] == second_id
 
-    # 7. Option B DB2 queue: db.enqueue_run inserts 'queued' and portless worker.run_queued_once completes it.
+    # 7. Option B DB2 queue: least-privilege etl_control (SELECT, INSERT on runs) inserts 'queued' and worker completes it.
+    ctl_user = f"itest_ctl_{uuid4().hex[:8]}"
+    ctl_pass = "ItestCtlPass!1"
+    admin_conn = scratch_mysql.session()
+    try:
+        db.execute(admin_conn, f"CREATE USER `{ctl_user}`@`%` IDENTIFIED BY %s", (ctl_pass,))
+        db.execute(admin_conn, f"GRANT SELECT, INSERT ON `{result_db}`.runs TO `{ctl_user}`@`%`")
+        admin_conn.commit()
+    finally:
+        admin_conn.close()
+
+    def connect_with_restricted_control(role):
+        if role == "etl_control":
+            return mysql.connector.connect(
+                host=scratch_mysql.host, port=scratch_mysql.port, user=ctl_user, password=ctl_pass,
+                database=result_db, autocommit=False, connection_timeout=5,
+                charset="utf8mb4", collation="utf8mb4_bin", time_zone="+00:00",
+                sql_mode="STRICT_ALL_TABLES,NO_ENGINE_SUBSTITUTION",
+            )
+        return connect(role)
+
     queued_id = str(uuid4())
-    queued = db.enqueue_run(month, queued_id, source="hubnet")
-    assert queued["status"] == "queued" and queued["running"] is True
-    assert read.run_status(run_id=queued_id)["running"] is True
-    with pytest.raises(db.WorkerBusy):
-        db.enqueue_run(month, str(uuid4()), source="hubnet")
+    try:
+        monkeypatch.setattr(db, "connect", connect_with_restricted_control)
+        queued = db.enqueue_run(month, queued_id, source="hubnet")
+        assert queued["status"] == "queued" and queued["running"] is True
+        assert read.run_status(run_id=queued_id)["running"] is True
+        with pytest.raises(db.WorkerBusy):
+            db.enqueue_run(month, str(uuid4()), source="hubnet")
+    finally:
+        monkeypatch.setattr(db, "connect", connect)
+        cleanup_conn = scratch_mysql.session()
+        try:
+            db.execute(cleanup_conn, f"DROP USER IF EXISTS `{ctl_user}`@`%`")
+            cleanup_conn.commit()
+        finally:
+            cleanup_conn.close()
 
     monkeypatch.setattr(ingest, "fetch_month", lambda m: flight_records)
     served = worker.run_queued_once(connect=connect)
