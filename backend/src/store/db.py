@@ -161,14 +161,27 @@ def release_lock(conn: Any, name: str) -> None:
 
 # --- ETL QUEUE CONTROL (DB2) ---
 
+# Function to derive a schema-scoped enqueue lock name within MySQL's 64-char limit
+def _enqueue_lock_name(conn: Any) -> str:
+    database = str(execute(conn, "SELECT DATABASE()")[0][0])
+    return "airline-enqueue:" + hashlib.sha256(database.encode()).hexdigest()[:40]
+
+
 # Function to enqueue a run in DB2 runs using least-privilege etl_control, because etl-api must not hold HUBNET or DB1 creds
 def enqueue_run(month: date, run_id: str, source: str = "hubnet") -> dict[str, Any]:
     conn = connect("etl_control")
+    enqueue_lock: str | None = None
     try:
+        lock_key = _enqueue_lock_name(conn)
+        if execute(conn, "SELECT GET_LOCK(%s, 5)", (lock_key,))[0][0] != 1:
+            raise WorkerBusy("Antrean ETL sedang sibuk; coba lagi sebentar.")
+        enqueue_lock = lock_key
+        conn.rollback()  # Start the InnoDB snapshot after acquiring GET_LOCK.
+
         existing = execute(
             conn,
             "SELECT run_id,period_month,source,status,phase,progress_pct,error_message,payload_deleted_at "
-            "FROM runs WHERE run_id=%s FOR UPDATE",
+            "FROM runs WHERE run_id=%s",
             (run_id,),
         )
         if existing:
@@ -183,7 +196,7 @@ def enqueue_run(month: date, run_id: str, source: str = "hubnet") -> dict[str, A
                 "result_available": ex_status in ("published", "superseded") and deleted_at is None,
             }
 
-        active = execute(conn, "SELECT run_id FROM runs WHERE status IN ('queued','running') LIMIT 1 FOR UPDATE")
+        active = execute(conn, "SELECT run_id FROM runs WHERE status IN ('queued','running') LIMIT 1")
         if active:
             raise WorkerBusy("Run lain sedang antre atau berjalan.")
 
@@ -203,4 +216,6 @@ def enqueue_run(month: date, run_id: str, source: str = "hubnet") -> dict[str, A
         conn.rollback()
         raise
     finally:
+        if enqueue_lock is not None:
+            release_lock(conn, enqueue_lock)
         conn.close()

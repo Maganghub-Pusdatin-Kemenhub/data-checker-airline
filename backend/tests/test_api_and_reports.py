@@ -271,6 +271,19 @@ def test_manual_proxy_rejects_mismatched_etl_receipt(client, monkeypatch):
     assert response.status_code == 502
 
 
+def test_manual_proxy_accepts_queued_etl_receipt(client, monkeypatch):
+    api_module = importlib.import_module("api.app")
+    run_id = "00000000-0000-4000-8000-000000000002"
+    queued_payload = {
+        "run_id": run_id, "month": "2026-08", "status": "queued",
+        "running": True, "pct": 0, "fase": "Menunggu worker", "error": None, "result_available": False,
+    }
+    monkeypatch.setattr(api_module, "_post_etl_run", lambda *a: httpx.Response(202, json=queued_payload))
+    response = client.post("/api/runs", params={"month": "2026-08", "run_id": run_id})
+    assert response.status_code == 202
+    assert response.json() == queued_payload
+
+
 def test_etl_api_routes_auth_enqueue_and_readonly_status(monkeypatch):
     etl_module = importlib.import_module("api.etl")
     monkeypatch.setattr(config, "ETL_CONTROL_TOKEN", "etl-secret")

@@ -49,7 +49,7 @@ _ETL_ERROR_MAP = {
     409: (409, "Run sedang berlangsung atau run_id tidak cocok."),
     422: (422, "Parameter bulan atau run_id tidak sah."),
 }
-_VALID_RUN_STATES = {"running", "published", "superseded", "failed"}
+_VALID_RUN_STATES = {"queued", "running", "published", "superseded", "failed"}
 
 for _exc_type, _status, _code, _fixed in _READ_ERRORS:
     async def _read_error_handler(
