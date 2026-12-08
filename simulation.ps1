@@ -4,9 +4,11 @@ param(
     [ValidateSet('Docker','Local')][string]$Target = 'Local',
     [ValidateSet('rotate','latest','custom')][string]$Mode = 'rotate',
     [string]$Month,
-    [string]$Python = ''
+    [string]$Python = '',
+    [ValidateRange(1, 1440)][int]$IntervalMinutes = 5
 )
 $ErrorActionPreference = 'Stop'
+$hasExplicitInterval = $PSBoundParameters.ContainsKey('IntervalMinutes')
 
 $taskName = if ($Target -eq 'Docker') { 'HUBNET-Docker-ETL' } else { 'HUBNET-ETL-Simulation' }
 $runtimeDir = Join-Path $PSScriptRoot 'backend\results\simulation'
@@ -14,10 +16,22 @@ $dockerConfigPath = Join-Path $runtimeDir 'docker-config.json'
 $dockerStatePath = Join-Path $runtimeDir 'docker-state.json'
 $dockerLogPath = Join-Path $runtimeDir 'docker-ticks.log'
 
-function New-FiveMinuteTrigger {
+function New-IntervalTrigger {
+    param([int]$Minutes = 5)
     $now = Get-Date
-    $next = $now.Date.AddMinutes(([Math]::Floor($now.TimeOfDay.TotalMinutes / 5) + 1) * 5)
-    New-ScheduledTaskTrigger -Once -At $next -RepetitionInterval (New-TimeSpan -Minutes 5)
+    $next = $now.Date.AddMinutes(([Math]::Floor($now.TimeOfDay.TotalMinutes / $Minutes) + 1) * $Minutes)
+    New-ScheduledTaskTrigger -Once -At $next -RepetitionInterval (New-TimeSpan -Minutes $Minutes)
+}
+
+function Resolve-IntervalMinutes {
+    param([string]$Name, [int]$Requested, [bool]$Explicit)
+    if ($Explicit) { return $Requested }
+    $task = Get-ScheduledTask -TaskName $Name -ErrorAction SilentlyContinue
+    if ($task -and $task.Triggers.Count -gt 0 -and $task.Triggers[0].Repetition.Interval) {
+        $mins = [int][Math]::Round([System.Xml.XmlConvert]::ToTimeSpan($task.Triggers[0].Repetition.Interval).TotalMinutes)
+        if ($mins -ge 1 -and $mins -le 1440) { return $mins }
+    }
+    return $Requested
 }
 
 function Get-DataMonths {
@@ -105,7 +119,7 @@ function Invoke-DockerTick {
     $prevPref = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     try {
-        $output = & docker compose exec -T etl-worker python backend/src/worker.py --month $selectedMonth --hubnet 2>&1
+        $output = & docker compose run --rm etl-worker python backend/src/worker.py --month $selectedMonth --hubnet 2>&1
         $code = $LASTEXITCODE
     } finally {
         $ErrorActionPreference = $prevPref
@@ -152,7 +166,7 @@ if ($Target -eq 'Docker') {
                 -WorkingDirectory $PSScriptRoot
             $principal = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Limited
             $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero)
-            Register-ScheduledTask -TaskName $taskName -Action $taskAction -Trigger (New-FiveMinuteTrigger) -Principal $principal -Settings $settings -Description 'Simulasi Docker HUBNET: satu bulan setiap lima menit.' | Out-Null
+            Register-ScheduledTask -TaskName $taskName -Action $taskAction -Trigger (New-IntervalTrigger -Minutes $IntervalMinutes) -Principal $principal -Settings $settings -Description "Simulasi Docker HUBNET: satu bulan setiap $IntervalMinutes menit." | Out-Null
             Disable-ScheduledTask -TaskName $taskName | Out-Null
         }
         'Mode' { Set-DockerMode | Out-Null }
@@ -160,7 +174,8 @@ if ($Target -eq 'Docker') {
             if (-not (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue)) {
                 throw "Task '$taskName' belum terpasang. Jalankan -Action Install -Target Docker terlebih dahulu."
             }
-            Set-ScheduledTask -TaskName $taskName -Trigger (New-FiveMinuteTrigger) | Out-Null
+            $mins = Resolve-IntervalMinutes -Name $taskName -Requested $IntervalMinutes -Explicit $hasExplicitInterval
+            Set-ScheduledTask -TaskName $taskName -Trigger (New-IntervalTrigger -Minutes $mins) | Out-Null
             Enable-ScheduledTask -TaskName $taskName | Out-Null
         }
         'Stop' {
@@ -227,12 +242,13 @@ switch ($Action) {
         $taskAction = New-ScheduledTaskAction -Execute $pythonWindowless -Argument ('"' + $runner + '" tick') -WorkingDirectory $PSScriptRoot
         $principal = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Limited
         $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero)
-        Register-ScheduledTask -TaskName $taskName -Action $taskAction -Trigger (New-FiveMinuteTrigger) -Principal $principal -Settings $settings -Description 'Simulasi lokal HUBNET: satu bulan setiap lima menit. Layanan dinyalakan manual.' | Out-Null
+        Register-ScheduledTask -TaskName $taskName -Action $taskAction -Trigger (New-IntervalTrigger -Minutes $IntervalMinutes) -Principal $principal -Settings $settings -Description "Simulasi lokal HUBNET: satu bulan setiap $IntervalMinutes menit. Layanan dinyalakan manual." | Out-Null
         Disable-ScheduledTask -TaskName $taskName | Out-Null
     }
     'Mode' { Set-LocalSimulationMode }
     'Start' {
-        Set-ScheduledTask -TaskName $taskName -Trigger (New-FiveMinuteTrigger) | Out-Null
+        $mins = Resolve-IntervalMinutes -Name $taskName -Requested $IntervalMinutes -Explicit $hasExplicitInterval
+        Set-ScheduledTask -TaskName $taskName -Trigger (New-IntervalTrigger -Minutes $mins) | Out-Null
         Enable-ScheduledTask -TaskName $taskName | Out-Null
     }
     'Stop' {

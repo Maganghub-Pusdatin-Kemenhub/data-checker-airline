@@ -2,6 +2,8 @@
 
 Quick-reference guide for operating, debugging, and reading the **Data Checker Airline** codebase.
 
+> **Editable VM &amp; Infra Diagram:** Open [`docs/infrastruktur-handoff.drawio`](infrastruktur-handoff.drawio) in Draw.io (desktop, VS Code extension, or app.diagrams.net) for the editable infrastructure &amp; VM allocation diagram.
+
 ---
 
 ## 1. Infrastructure & Port Map
@@ -10,15 +12,15 @@ The system uses a **Split 2-DB** MySQL 8.4 topology (`airline_source` + `airline
 
 | Component | Entrypoint / Image | Host Port | Container Port | MySQL Role & Permissions | Key Environment Variables |
 | --- | --- | --- | --- | --- | --- |
-| **`db1`** (`airline_source`) | `mysql:8.4.13` (`db1_source.sql`) | `127.0.0.1:3307` *(demo)* | `3306` | Owns `source_runs`, `source_records` | `MYSQL_DATABASE`, `MYSQL_ROOT_PASSWORD` |
-| **`db2`** (`airline_dashboard`) | `mysql:8.4.13` (`db2_dashboard.sql`) | `127.0.0.1:3308` *(demo)* | `3306` | Owns `runs`, `flights`, `summaries` | `MYSQL_DATABASE`, `MYSQL_ROOT_PASSWORD` |
-| **`etl-worker`** (`worker.py --serve`) | `python backend/src/worker.py --serve` *(or `--month` / `--rebuild`)* | None *(outbound only)* | — | DB1 `airline_ingest` (RW) + DB2 `airline_builder` (RW) | `SOURCE_DB_*`, `DASHBOARD_DB_HOST/PORT/DATABASE`, `DASHBOARD_DB_WRITER_*`, `HUBNET_*` |
-| **`etl-api`** | `uvicorn api.etl:app --port 8001` | `127.0.0.1:8001` *(internal)* | `8001` | DB2 `airline_etl_control` (`SELECT, INSERT ON runs` only) + DB2 read (`SELECT`) — **ZERO HUBNET / DB1 creds** | `DASHBOARD_DB_HOST/PORT/DATABASE`, `DASHBOARD_DB_USER/PASSWORD`, `DASHBOARD_DB_CONTROL_USER/PASSWORD`, `ETL_CONTROL_TOKEN` |
-| **`read-api`** | `uvicorn api.app:app --port 8000` | `127.0.0.1:8000` | `8000` | DB2 `airline_dashboard_reader` (**SELECT only**, zero DB1/write creds) | `DASHBOARD_DB_HOST/PORT/DATABASE`, `DASHBOARD_DB_USER/PASSWORD`, `FRONTEND_ORIGINS`, `SIMULATION_MODE`, `ETL_BASE_URL`, `ETL_CONTROL_TOKEN` |
-| **`frontend`** | `nginx:1.27-alpine` *(Docker)* / `python -m http.server 8080` *(local)* | `0.0.0.0:8080` *(prod)* / `127.0.0.1:8080` *(demo)* | `80` *(Docker)* / `8080` *(local)* | None | `READ_API_UPSTREAM`, `FRONTEND_BIND` *(Docker)*; `<meta name="api-base-url">` *(static)* |
-| **`fake-hubnet`** *(demo only)* | `python backend/dev/fake_hubnet.py` | `127.0.0.1:8100` | `8100` | None | `FAKE_HUBNET_USER`, `FAKE_HUBNET_PASS` |
+| **`db1`** (`airline_source`) | `mysql:8.4.13` (`db1_source.sql` + `docker/init-mysql.sh`, volume `db1-data`) | `127.0.0.1:3307` *(configurable via `DB1_BIND`)* | `3306` | Owns `source_runs`, `source_records` | `DB1_BIND`, `MYSQL_ROOT_PASSWORD`, `SOURCE_DB_HOST/PORT/DATABASE`, `DB_WRITER_*` |
+| **`db2`** (`airline_dashboard`) | `mysql:8.4.13` (`db2_dashboard.sql` + `docker/init-mysql.sh`, volume `db2-data`) | `127.0.0.1:3308` *(configurable via `DB2_BIND`)* | `3306` | Owns `runs`, `flights`, `summaries` | `DB2_BIND`, `MYSQL_ROOT_PASSWORD`, `DASHBOARD_DB_HOST/PORT/DATABASE`, `DB_READER_*`, `DB_WRITER_*` |
+| **`etl-worker`** / **`etl-worker-queue`** | `python backend/src/worker.py --month ...` *(default `run --rm`)* / `--serve` *(optional `etl-queue` profile)* | None *(outbound only)* | — | `airline_writer` (RW on DB1 & DB2) | `SOURCE_DB_HOST/PORT/DATABASE`, `DASHBOARD_DB_HOST/PORT/DATABASE`, `DB_WRITER_*`, `HUBNET_*` |
+| **`etl-api`** *(optional `etl-queue` profile)* | `uvicorn api.etl:app --port 8001` | `127.0.0.1:8001` *(configurable via `ETL_API_BIND`)* | `8001` | `airline_writer` (DB2 queue) + `airline_reader` (DB2 read) — **ZERO HUBNET / DB1 host creds** | `DASHBOARD_DB_HOST/PORT/DATABASE`, `DB_READER_*`, `DB_WRITER_*`, `ETL_CONTROL_TOKEN`, `ETL_API_BIND` |
+| **`read-api`** | `uvicorn api.app:app --port 8000` | `0.0.0.0:8000` *(configurable via `READ_API_BIND`; `127.0.0.1:8000` local Windows)* | `8000` | `airline_reader` (**SELECT only**, zero DB1/write creds) | `DASHBOARD_DB_HOST/PORT/DATABASE`, `DB_READER_*`, `FRONTEND_ORIGINS`, `SIMULATION_MODE`, `ETL_BASE_URL`, `ETL_CONTROL_TOKEN`, `READ_API_WORKERS`, `DASHBOARD_DB_POOL_SIZE` |
+| **`frontend`** | `nginx:1.27-alpine` *(Docker; `resolver 127.0.0.11 valid=5s ipv6=off`)* / `python -m http.server 8080` *(local)* | `0.0.0.0:8080` *(configurable via `FRONTEND_BIND`; `127.0.0.1:8080` local Windows)* | `80` *(Docker)* / `8080` *(local)* | None | `READ_API_UPSTREAM`, `FRONTEND_BIND` *(Docker)*; `<meta name="api-base-url">` *(static)* |
+| **`fake-hubnet`** *(optional `fake-hubnet` profile)* | `python backend/dev/fake_hubnet.py` | `127.0.0.1:8100` *(internal)* | `8100` | None | `HUBNET_USER`/`HUBNET_PASS` *(mapped to `FAKE_HUBNET_USER`/`FAKE_HUBNET_PASS`)* |
 
-> **Zero shared credentials:** `read-api` never holds `SOURCE_DB_*` or `DASHBOARD_DB_WRITER_*` credentials, and `etl-api` never holds `SOURCE_DB_*`, `HUBNET_*`, or `DASHBOARD_DB_WRITER_*` credentials (it only queues runs into DB2). Only the portless `etl-worker` container holds HUBNET and write credentials.
+> **Zero shared write credentials on `read-api`:** `read-api` never holds `DB_WRITER_*` or `HUBNET_*` credentials (it only runs `SELECT` on DB2), and `etl-api` never holds `HUBNET_*` or `SOURCE_DB_HOST` credentials. Only `etl-worker` holds HUBNET and DB1 write credentials.
 
 ---
 
@@ -48,24 +50,38 @@ Step-by-step execution inside `worker.run()` (DB1-first so DB2 outages never blo
 
 ## 3. How to Run
 
-### Docker Compose — Local Demo (`compose.yaml`)
-```powershell
-docker compose up --build -d --wait
-docker compose exec etl-worker python backend/src/worker.py --month 2026-08 --hubnet
-```
-Open `http://localhost:8080/`. To reset demo databases cleanly: `docker compose down -v`.
+### Docker Compose (`compose.yaml` + `.env`)
 
-### Docker Compose — Production (`compose.prod.yaml`)
-Default `up -d` starts only `read-api` and `frontend` (all UI vendor assets are bundled locally for offline/intranet use; each VM only needs the env vars for its own services). Create `airline_source` / `airline_dashboard` and minimal-privilege roles using the SQL block in [`README.md` (Opsi A.2)](../README.md#opsi-a-docker) together with [`db1_source.sql`](../backend/src/store/sql/split/db1_source.sql) and [`db2_dashboard.sql`](../backend/src/store/sql/split/db2_dashboard.sql).
+One unified [`compose.yaml`](../compose.yaml) covers local PoC/demo and production (`1 VM` or `multi-VM` / external MySQL). All UI vendor assets are bundled locally for offline/intranet use.
+
 ```powershell
-Copy-Item .env.prod.example .env.prod   # fill service env vars needed on this VM
-docker compose -f compose.prod.yaml --env-file .env.prod up -d --build --wait
+Copy-Item .env.example .env   # fill passwords, HUBNET creds, and mode flags
 ```
-Schedule ETL via Cron / Task Scheduler (one-shot, no 24/7 polling daemon):
+
+Select one mode in `.env` (`SIMULATION_MODE` + `COMPOSE_PROFILES`):
+
+| Mode | `.env` Setting | Containers |
+| --- | --- | --- |
+| **Prod Cron (default)** | `SIMULATION_MODE=false`, `COMPOSE_PROFILES=` | **4** (`db1`, `db2`, `read-api`, `frontend`) |
+| **Button ON (manual queue)** | `SIMULATION_MODE=true`, `COMPOSE_PROFILES=etl-queue` | **6** (+ `etl-api`, `etl-worker-queue`) |
+| **Local without button** | `SIMULATION_MODE=false`, `COMPOSE_PROFILES=fake-hubnet` | **5** (+ `fake-hubnet`) |
+| **Local with button** | `SIMULATION_MODE=true`, `COMPOSE_PROFILES=etl-queue,fake-hubnet` | **7** (+ `etl-api`, `etl-worker-queue`, `fake-hubnet`) |
+
+Start or update containers (no CLI `--profile` flags needed):
 ```powershell
-docker compose -f compose.prod.yaml --env-file .env.prod run --rm etl-worker python backend/src/worker.py --month YYYY-MM --hubnet
+docker compose up -d --build --wait
 ```
-*(Optional: add `--profile etl-queue` on `up -d` to enable `etl-api :8001` and `etl-worker-queue`, then trigger `POST http://127.0.0.1:8001/runs?month=YYYY-MM&run_id=<uuid>` with `Authorization: Bearer $ETL_CONTROL_TOKEN`.)*
+To turn an active profile off without wiping `db1-data`/`db2-data`: `docker compose --profile '*' down` then `docker compose up -d --wait` *(add `-v` only for a full DB reset)*.
+
+Schedule ETL via Cron / Task Scheduler (one-shot, no 24/7 polling daemon; use `2026-08` for PoC):
+```powershell
+docker compose run --rm etl-worker python backend/src/worker.py --month YYYY-MM --hubnet
+```
+
+Multi-VM or existing external MySQL splits (set `SOURCE_DB_HOST`, `DASHBOARD_DB_HOST`, and `READ_API_UPSTREAM` in `.env`, and run the SQL block in [`README.md` (Opsi A.2)](../README.md#opsi-a-docker) with [`db1_source.sql`](../backend/src/store/sql/split/db1_source.sql) and [`db2_dashboard.sql`](../backend/src/store/sql/split/db2_dashboard.sql) when using an existing MySQL server):
+- **App + FE (external DB):** `docker compose up -d --build --wait read-api frontend`
+- **FE only (no DB/HUBNET secrets):** `docker compose up -d --build --wait frontend`
+- **DB only on separate DB VM (set `DB1_BIND` & `DB2_BIND`):** `docker compose up -d --wait db1 db2`
 
 ### Windows Local (MySQL + `.venv`)
 - **Automated:** `.\start-windows.ps1` (initializes local MySQL `DB1 :3307` and `DB2 :3308`, starts `fake-hubnet`, `etl-api`, `etl-worker`, `read-api`, and `frontend`, and seeds `2026-08`).
@@ -117,7 +133,7 @@ The core backend in [`backend/src/`](../backend/src/) consists of **11 Python fi
 | 7 | `backend/src/store/write.py` | DB2 (`airline_dashboard`) writes: `recover_interrupted`, `start_run`, `claim_next_queued`, `progress`, `publish`, `fail_run`. |
 | 8 | `backend/src/store/read.py` | DB2 read-only snapshot queries (`months`, `overview`, `daily`, `findings`, `flight`, `run_status`). |
 | 9 | `backend/src/worker.py` | Portless ETL container (`--serve`), CLI (`--month`), and DB1->DB2 DR (`--rebuild`) tying steps 1–8 together. |
-| 10 | `backend/src/api/etl.py` | Internal `:8001` FastAPI (`POST /runs` enqueue to DB2 via `airline_etl_control`, read-only `GET /runs/{run_id}`). |
+| 10 | `backend/src/api/etl.py` | Internal `:8001` FastAPI (`POST /runs` enqueue to DB2 via `airline_writer`, read-only `GET /runs/{run_id}`). |
 | 11 | `backend/src/api/app.py` | Public `:8000` FastAPI (`GET /api/*` read-only routes + simulation proxy to `:8001`). |
 
 ### Strict 1-Way Import Boundaries (Tested in `backend/tests/test_store_boundary.py`)
