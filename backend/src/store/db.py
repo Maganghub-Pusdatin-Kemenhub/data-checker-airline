@@ -62,10 +62,10 @@ def reset_read_pools() -> None:
 def connect(role: str) -> Any:
     config.load_env()
     prefixes = {
-        "source": ("SOURCE_DB", "SOURCE_DB"),
-        "read": ("DASHBOARD_DB", "DASHBOARD_DB"),
-        "dashboard_writer": ("DASHBOARD_DB", "DASHBOARD_DB_WRITER"),
-        "etl_control": ("DASHBOARD_DB", "DASHBOARD_DB_CONTROL"),
+        "source": ("SOURCE_DB", "DB_WRITER"),
+        "read": ("DASHBOARD_DB", "DB_READER"),
+        "dashboard_writer": ("DASHBOARD_DB", "DB_WRITER"),
+        "etl_control": ("DASHBOARD_DB", "DB_WRITER"),
     }
     prefix, account = prefixes[role]
     database = os.environ.get(f"{prefix}_DATABASE", "")
@@ -167,7 +167,7 @@ def _enqueue_lock_name(conn: Any) -> str:
     return "airline-enqueue:" + hashlib.sha256(database.encode()).hexdigest()[:40]
 
 
-# Function to enqueue a run in DB2 runs using least-privilege etl_control, because etl-api must not hold HUBNET or DB1 creds
+# Function to enqueue a run in DB2 runs using DB_WRITER, because etl-api must not hold HUBNET or DB1 host creds
 def enqueue_run(month: date, run_id: str, source: str = "hubnet") -> dict[str, Any]:
     conn = connect("etl_control")
     enqueue_lock: str | None = None

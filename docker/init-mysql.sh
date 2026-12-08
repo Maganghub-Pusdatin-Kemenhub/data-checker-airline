@@ -31,57 +31,40 @@ run_sql() {
 case "${INIT_ROLE:-}" in
   db1)
     require_var MYSQL_DATABASE
-    require_var SOURCE_DB_USER
-    require_var SOURCE_DB_PASSWORD
+    require_var DB_WRITER_USER
+    require_var DB_WRITER_PASSWORD
 
     db_id="$(ident_escape "$MYSQL_DATABASE")"
-    ingest_user="$(sql_escape "$SOURCE_DB_USER")"
-    ingest_pass="$(sql_escape "$SOURCE_DB_PASSWORD")"
+    writer_user="$(sql_escape "$DB_WRITER_USER")"
+    writer_pass="$(sql_escape "$DB_WRITER_PASSWORD")"
 
-    sql="
-CREATE USER IF NOT EXISTS '${ingest_user}'@'%' IDENTIFIED BY '${ingest_pass}';
-GRANT SELECT, INSERT, UPDATE, DELETE ON \`${db_id}\`.* TO '${ingest_user}'@'%';
-"
-
-    sql="${sql}
+    printf '%s\n' "
+CREATE USER IF NOT EXISTS '${writer_user}'@'%' IDENTIFIED BY '${writer_pass}';
+GRANT SELECT, INSERT, UPDATE, DELETE ON \`${db_id}\`.* TO '${writer_user}'@'%';
 FLUSH PRIVILEGES;
-"
-    printf '%s\n' "$sql" | run_sql
+" | run_sql
     ;;
 
   db2)
     require_var MYSQL_DATABASE
-    require_var DASHBOARD_DB_USER
-    require_var DASHBOARD_DB_PASSWORD
-    require_var DASHBOARD_DB_WRITER_USER
-    require_var DASHBOARD_DB_WRITER_PASSWORD
+    require_var DB_READER_USER
+    require_var DB_READER_PASSWORD
+    require_var DB_WRITER_USER
+    require_var DB_WRITER_PASSWORD
 
     db_id="$(ident_escape "$MYSQL_DATABASE")"
-    reader_user="$(sql_escape "$DASHBOARD_DB_USER")"
-    reader_pass="$(sql_escape "$DASHBOARD_DB_PASSWORD")"
-    writer_user="$(sql_escape "$DASHBOARD_DB_WRITER_USER")"
-    writer_pass="$(sql_escape "$DASHBOARD_DB_WRITER_PASSWORD")"
+    reader_user="$(sql_escape "$DB_READER_USER")"
+    reader_pass="$(sql_escape "$DB_READER_PASSWORD")"
+    writer_user="$(sql_escape "$DB_WRITER_USER")"
+    writer_pass="$(sql_escape "$DB_WRITER_PASSWORD")"
 
-    sql="
+    printf '%s\n' "
 CREATE USER IF NOT EXISTS '${reader_user}'@'%' IDENTIFIED BY '${reader_pass}';
 GRANT SELECT ON \`${db_id}\`.* TO '${reader_user}'@'%';
 CREATE USER IF NOT EXISTS '${writer_user}'@'%' IDENTIFIED BY '${writer_pass}';
 GRANT SELECT, INSERT, UPDATE, DELETE ON \`${db_id}\`.* TO '${writer_user}'@'%';
-"
-
-    if [ -n "${DASHBOARD_DB_CONTROL_USER:-}" ] && [ -n "${DASHBOARD_DB_CONTROL_PASSWORD:-}" ]; then
-      ctrl_user="$(sql_escape "$DASHBOARD_DB_CONTROL_USER")"
-      ctrl_pass="$(sql_escape "$DASHBOARD_DB_CONTROL_PASSWORD")"
-      sql="${sql}
-CREATE USER IF NOT EXISTS '${ctrl_user}'@'%' IDENTIFIED BY '${ctrl_pass}';
-GRANT SELECT, INSERT ON \`${db_id}\`.runs TO '${ctrl_user}'@'%';
-"
-    fi
-
-    sql="${sql}
 FLUSH PRIVILEGES;
-"
-    printf '%s\n' "$sql" | run_sql
+" | run_sql
     ;;
 
   *)

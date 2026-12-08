@@ -35,9 +35,9 @@ flowchart LR
 | **DB1 (`airline_source`)** | `127.0.0.1:3307` *(konfigurabel lewat `DB1_BIND` di Docker)* | Menyimpan JSON mentah pada `source_runs` dan `source_records` (payload bulan lama dipangkas setelah DB2 publish). |
 | **DB2 (`airline_dashboard`)** | `127.0.0.1:3308` *(konfigurabel lewat `DB2_BIND` di Docker)* | Menyimpan hasil evaluasi pada `runs`, `flights`, dan `summaries`. |
 | **`fake_hubnet`** | `127.0.0.1:8100` *(opsional via profil `fake-hubnet` di Docker)* | Mengirim file JSON bulanan melalui HTTP saat simulasi lokal. |
-| **`etl-api` (`api/etl.py`)** | `127.0.0.1:8001` *(internal; opsional via profil `etl-queue` di Docker)* | Layanan kontrol bertoken Bearer (`POST /runs` menulis status `'queued'` ke tabel `runs` DB2 via `airline_etl_control`, `GET /runs/{run_id}`). **Tidak memegang kredensial HUBNET maupun DB1.** |
-| **`etl-worker` (`worker.py`)** | Tidak ada port inbound (`run --rm` CLI / `etl-worker-queue --serve`) | Worker tanpa port: default berjalan one-shot via Cron/Scheduler (`docker compose run --rm etl-worker ...`), dan mode antrean `--serve` (`etl-worker-queue`, profil `etl-queue`): menarik HUBNET 1x, menulis DB1 (`airline_ingest`), evaluasi `checker` di memori, publish atomik ke DB2 (`airline_builder`), dan `--rebuild`. |
-| **`read-api`** | `0.0.0.0:8000` *(konfigurabel lewat `READ_API_BIND`; `127.0.0.1:8000` di Opsi B/C)* | Layanan strictly read-only untuk API JSON dashboard via DB2 (`airline_dashboard_reader`); meneruskan `POST /api/runs` ke `etl-api` hanya saat `SIMULATION_MODE=true`. |
+| **`etl-api` (`api/etl.py`)** | `127.0.0.1:8001` *(internal; opsional via profil `etl-queue` di Docker)* | Layanan kontrol bertoken Bearer (`POST /runs` menulis status `'queued'` ke tabel `runs` DB2 via `airline_writer`, `GET /runs/{run_id}`). **Tidak memegang kredensial HUBNET maupun DB1.** |
+| **`etl-worker` (`worker.py`)** | Tidak ada port inbound (`run --rm` CLI / `etl-worker-queue --serve`) | Worker tanpa port: default berjalan one-shot via Cron/Scheduler (`docker compose run --rm etl-worker ...`), dan mode antrean `--serve` (`etl-worker-queue`, profil `etl-queue`): menarik HUBNET 1x, menulis DB1 & DB2 (`airline_writer`), evaluasi `checker` di memori, publish atomik ke DB2, dan `--rebuild`. |
+| **`read-api`** | `0.0.0.0:8000` *(konfigurabel lewat `READ_API_BIND`; `127.0.0.1:8000` di Opsi B/C)* | Layanan strictly read-only untuk API JSON dashboard via DB2 (`airline_reader`); meneruskan `POST /api/runs` ke `etl-api` hanya saat `SIMULATION_MODE=true`. |
 | **`frontend`** | `0.0.0.0:8080` *(konfigurabel lewat `FRONTEND_BIND`)* | Menyajikan halaman web statis yang meneruskan `/api/*` ke `READ_API_UPSTREAM` (`http://read-api:8000` secara default). |
 
 [Kembali ke atas](#data-checker-airline)
@@ -92,7 +92,7 @@ Prasyarat: [Git](https://git-scm.com/install/windows) dan [Docker Desktop](https
 
    Hasil: Prompt terminal berakhir di `data-checker-airline>`.
 
-3. Salin templat environment Docker (`.env` diabaikan Git), isi password DB (`DB1_ROOT_PASSWORD`, `DB2_ROOT_PASSWORD`, `SOURCE_DB_PASSWORD`, `DASHBOARD_DB_PASSWORD`, `DASHBOARD_DB_WRITER_PASSWORD`), kredensial HUBNET, serta setel mode (`SIMULATION_MODE` + `COMPOSE_PROFILES`).
+3. Salin templat environment Docker (`.env` diabaikan Git), isi 3 password DB (`MYSQL_ROOT_PASSWORD`, `DB_READER_PASSWORD`, `DB_WRITER_PASSWORD`), kredensial HUBNET, serta setel mode (`SIMULATION_MODE` + `COMPOSE_PROFILES`).
 
    ```powershell
    Copy-Item .env.example .env
@@ -116,7 +116,7 @@ Setelah langkah 3, pilih **salah satu** (**Opsi A.1** atau **Opsi A.2**) — jan
 <details open>
 <summary><strong>Opsi A.1: Mode Lokal — PoC atau Demo (<code>compose.yaml</code> + <code>.env</code>)</strong></summary>
 
-1. Pastikan di `.env`: `HUBNET_BASE_URL=http://fake-hubnet:8100`, `HUBNET_USER=demo-hubnet`, `HUBNET_PASS=demo-hubnet`, serta `SIMULATION_MODE=false` + `COMPOSE_PROFILES=fake-hubnet` *(atau `SIMULATION_MODE=true` + `COMPOSE_PROFILES=etl-queue,fake-hubnet` beserta `DASHBOARD_DB_CONTROL_PASSWORD` dan `ETL_CONTROL_TOKEN` jika ingin menyalakan tombol **Run Check**)*.
+1. Pastikan di `.env`: `HUBNET_BASE_URL=http://fake-hubnet:8100`, `HUBNET_USER=demo-hubnet`, `HUBNET_PASS=demo-hubnet`, serta `SIMULATION_MODE=false` + `COMPOSE_PROFILES=fake-hubnet` *(atau `SIMULATION_MODE=true` + `COMPOSE_PROFILES=etl-queue,fake-hubnet` beserta `ETL_CONTROL_TOKEN` jika ingin menyalakan tombol **Run Check**)*.
 
 2. Build image aplikasi.
 
@@ -195,7 +195,7 @@ Cocok jika Anda sudah menaruh berkas JSON ekspor di `backend/data/`. Penamaan st
 
 **Melihat Isi Database (`db1` & `db2`):**
 
-- **Via PowerShell** *(langsung masuk ke MySQL container; masukkan `DB1_ROOT_PASSWORD` / `DB2_ROOT_PASSWORD` dari `.env`)*:
+- **Via PowerShell** *(langsung masuk ke MySQL container; masukkan `MYSQL_ROOT_PASSWORD` dari `.env`)*:
 
   ```powershell
   # DB1 (JSON mentah)
@@ -209,8 +209,8 @@ Cocok jika Anda sudah menaruh berkas JSON ekspor di `backend/data/`. Penamaan st
 
   | Koneksi | Host | Port | Database | User | Password |
   | --- | --- | --- | --- | --- | --- |
-  | **DB1** | `127.0.0.1` | `3307` | `airline_source` | `root` | Sesuai `DB1_ROOT_PASSWORD` di `.env` |
-  | **DB2** | `127.0.0.1` | `3308` | `airline_dashboard` | `root` | Sesuai `DB2_ROOT_PASSWORD` di `.env` |
+  | **DB1** | `127.0.0.1` | `3307` | `airline_source` | `root` | Sesuai `MYSQL_ROOT_PASSWORD` di `.env` |
+  | **DB2** | `127.0.0.1` | `3308` | `airline_dashboard` | `root` | Sesuai `MYSQL_ROOT_PASSWORD` di `.env` |
 
 </details>
 
@@ -254,21 +254,14 @@ Mode ini memakai berkas `compose.yaml` dan `.env` yang sama, tanpa `fake-hubnet`
    **C. Buat akun peran MySQL 8.4 (DBeaver SQL Editor atau `mysql>`):**
 
    ```sql
-   -- 1. Writer DB1 (dipakai Cron ETL etl-worker untuk source data & rebuild DB2)
-   CREATE USER IF NOT EXISTS 'airline_ingest'@'IP_VM_APP' IDENTIFIED BY 'GANTI_PASSWORD_KUAT';
-   GRANT SELECT, INSERT, UPDATE, DELETE ON airline_source.* TO 'airline_ingest'@'IP_VM_APP';
+   -- 1. Writer DB1 & DB2 (dipakai etl-worker & etl-api)
+   CREATE USER IF NOT EXISTS 'airline_writer'@'IP_VM_APP' IDENTIFIED BY 'GANTI_PASSWORD_WRITER';
+   GRANT SELECT, INSERT, UPDATE, DELETE ON airline_source.* TO 'airline_writer'@'IP_VM_APP';
+   GRANT SELECT, INSERT, UPDATE, DELETE ON airline_dashboard.* TO 'airline_writer'@'IP_VM_APP';
 
-   -- 2. Writer DB2 (dipakai Cron ETL etl-worker untuk menulis hasil evaluasi)
-   CREATE USER IF NOT EXISTS 'airline_builder'@'IP_VM_APP' IDENTIFIED BY 'GANTI_PASSWORD_KUAT';
-   GRANT SELECT, INSERT, UPDATE, DELETE ON airline_dashboard.* TO 'airline_builder'@'IP_VM_APP';
-
-   -- 3. Reader DB2 (dipakai dashboard read-api, SELECT saja)
-   CREATE USER IF NOT EXISTS 'airline_dashboard_reader'@'IP_VM_APP' IDENTIFIED BY 'GANTI_PASSWORD_KUAT';
-   GRANT SELECT ON airline_dashboard.* TO 'airline_dashboard_reader'@'IP_VM_APP';
-
-   -- 4. Opsional: hanya diperlukan jika menyalakan `--profile etl-queue` (`etl-api :8001`).
-   -- CREATE USER IF NOT EXISTS 'airline_etl_control'@'IP_VM_APP' IDENTIFIED BY 'GANTI_PASSWORD_KUAT';
-   -- GRANT SELECT, INSERT ON airline_dashboard.runs TO 'airline_etl_control'@'IP_VM_APP';
+   -- 2. Reader DB2 (dipakai dashboard read-api, SELECT saja)
+   CREATE USER IF NOT EXISTS 'airline_reader'@'IP_VM_APP' IDENTIFIED BY 'GANTI_PASSWORD_READER';
+   GRANT SELECT ON airline_dashboard.* TO 'airline_reader'@'IP_VM_APP';
 
    FLUSH PRIVILEGES;
    ```
@@ -469,10 +462,8 @@ Buka satu tab **Windows PowerShell** pada folder tempat Anda menyimpan repo.
     CREATE DATABASE airline_source CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;
     USE airline_source;
     SOURCE backend/src/store/sql/split/db1_source.sql;
-    CREATE USER 'airline_ingest'@'127.0.0.1' IDENTIFIED BY 'demo_ingest';
-    CREATE USER 'airline_source_reader'@'127.0.0.1' IDENTIFIED BY 'demo_source_reader';
-    GRANT SELECT, INSERT, UPDATE, DELETE ON airline_source.* TO 'airline_ingest'@'127.0.0.1';
-    GRANT SELECT ON airline_source.* TO 'airline_source_reader'@'127.0.0.1';
+    CREATE USER 'airline_writer'@'127.0.0.1' IDENTIFIED BY 'demo_writer';
+    GRANT SELECT, INSERT, UPDATE, DELETE ON airline_source.* TO 'airline_writer'@'127.0.0.1';
     SHOW TABLES;
     exit
     ```
@@ -490,12 +481,10 @@ Buka satu tab **Windows PowerShell** pada folder tempat Anda menyimpan repo.
     CREATE DATABASE airline_dashboard CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;
     USE airline_dashboard;
     SOURCE backend/src/store/sql/split/db2_dashboard.sql;
-    CREATE USER 'airline_dashboard_reader'@'127.0.0.1' IDENTIFIED BY 'demo_dashboard_reader';
-    CREATE USER 'airline_etl_control'@'127.0.0.1' IDENTIFIED BY 'demo_etl_control';
-    CREATE USER 'airline_builder'@'127.0.0.1' IDENTIFIED BY 'demo_builder';
-    GRANT SELECT ON airline_dashboard.* TO 'airline_dashboard_reader'@'127.0.0.1';
-    GRANT SELECT, INSERT ON airline_dashboard.runs TO 'airline_etl_control'@'127.0.0.1';
-    GRANT SELECT, INSERT, UPDATE, DELETE ON airline_dashboard.* TO 'airline_builder'@'127.0.0.1';
+    CREATE USER 'airline_reader'@'127.0.0.1' IDENTIFIED BY 'demo_reader';
+    CREATE USER 'airline_writer'@'127.0.0.1' IDENTIFIED BY 'demo_writer';
+    GRANT SELECT ON airline_dashboard.* TO 'airline_reader'@'127.0.0.1';
+    GRANT SELECT, INSERT, UPDATE, DELETE ON airline_dashboard.* TO 'airline_writer'@'127.0.0.1';
     SHOW TABLES;
     exit
     ```
@@ -537,20 +526,15 @@ Gunakan [DBeaver](https://dbeaver.io/download/) sebagai pengganti langkah 13 dan
     SOURCE_DB_HOST=127.0.0.1
     SOURCE_DB_PORT=3307
     SOURCE_DB_DATABASE=airline_source
-    SOURCE_DB_USER=airline_ingest
-    SOURCE_DB_PASSWORD=demo_ingest
-    SOURCE_DB_READER_USER=airline_source_reader
-    SOURCE_DB_READER_PASSWORD=demo_source_reader
 
     DASHBOARD_DB_HOST=127.0.0.1
     DASHBOARD_DB_PORT=3308
     DASHBOARD_DB_DATABASE=airline_dashboard
-    DASHBOARD_DB_USER=airline_dashboard_reader
-    DASHBOARD_DB_PASSWORD=demo_dashboard_reader
-    DASHBOARD_DB_CONTROL_USER=airline_etl_control
-    DASHBOARD_DB_CONTROL_PASSWORD=demo_etl_control
-    DASHBOARD_DB_WRITER_USER=airline_builder
-    DASHBOARD_DB_WRITER_PASSWORD=demo_builder
+
+    DB_READER_USER=airline_reader
+    DB_READER_PASSWORD=demo_reader
+    DB_WRITER_USER=airline_writer
+    DB_WRITER_PASSWORD=demo_writer
 
     HUBNET_BASE_URL=http://127.0.0.1:8100
     HUBNET_USER=simulasi
@@ -757,8 +741,8 @@ Buka bagian di bawah sesuai kebutuhan operasi atau pengujian lanjutan.
 <summary>Host terpisah dan koneksi HUBNET asli</summary>
 
 1. Pastikan MySQL 8.4 aktif pada host DB1 dan DB2 dengan charset `utf8mb4` dan collation `utf8mb4_bin` (lihat blok SQL pada [Opsi A.2: Mode Produksi](#opsi-a-docker)).
-2. Terapkan [`db1_source.sql`](backend/src/store/sql/split/db1_source.sql) ke `airline_source` di DB1, lalu buat akun `airline_ingest` dengan IP host aplikasi.
-3. Terapkan [`db2_dashboard.sql`](backend/src/store/sql/split/db2_dashboard.sql) ke `airline_dashboard` di DB2, lalu buat akun `airline_dashboard_reader` dan `airline_builder` (serta `airline_etl_control` hanya bila mengaktifkan `--profile etl-queue`) dengan IP host aplikasi.
+2. Terapkan [`db1_source.sql`](backend/src/store/sql/split/db1_source.sql) ke `airline_source` di DB1, lalu buat akun `airline_writer` dengan IP host aplikasi.
+3. Terapkan [`db2_dashboard.sql`](backend/src/store/sql/split/db2_dashboard.sql) ke `airline_dashboard` di DB2, lalu buat akun `airline_reader` dan `airline_writer` dengan IP host aplikasi.
 4. Isi `SOURCE_DB_HOST`, `DASHBOARD_DB_HOST`, `HUBNET_BASE_URL`, `HUBNET_USER`, `HUBNET_PASS`, lalu setel `SIMULATION_MODE=false` pada `backend\.env`.
 5. **Jika memakai Docker di produksi** (`compose.yaml`, tanpa `fake-hubnet`): salin `.env.example` menjadi `.env`, isi kredensial layanan pada VM tersebut (`FRONTEND_BIND`/`READ_API_UPSTREAM` cukup untuk VM `frontend` tanpa DB/HUBNET), lalu jalankan:
 

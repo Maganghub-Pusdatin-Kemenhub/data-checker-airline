@@ -18,7 +18,7 @@ Layanan backend berbasis FastAPI + MySQL (`11` file inti di `backend/src/`) untu
 Alih-alih pipeline multi-hop atau polling daemon, sistem cukup memiliki **dua jalur utama** dengan batas impor satu arah:
 
 1. **Data Masuk (Single-Pass CLI atau Queue Control):**
-   Default-nya worker berjalan sekali jalan lewat Cron/Scheduler (`docker compose run --rm etl-worker --month YYYY-MM --hubnet`). Jika profil `etl-queue` diaktifkan di `.env`, `api/etl.py` (`POST /runs`) memvalidasi Bearer token lalu menulis baris `'queued'` ke tabel `runs` di **DB2** (`db.enqueue_run` via `airline_etl_control`, tanpa kredensial HUBNET atau DB1) agar diambil `etl-worker-queue` (`worker.py --serve`, tanpa port inbound, `FOR UPDATE SKIP LOCKED`). Kedua mode menjalankan alur yang sama: **mengunci DB1 lebih dulu** (`source.recover_interrupted`), menarik & menormalkan JSON HUBNET **sekali di memori** (`ingest.py`), mengarsipkannya ke DB1 (`source.save_run`), lalu mengunci DB2 (`write.start_run`), menjalankan `checker/rules.py` dan `checker/reports.py` di memori, menerbitkan hasil atomik ke **DB2** (`write.publish`), dan memangkas payload bulan lama di **DB1** (`source.prune_older_payloads`). Untuk pemulihan bencana DB2, `worker.py --rebuild` membaca arsip **DB1** lalu membangun ulang **DB2** tanpa memanggil HUBNET.
+   Default-nya worker berjalan sekali jalan lewat Cron/Scheduler (`docker compose run --rm etl-worker --month YYYY-MM --hubnet`). Jika profil `etl-queue` diaktifkan di `.env`, `api/etl.py` (`POST /runs`) memvalidasi Bearer token lalu menulis baris `'queued'` ke tabel `runs` di **DB2** (`db.enqueue_run` via `airline_writer`, tanpa kredensial HUBNET atau DB1) agar diambil `etl-worker-queue` (`worker.py --serve`, tanpa port inbound, `FOR UPDATE SKIP LOCKED`). Kedua mode menjalankan alur yang sama: **mengunci DB1 lebih dulu** (`source.recover_interrupted`), menarik & menormalkan JSON HUBNET **sekali di memori** (`ingest.py`), mengarsipkannya ke DB1 (`source.save_run`), lalu mengunci DB2 (`write.start_run`), menjalankan `checker/rules.py` dan `checker/reports.py` di memori, menerbitkan hasil atomik ke **DB2** (`write.publish`), dan memangkas payload bulan lama di **DB1** (`source.prune_older_payloads`). Untuk pemulihan bencana DB2, `worker.py --rebuild` membaca arsip **DB1** lalu membangun ulang **DB2** tanpa memanggil HUBNET.
 
 ```mermaid
 flowchart LR
@@ -30,7 +30,7 @@ flowchart LR
 ```
 
 2. **Data Keluar (Read API — Strictly Read-Only):**
-   Browser memanggil `api/app.py` (`:8000`), yang membaca snapshot hasil terbit dari `store/read.py` memakai akun `airline_dashboard_reader` (`SELECT` saja di **DB2**). Saat `SIMULATION_MODE=true`, `POST /api/runs` di `app.py` hanya meneruskan request ke `ETL_BASE_URL/runs` (`api/etl.py :8001`) dengan Bearer token.
+   Browser memanggil `api/app.py` (`:8000`), yang membaca snapshot hasil terbit dari `store/read.py` memakai akun `airline_reader` (`SELECT` saja di **DB2**). Saat `SIMULATION_MODE=true`, `POST /api/runs` di `app.py` hanya meneruskan request ke `ETL_BASE_URL/runs` (`api/etl.py :8001`) dengan Bearer token.
 
 ```mermaid
 flowchart LR
@@ -70,7 +70,7 @@ flowchart LR
 | `store/write.py` | `recover_interrupted`, `start_run`, `update_progress`, `publish`, `fail_run`, `validate_month` | Lock penulis tunggal & transaksi publish atomik ke DB2 (`published` vs `superseded`) |
 | `store/read.py` | `months`, `overview`, `daily`, `findings`, `flight`, `run_status` | Pembaca snapshot dashboard DB2 (mengembalikan HTTP `410` jika payload telah diganti) |
 | `worker.py` | `run`, `rebuild`, `run_queued_once`, `main` | CLI single-pass default (`--month`) untuk Cron/Task Scheduler, mode antrean opsional (`--serve`, profil `etl-queue`), dan DR `--rebuild` DB1→DB2 |
-| `api/etl.py` | `start_run`, `get_run` | Layanan HTTP internal Bearer-protected (`:8001`) untuk antre run `'queued'` ke DB2 via `airline_etl_control` (tanpa kredensial HUBNET/DB1) dan cek status read-only |
+| `api/etl.py` | `start_run`, `get_run` | Layanan HTTP internal Bearer-protected (`:8001`) untuk antre run `'queued'` ke DB2 via `airline_writer` (tanpa kredensial HUBNET/DB1) dan cek status read-only |
 | `api/app.py` | `months`, `overview`, `flight`, `daily`, `findings`, `create_run`, `run_status` | API dashboard read-only (`:8000`) tanpa import `worker`, `ingest`, `store.write`, atau `store.source` |
 | `store/sql/split/` | `db1_source.sql`, `db2_dashboard.sql` | Skema DDL 5 tabel di DB1 (2 tabel) dan DB2 (3 tabel) |
 

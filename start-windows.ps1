@@ -505,12 +505,9 @@ function Ensure-MySqlSchemas {
         $null = Invoke-MySqlQuery -MySqlExe $mysqlExe -DefaultsFile $db1Ini -Sql "USE airline_source;`nSOURCE backend/src/store/sql/split/db1_source.sql;"
     }
     $db1UsersSql = @"
-CREATE USER IF NOT EXISTS 'airline_ingest'@'127.0.0.1' IDENTIFIED BY 'demo_ingest';
-CREATE USER IF NOT EXISTS 'airline_ingest'@'localhost' IDENTIFIED BY 'demo_ingest';
-CREATE USER IF NOT EXISTS 'airline_source_reader'@'127.0.0.1' IDENTIFIED BY 'demo_source_reader';
-CREATE USER IF NOT EXISTS 'airline_source_reader'@'localhost' IDENTIFIED BY 'demo_source_reader';
-GRANT SELECT, INSERT, UPDATE, DELETE ON airline_source.* TO 'airline_ingest'@'127.0.0.1', 'airline_ingest'@'localhost';
-GRANT SELECT ON airline_source.* TO 'airline_source_reader'@'127.0.0.1', 'airline_source_reader'@'localhost';
+CREATE USER IF NOT EXISTS 'airline_writer'@'127.0.0.1' IDENTIFIED BY 'demo_writer';
+CREATE USER IF NOT EXISTS 'airline_writer'@'localhost' IDENTIFIED BY 'demo_writer';
+GRANT SELECT, INSERT, UPDATE, DELETE ON airline_source.* TO 'airline_writer'@'127.0.0.1', 'airline_writer'@'localhost';
 FLUSH PRIVILEGES;
 "@
     $null = Invoke-MySqlQuery -MySqlExe $mysqlExe -DefaultsFile $db1Ini -Sql $db1UsersSql
@@ -522,15 +519,12 @@ FLUSH PRIVILEGES;
         $null = Invoke-MySqlQuery -MySqlExe $mysqlExe -DefaultsFile $db2Ini -Sql "USE airline_dashboard;`nSOURCE backend/src/store/sql/split/db2_dashboard.sql;"
     }
     $db2UsersSql = @"
-CREATE USER IF NOT EXISTS 'airline_dashboard_reader'@'127.0.0.1' IDENTIFIED BY 'demo_dashboard_reader';
-CREATE USER IF NOT EXISTS 'airline_dashboard_reader'@'localhost' IDENTIFIED BY 'demo_dashboard_reader';
-CREATE USER IF NOT EXISTS 'airline_etl_control'@'127.0.0.1' IDENTIFIED BY 'demo_etl_control';
-CREATE USER IF NOT EXISTS 'airline_etl_control'@'localhost' IDENTIFIED BY 'demo_etl_control';
-CREATE USER IF NOT EXISTS 'airline_builder'@'127.0.0.1' IDENTIFIED BY 'demo_builder';
-CREATE USER IF NOT EXISTS 'airline_builder'@'localhost' IDENTIFIED BY 'demo_builder';
-GRANT SELECT ON airline_dashboard.* TO 'airline_dashboard_reader'@'127.0.0.1', 'airline_dashboard_reader'@'localhost';
-GRANT SELECT, INSERT ON airline_dashboard.runs TO 'airline_etl_control'@'127.0.0.1', 'airline_etl_control'@'localhost';
-GRANT SELECT, INSERT, UPDATE, DELETE ON airline_dashboard.* TO 'airline_builder'@'127.0.0.1', 'airline_builder'@'localhost';
+CREATE USER IF NOT EXISTS 'airline_reader'@'127.0.0.1' IDENTIFIED BY 'demo_reader';
+CREATE USER IF NOT EXISTS 'airline_reader'@'localhost' IDENTIFIED BY 'demo_reader';
+CREATE USER IF NOT EXISTS 'airline_writer'@'127.0.0.1' IDENTIFIED BY 'demo_writer';
+CREATE USER IF NOT EXISTS 'airline_writer'@'localhost' IDENTIFIED BY 'demo_writer';
+GRANT SELECT ON airline_dashboard.* TO 'airline_reader'@'127.0.0.1', 'airline_reader'@'localhost';
+GRANT SELECT, INSERT, UPDATE, DELETE ON airline_dashboard.* TO 'airline_writer'@'127.0.0.1', 'airline_writer'@'localhost';
 FLUSH PRIVILEGES;
 "@
     $null = Invoke-MySqlQuery -MySqlExe $mysqlExe -DefaultsFile $db2Ini -Sql $db2UsersSql
@@ -590,20 +584,15 @@ function Ensure-BackendEnv {
         "SOURCE_DB_HOST=127.0.0.1",
         "SOURCE_DB_PORT=3307",
         "SOURCE_DB_DATABASE=airline_source",
-        "SOURCE_DB_USER=airline_ingest",
-        "SOURCE_DB_PASSWORD=demo_ingest",
-        "SOURCE_DB_READER_USER=airline_source_reader",
-        "SOURCE_DB_READER_PASSWORD=demo_source_reader",
         "",
         "DASHBOARD_DB_HOST=127.0.0.1",
         "DASHBOARD_DB_PORT=3308",
         "DASHBOARD_DB_DATABASE=airline_dashboard",
-        "DASHBOARD_DB_USER=airline_dashboard_reader",
-        "DASHBOARD_DB_PASSWORD=demo_dashboard_reader",
-        "DASHBOARD_DB_CONTROL_USER=airline_etl_control",
-        "DASHBOARD_DB_CONTROL_PASSWORD=demo_etl_control",
-        "DASHBOARD_DB_WRITER_USER=airline_builder",
-        "DASHBOARD_DB_WRITER_PASSWORD=demo_builder",
+        "",
+        "DB_READER_USER=airline_reader",
+        "DB_READER_PASSWORD=demo_reader",
+        "DB_WRITER_USER=airline_writer",
+        "DB_WRITER_PASSWORD=demo_writer",
         "",
         "HUBNET_BASE_URL=http://127.0.0.1:8100",
         "HUBNET_USER=simulasi",

@@ -60,22 +60,22 @@
             <mxGeometry height="56" width="56" x="515" y="130" as="geometry" />
           </mxCell>
         </object>
-        <object label="read-api :8000" tooltip="Files: backend/src/api/app.py, backend/src/store/read.py, compose.yaml&#xa;Env vars (.env): DASHBOARD_DB_HOST, DASHBOARD_DB_PORT, DASHBOARD_DB_DATABASE, DASHBOARD_DB_USER, DASHBOARD_DB_PASSWORD, READ_API_BIND, READ_API_WORKERS, DASHBOARD_DB_POOL_SIZE, FRONTEND_ORIGINS&#xa;MySQL user: airline_dashboard_reader (SELECT only on DB2)" link="https://github.com/Maganghub-Pusdatin-Kemenhub/data-checker-airline/blob/main/compose.yaml" file="backend/src/api/app.py, compose.yaml" env_vars="DASHBOARD_DB_*, READ_API_BIND, FRONTEND_ORIGINS" db_user="airline_dashboard_reader" id="n_rapi">
+        <object label="read-api :8000" tooltip="Files: backend/src/api/app.py, backend/src/store/read.py, compose.yaml&#xa;Env vars (.env): DASHBOARD_DB_HOST, DASHBOARD_DB_PORT, DASHBOARD_DB_DATABASE, DB_READER_USER, DB_READER_PASSWORD, READ_API_BIND, READ_API_WORKERS, DASHBOARD_DB_POOL_SIZE, FRONTEND_ORIGINS&#xa;MySQL user: airline_reader (SELECT only on DB2)" link="https://github.com/Maganghub-Pusdatin-Kemenhub/data-checker-airline/blob/main/compose.yaml" file="backend/src/api/app.py, compose.yaml" env_vars="DASHBOARD_DB_*, DB_READER_*, READ_API_BIND, FRONTEND_ORIGINS" db_user="airline_reader" id="n_rapi">
           <mxCell parent="1" style="shape=image;verticalLabelPosition=bottom;verticalAlign=top;imageAspect=0;aspect=fixed;image=img/lib/azure2/app_services/API_Management_Services.svg;fontFamily=Segoe UI;fontSize=12;fontStyle=0;fontColor=#1E293B;labelBackgroundColor=#FFFFFF;spacingTop=6;" vertex="1">
             <mxGeometry height="56" width="56" x="870" y="130" as="geometry" />
           </mxCell>
         </object>
-        <object label="etl-worker" tooltip="Files: backend/src/worker.py, backend/src/checker/rules.py, backend/src/store/write.py, compose.yaml&#xa;Default: one-shot via Cron&#xa;Env vars (.env): HUBNET_*, SOURCE_DB_*, DASHBOARD_DB_HOST/PORT/DATABASE, DASHBOARD_DB_WRITER_*&#xa;MySQL users: airline_ingest (DB1) &amp; airline_builder (DB2)" link="https://github.com/Maganghub-Pusdatin-Kemenhub/data-checker-airline/blob/main/backend/src/worker.py" file="backend/src/worker.py, compose.yaml" env_vars="HUBNET_*, SOURCE_DB_*, DASHBOARD_DB_WRITER_*" db_user="airline_ingest, airline_builder" id="n_wrk">
+        <object label="etl-worker" tooltip="Files: backend/src/worker.py, backend/src/checker/rules.py, backend/src/store/write.py, compose.yaml&#xa;Default: one-shot via Cron&#xa;Env vars (.env): HUBNET_*, SOURCE_DB_HOST/PORT/DATABASE, DASHBOARD_DB_HOST/PORT/DATABASE, DB_WRITER_*&#xa;MySQL user: airline_writer (DB1 &amp; DB2)" link="https://github.com/Maganghub-Pusdatin-Kemenhub/data-checker-airline/blob/main/backend/src/worker.py" file="backend/src/worker.py, compose.yaml" env_vars="HUBNET_*, SOURCE_DB_*, DASHBOARD_DB_*, DB_WRITER_*" db_user="airline_writer" id="n_wrk">
           <mxCell parent="1" style="shape=image;verticalLabelPosition=bottom;verticalAlign=top;imageAspect=0;aspect=fixed;image=img/lib/azure2/databases/Data_Factory.svg;fontFamily=Segoe UI;fontSize=12;fontStyle=0;fontColor=#1E293B;labelBackgroundColor=#FFFFFF;spacingTop=6;" vertex="1">
             <mxGeometry height="58" width="58" x="695" y="706" as="geometry" />
           </mxCell>
         </object>
-        <object label="DB2: airline_dashboard :3306" tooltip="Schema SQL: backend/src/store/sql/split/db2_dashboard.sql&#xa;Env vars (.env): DASHBOARD_DB_HOST, DASHBOARD_DB_PORT, DASHBOARD_DB_DATABASE&#xa;MySQL users: airline_dashboard_reader (read-api), airline_builder (etl-worker), airline_etl_control (etl-api)" link="https://github.com/Maganghub-Pusdatin-Kemenhub/data-checker-airline/blob/main/backend/src/store/sql/split/db2_dashboard.sql" file="backend/src/store/sql/split/db2_dashboard.sql" env_vars="DASHBOARD_DB_HOST, DASHBOARD_DB_PORT, DASHBOARD_DB_DATABASE" db_user="airline_dashboard_reader, airline_builder, airline_etl_control" id="n_db2">
+        <object label="DB2: airline_dashboard :3306" tooltip="Schema SQL: backend/src/store/sql/split/db2_dashboard.sql&#xa;Env vars (.env): DASHBOARD_DB_HOST, DASHBOARD_DB_PORT, DASHBOARD_DB_DATABASE&#xa;MySQL users: airline_reader (read-api), airline_writer (etl-worker &amp; etl-api)" link="https://github.com/Maganghub-Pusdatin-Kemenhub/data-checker-airline/blob/main/backend/src/store/sql/split/db2_dashboard.sql" file="backend/src/store/sql/split/db2_dashboard.sql" env_vars="DASHBOARD_DB_HOST, DASHBOARD_DB_PORT, DASHBOARD_DB_DATABASE" db_user="airline_reader, airline_writer" id="n_db2">
           <mxCell parent="1" style="shape=image;verticalLabelPosition=bottom;verticalAlign=top;imageAspect=0;aspect=fixed;image=img/lib/azure2/databases/Azure_Database_MySQL_Server.svg;fontFamily=Segoe UI;fontSize=12;fontStyle=0;fontColor=#1E293B;labelBackgroundColor=#FFFFFF;spacingTop=6;" vertex="1">
             <mxGeometry height="58" width="58" x="1345" y="155" as="geometry" />
           </mxCell>
         </object>
-        <object label="DB1: airline_source :3306" tooltip="Schema SQL: backend/src/store/sql/split/db1_source.sql&#xa;Env vars (.env): SOURCE_DB_HOST, SOURCE_DB_PORT, SOURCE_DB_DATABASE, SOURCE_DB_USER, SOURCE_DB_PASSWORD&#xa;MySQL user: airline_ingest (simpan source data &amp; baca saat rebuild DB2)" link="https://github.com/Maganghub-Pusdatin-Kemenhub/data-checker-airline/blob/main/backend/src/store/sql/split/db1_source.sql" file="backend/src/store/sql/split/db1_source.sql" env_vars="SOURCE_DB_HOST, SOURCE_DB_PORT, SOURCE_DB_DATABASE" db_user="airline_ingest" id="n_db1">
+        <object label="DB1: airline_source :3306" tooltip="Schema SQL: backend/src/store/sql/split/db1_source.sql&#xa;Env vars (.env): SOURCE_DB_HOST, SOURCE_DB_PORT, SOURCE_DB_DATABASE, DB_WRITER_USER, DB_WRITER_PASSWORD&#xa;MySQL user: airline_writer (simpan source data &amp; baca saat rebuild DB2)" link="https://github.com/Maganghub-Pusdatin-Kemenhub/data-checker-airline/blob/main/backend/src/store/sql/split/db1_source.sql" file="backend/src/store/sql/split/db1_source.sql" env_vars="SOURCE_DB_HOST, SOURCE_DB_PORT, SOURCE_DB_DATABASE" db_user="airline_writer" id="n_db1">
           <mxCell parent="1" style="shape=image;verticalLabelPosition=bottom;verticalAlign=top;imageAspect=0;aspect=fixed;image=img/lib/azure2/databases/Azure_Database_MySQL_Server.svg;fontFamily=Segoe UI;fontSize=12;fontStyle=0;fontColor=#1E293B;labelBackgroundColor=#FFFFFF;spacingTop=6;" vertex="1">
             <mxGeometry height="58" width="58" x="1345" y="706" as="geometry" />
           </mxCell>
@@ -218,7 +218,7 @@
         <mxCell id="d_rapi_i3" parent="layer_details" style="shape=image;imageAspect=0;aspect=fixed;image=img/lib/azure2/security/Keys.svg;" value="" vertex="1">
           <mxGeometry height="13" width="13" x="770" y="282" as="geometry" />
         </mxCell>
-        <mxCell id="d_rapi_t3" parent="layer_details" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;fontFamily=Segoe UI;fontSize=9.5;fontStyle=0;fontColor=#334155;spacing=0;" value="airline_dashboard_reader (SELECT)" vertex="1">
+        <mxCell id="d_rapi_t3" parent="layer_details" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;fontFamily=Segoe UI;fontSize=9.5;fontStyle=0;fontColor=#334155;spacing=0;" value="airline_reader (SELECT)" vertex="1">
           <mxGeometry height="17" width="226" x="789" y="280" as="geometry" />
         </mxCell>
         <mxCell id="d_wrk_bg" parent="layer_details" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#F8FAFC;strokeColor=#E2E8F0;strokeWidth=1;" value="" vertex="1">
@@ -245,7 +245,7 @@
         <mxCell id="d_wrk_i3" parent="layer_details" style="shape=image;imageAspect=0;aspect=fixed;image=img/lib/azure2/security/Keys.svg;" value="" vertex="1">
           <mxGeometry height="13" width="13" x="575" y="860" as="geometry" />
         </mxCell>
-        <mxCell id="d_wrk_t3" parent="layer_details" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;fontFamily=Segoe UI;fontSize=9.5;fontStyle=0;fontColor=#334155;spacing=0;" value="airline_ingest (DB1), airline_builder (DB2)" vertex="1">
+        <mxCell id="d_wrk_t3" parent="layer_details" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;fontFamily=Segoe UI;fontSize=9.5;fontStyle=0;fontColor=#334155;spacing=0;" value="airline_writer (DB1 &amp; DB2)" vertex="1">
           <mxGeometry height="17" width="266" x="594" y="858" as="geometry" />
         </mxCell>
         <mxCell id="d_db2_bg" parent="layer_details" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#F8FAFC;strokeColor=#E2E8F0;strokeWidth=1;" value="" vertex="1">
@@ -260,7 +260,7 @@
         <mxCell id="d_db2_i1" parent="layer_details" style="shape=image;imageAspect=0;aspect=fixed;image=img/lib/azure2/security/Keys.svg;" value="" vertex="1">
           <mxGeometry height="13" width="13" x="1272" y="272" as="geometry" />
         </mxCell>
-        <mxCell id="d_db2_t1" parent="layer_details" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;fontFamily=Segoe UI;fontSize=9.5;fontStyle=0;fontColor=#334155;spacing=0;" value="db2-data · reader/builder/ctrl" vertex="1">
+        <mxCell id="d_db2_t1" parent="layer_details" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;fontFamily=Segoe UI;fontSize=9.5;fontStyle=0;fontColor=#334155;spacing=0;" value="db2-data · reader/writer" vertex="1">
           <mxGeometry height="17" width="228" x="1291" y="270" as="geometry" />
         </mxCell>
         <mxCell id="d_db1_bg" parent="layer_details" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#F8FAFC;strokeColor=#E2E8F0;strokeWidth=1;" value="" vertex="1">
@@ -275,7 +275,7 @@
         <mxCell id="d_db1_i1" parent="layer_details" style="shape=image;imageAspect=0;aspect=fixed;image=img/lib/azure2/security/Keys.svg;" value="" vertex="1">
           <mxGeometry height="13" width="13" x="1272" y="822" as="geometry" />
         </mxCell>
-        <mxCell id="d_db1_t1" parent="layer_details" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;fontFamily=Segoe UI;fontSize=9.5;fontStyle=0;fontColor=#334155;spacing=0;" value="db1-data · airline_ingest" vertex="1">
+        <mxCell id="d_db1_t1" parent="layer_details" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;fontFamily=Segoe UI;fontSize=9.5;fontStyle=0;fontColor=#334155;spacing=0;" value="db1-data · airline_writer" vertex="1">
           <mxGeometry height="17" width="228" x="1291" y="820" as="geometry" />
         </mxCell>
         <mxCell id="layer_optional" parent="0" value="Optional Queue (COMPOSE_PROFILES=etl-queue)" visible="0" />
@@ -285,12 +285,12 @@
         <mxCell id="p_opt_hdr" parent="layer_optional" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;fontFamily=Segoe UI;fontSize=10.5;fontStyle=1;fontColor=#0E7490;" value="OPSIONAL (etl-queue via .env)" vertex="1">
           <mxGeometry height="20" width="300" x="436" y="352" as="geometry" />
         </mxCell>
-        <object label="etl-worker-queue (opsional)" tooltip="Files: compose.yaml, backend/src/worker.py (--serve)&#xa;Profile: COMPOSE_PROFILES=etl-queue (mati default)&#xa;Env vars (.env): SOURCE_DB_*, DASHBOARD_DB_HOST/PORT/DATABASE, DASHBOARD_DB_WRITER_*, HUBNET_*&#xa;MySQL users: airline_ingest (DB1) &amp; airline_builder (DB2)" link="https://github.com/Maganghub-Pusdatin-Kemenhub/data-checker-airline/blob/main/compose.yaml" file="compose.yaml (worker.py)" env_vars="SOURCE_DB_*, DASHBOARD_DB_WRITER_*, HUBNET_*" db_user="airline_ingest, airline_builder" id="n_wrkq">
+        <object label="etl-worker-queue (opsional)" tooltip="Files: compose.yaml, backend/src/worker.py (--serve)&#xa;Profile: COMPOSE_PROFILES=etl-queue (mati default)&#xa;Env vars (.env): SOURCE_DB_HOST/PORT/DATABASE, DASHBOARD_DB_HOST/PORT/DATABASE, DB_WRITER_*, HUBNET_*&#xa;MySQL user: airline_writer (DB1 &amp; DB2)" link="https://github.com/Maganghub-Pusdatin-Kemenhub/data-checker-airline/blob/main/compose.yaml" file="compose.yaml (worker.py)" env_vars="HUBNET_*, SOURCE_DB_*, DASHBOARD_DB_*, DB_WRITER_*" db_user="airline_writer" id="n_wrkq">
           <mxCell parent="layer_optional" style="shape=image;verticalLabelPosition=bottom;verticalAlign=top;imageAspect=0;aspect=fixed;image=img/lib/azure2/other/Worker_Container_App.svg;fontFamily=Segoe UI;fontSize=12;fontStyle=0;fontColor=#1E293B;labelBackgroundColor=#FFFFFF;spacingTop=6;labelBackgroundColor=#F0F9FF;" vertex="1">
             <mxGeometry height="54" width="54" x="515" y="386" as="geometry" />
           </mxCell>
         </object>
-        <object label="etl-api :8001 (opsional)" tooltip="Files: backend/src/api/etl.py, compose.yaml&#xa;Profile: COMPOSE_PROFILES=etl-queue (mati default)&#xa;Env vars (.env): DASHBOARD_DB_CONTROL_USER, DASHBOARD_DB_CONTROL_PASSWORD, ETL_CONTROL_TOKEN, ETL_API_BIND&#xa;MySQL user: airline_etl_control (enqueue di DB2.runs)" link="https://github.com/Maganghub-Pusdatin-Kemenhub/data-checker-airline/blob/main/compose.yaml" file="backend/src/api/etl.py, compose.yaml" env_vars="DASHBOARD_DB_CONTROL_*, ETL_CONTROL_TOKEN, ETL_API_BIND" db_user="airline_etl_control" id="n_etlapi">
+        <object label="etl-api :8001 (opsional)" tooltip="Files: backend/src/api/etl.py, compose.yaml&#xa;Profile: COMPOSE_PROFILES=etl-queue (mati default)&#xa;Env vars (.env): DB_READER_*, DB_WRITER_*, ETL_CONTROL_TOKEN, ETL_API_BIND&#xa;MySQL user: airline_writer (enqueue di DB2.runs)" link="https://github.com/Maganghub-Pusdatin-Kemenhub/data-checker-airline/blob/main/compose.yaml" file="backend/src/api/etl.py, compose.yaml" env_vars="DB_WRITER_*, ETL_CONTROL_TOKEN, ETL_API_BIND" db_user="airline_writer" id="n_etlapi">
           <mxCell parent="layer_optional" style="shape=image;verticalLabelPosition=bottom;verticalAlign=top;imageAspect=0;aspect=fixed;image=img/lib/azure2/integration/API_Management_Services.svg;fontFamily=Segoe UI;fontSize=12;fontStyle=0;fontColor=#1E293B;labelBackgroundColor=#FFFFFF;spacingTop=6;labelBackgroundColor=#F0F9FF;" vertex="1">
             <mxGeometry height="54" width="54" x="870" y="386" as="geometry" />
           </mxCell>
@@ -341,7 +341,7 @@
         <mxCell id="d_wrkq_i2" parent="layer_opt_details" style="shape=image;imageAspect=0;aspect=fixed;image=img/lib/azure2/security/Keys.svg;" value="" vertex="1">
           <mxGeometry height="13" width="13" x="466" y="517" as="geometry" />
         </mxCell>
-        <mxCell id="d_wrkq_t2" parent="layer_opt_details" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;fontFamily=Segoe UI;fontSize=9.5;fontStyle=0;fontColor=#334155;spacing=0;" value="airline_ingest + airline_builder" vertex="1">
+        <mxCell id="d_wrkq_t2" parent="layer_opt_details" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;fontFamily=Segoe UI;fontSize=9.5;fontStyle=0;fontColor=#334155;spacing=0;" value="airline_writer (DB1 &amp; DB2)" vertex="1">
           <mxGeometry height="17" width="218" x="485" y="515" as="geometry" />
         </mxCell>
         <mxCell id="d_etlapi_bg" parent="layer_opt_details" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#BAE6FD;strokeWidth=1;" value="" vertex="1">
@@ -362,7 +362,7 @@
         <mxCell id="d_etlapi_i2" parent="layer_opt_details" style="shape=image;imageAspect=0;aspect=fixed;image=img/lib/azure2/security/Keys.svg;" value="" vertex="1">
           <mxGeometry height="13" width="13" x="756" y="517" as="geometry" />
         </mxCell>
-        <mxCell id="d_etlapi_t2" parent="layer_opt_details" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;fontFamily=Segoe UI;fontSize=9.5;fontStyle=0;fontColor=#334155;spacing=0;" value="airline_etl_control (DB2.runs)" vertex="1">
+        <mxCell id="d_etlapi_t2" parent="layer_opt_details" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;fontFamily=Segoe UI;fontSize=9.5;fontStyle=0;fontColor=#334155;spacing=0;" value="airline_writer (DB2.runs)" vertex="1">
           <mxGeometry height="17" width="228" x="775" y="515" as="geometry" />
         </mxCell>
       </root>
