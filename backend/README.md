@@ -17,8 +17,8 @@ Layanan backend berbasis FastAPI + MySQL (`11` file inti di `backend/src/`) untu
 
 Alih-alih pipeline multi-hop atau polling daemon, sistem cukup memiliki **dua jalur utama** dengan batas impor satu arah:
 
-1. **Data Masuk (Queue Control + Portless Worker):**
-   `api/etl.py` (`POST /runs`) hanya memvalidasi Bearer token dan menulis baris `'queued'` ke tabel `runs` di **DB2** (`db.enqueue_run` via `airline_etl_control`, tanpa kredensial HUBNET atau DB1). Container **`etl-worker`** (`worker.py --serve`, tanpa port inbound — atau sekali jalan lewat CLI `--month`) mengklaim antrean DB2 (`FOR UPDATE SKIP LOCKED`), **mengunci DB1 lebih dulu** (`source.recover_interrupted`), menarik & menormalkan JSON HUBNET **sekali di memori** (`ingest.py`), mengarsipkannya ke DB1 (`source.save_run`), lalu mengunci DB2 (`write.start_run`), menjalankan `checker/rules.py` dan `checker/reports.py` di memori, menerbitkan hasil atomik ke **DB2** (`write.publish`), dan memangkas payload bulan lama di **DB1** (`source.prune_older_payloads`). Untuk pemulihan bencana DB2, `worker.py --rebuild` membaca arsip **DB1** lalu membangun ulang **DB2** tanpa memanggil HUBNET.
+1. **Data Masuk (Single-Pass CLI atau Queue Control):**
+   Default-nya worker berjalan sekali jalan lewat Cron/Scheduler (`docker compose run --rm etl-worker --month YYYY-MM --hubnet`). Jika profil `etl-queue` diaktifkan di `.env`, `api/etl.py` (`POST /runs`) memvalidasi Bearer token lalu menulis baris `'queued'` ke tabel `runs` di **DB2** (`db.enqueue_run` via `airline_etl_control`, tanpa kredensial HUBNET atau DB1) agar diambil `etl-worker-queue` (`worker.py --serve`, tanpa port inbound, `FOR UPDATE SKIP LOCKED`). Kedua mode menjalankan alur yang sama: **mengunci DB1 lebih dulu** (`source.recover_interrupted`), menarik & menormalkan JSON HUBNET **sekali di memori** (`ingest.py`), mengarsipkannya ke DB1 (`source.save_run`), lalu mengunci DB2 (`write.start_run`), menjalankan `checker/rules.py` dan `checker/reports.py` di memori, menerbitkan hasil atomik ke **DB2** (`write.publish`), dan memangkas payload bulan lama di **DB1** (`source.prune_older_payloads`). Untuk pemulihan bencana DB2, `worker.py --rebuild` membaca arsip **DB1** lalu membangun ulang **DB2** tanpa memanggil HUBNET.
 
 ```mermaid
 flowchart LR
@@ -69,7 +69,7 @@ flowchart LR
 | `store/source.py` | `recover_interrupted`, `save_run`, `prune_older_payloads` | Menandai run yatim DB1, menyimpan `source_runs` + `source_records`, dan memangkas payload bulan lama |
 | `store/write.py` | `recover_interrupted`, `start_run`, `update_progress`, `publish`, `fail_run`, `validate_month` | Lock penulis tunggal & transaksi publish atomik ke DB2 (`published` vs `superseded`) |
 | `store/read.py` | `months`, `overview`, `daily`, `findings`, `flight`, `run_status` | Pembaca snapshot dashboard DB2 (mengembalikan HTTP `410` jika payload telah diganti) |
-| `worker.py` | `run`, `rebuild`, `run_queued_once`, `main` | Worker ETL portless (`--serve`), CLI single-pass (`--month`) untuk Cron/Task Scheduler, dan DR `--rebuild` DB1→DB2 |
+| `worker.py` | `run`, `rebuild`, `run_queued_once`, `main` | CLI single-pass default (`--month`) untuk Cron/Task Scheduler, mode antrean opsional (`--serve`, profil `etl-queue`), dan DR `--rebuild` DB1→DB2 |
 | `api/etl.py` | `start_run`, `get_run` | Layanan HTTP internal Bearer-protected (`:8001`) untuk antre run `'queued'` ke DB2 via `airline_etl_control` (tanpa kredensial HUBNET/DB1) dan cek status read-only |
 | `api/app.py` | `months`, `overview`, `flight`, `daily`, `findings`, `create_run`, `run_status` | API dashboard read-only (`:8000`) tanpa import `worker`, `ingest`, `store.write`, atau `store.source` |
 | `store/sql/split/` | `db1_source.sql`, `db2_dashboard.sql` | Skema DDL 5 tabel di DB1 (2 tabel) dan DB2 (3 tabel) |
@@ -91,7 +91,7 @@ flowchart LR
 
 | Skrip | Fungsi |
 | --- | --- |
-| `fake_hubnet.py` | Server HTTP HUBNET tiruan lokal (`:8100`) untuk `compose.yaml` dan `start-local.ps1`. |
+| `fake_hubnet.py` | Server HTTP HUBNET tiruan lokal (`:8100`) untuk profil `fake-hubnet` di `compose.yaml` dan `start-local.ps1`. |
 | `simulation.py` | Penggerak jadwal otomatis lokal yang memanggil `worker.py` dari `simulation.ps1`. |
 | `shift_export_months.py` | Menyalin satu file JSON bulanan menjadi beberapa bulan (`hubnet_YYYY-MM.json`) untuk uji multi-bulan. |
 
