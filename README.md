@@ -625,10 +625,10 @@ Jika setup sudah selesai, buka PowerShell di folder proyek lalu jalankan langkah
 
 ## Task Scheduler (Simulasi ETL Otomatis)
 
-Gunakan [`simulation.ps1`](simulation.ps1) untuk menjalankan ETL otomatis setiap **5 menit** lewat Windows Task Scheduler — tersedia untuk **Docker** maupun **Lokal Windows**.
+Gunakan [`simulation.ps1`](simulation.ps1) untuk menjalankan ETL otomatis secara berkala (default **5 menit**, bisa diubah lewat `-IntervalMinutes 1..1440`) lewat Windows Task Scheduler — tersedia untuk **Docker** maupun **Lokal Windows**.
 
 **Cara kerja:**
-1. Windows Task Scheduler menjalankan `simulation.ps1` setiap **5 menit** (tidak akan bertumpuk karena `MultipleInstances IgnoreNew`).
+1. Windows Task Scheduler menjalankan `simulation.ps1` sesuai `-IntervalMinutes` (default **5 menit**, rentang `1`-`1440` menit; tidak akan bertumpuk karena `MultipleInstances IgnoreNew`).
 2. Skrip membaca semua file `backend\data\hubnet_YYYY-MM.json` secara otomatis dan mengurutkannya naik (mis. `2026-06` → `2026-07` → `2026-08` → berulang di mode `rotate`; tersedia juga mode `latest` dan `custom`).
 3. Setiap tick mengirim satu bulan ke alur single-pass: `worker.py` → `fake-hubnet` → **DB1** + `checker` → **DB2** → Dashboard (`http://localhost:8080/`).
 4. Urutan rotasi hanya maju **jika run sukses (`exit 0`)**; kalau gagal, tick berikutnya mengulang bulan yang sama supaya tidak ada bulan yang terlewat.
@@ -653,6 +653,13 @@ Gunakan [`simulation.ps1`](simulation.ps1) untuk menjalankan ETL otomatis setiap
   ```
 
   Cek status: `.\simulation.ps1 -Target Local -Action Status` · Log runtime: `backend\results\simulation\ticks.jsonl` · Stop: `.\simulation.ps1 -Target Local -Action Stop` · Hapus task: `.\simulation.ps1 -Target Local -Action Uninstall`.
+
+- **Mengubah interval (`-IntervalMinutes`)** — berlaku untuk `-Target Docker` maupun `-Target Local` saat `-Action Install` atau `-Action Start`. Jika `-Action Start` dipanggil tanpa `-IntervalMinutes`, interval task yang sudah terpasang tetap dipertahankan:
+
+  ```powershell
+  .\simulation.ps1 -Target Docker -Action Install -IntervalMinutes 15
+  .\simulation.ps1 -Target Docker -Action Start -IntervalMinutes 10
+  ```
 
 > **Catatan produksi:** `simulation.ps1` hanya untuk simulasi/demo lokal. Di produksi (`compose.yaml`), penjadwal server menjalankan `docker compose run --rm etl-worker python backend/src/worker.py --month YYYY-MM --hubnet` memakai bulan kalender berjalan.
 
@@ -772,7 +779,7 @@ Buka bagian di bawah sesuai kebutuhan operasi atau pengujian lanjutan.
      powershell -ExecutionPolicy Bypass -Command "& .\start-windows.ps1 -MonthFile @('2026-06=backend/data/hubnet_2026-06.json','2026-07=backend/data/hubnet_2026-07.json','2026-08=backend/data/hubnet_2026-08.json')"
      ```
 
-  3. Untuk menjalankan rotasi ke-3 bulan tersebut otomatis setiap 5 menit lewat Windows Task Scheduler, ikuti bagian [Task Scheduler (Simulasi ETL Otomatis)](#task-scheduler-simulasi-etl-otomatis) di atas (`-Target Local`).
+  3. Untuk menjalankan rotasi ke-3 bulan tersebut otomatis secara berkala (default 5 menit, bisa diatur dengan `-IntervalMinutes`) lewat Windows Task Scheduler, ikuti bagian [Task Scheduler (Simulasi ETL Otomatis)](#task-scheduler-simulasi-etl-otomatis) di atas (`-Target Local`).
 
 - **Rebuild DB2 dari DB1 (Disaster Recovery, tanpa memanggil HUBNET):** Jika DB2 kosong atau perlu dievaluasi ulang dari arsip mentah DB1, jalankan `--rebuild` (menjaga DB1 tidak berubah; gunakan `--force` jika ingin menimpa run yang sudah `published` di DB2):
 
