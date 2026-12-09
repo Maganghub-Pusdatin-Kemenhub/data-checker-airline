@@ -60,7 +60,7 @@
             <mxGeometry height="56" width="56" x="515" y="130" as="geometry" />
           </mxCell>
         </object>
-        <object label="read-api :8000" tooltip="Files: backend/src/api/app.py, backend/src/store/read.py, compose.yaml&#xa;Env vars (.env): DASHBOARD_DB_HOST, DASHBOARD_DB_PORT, DASHBOARD_DB_DATABASE, DB_READER_USER, DB_READER_PASSWORD, READ_API_BIND, READ_API_WORKERS, DASHBOARD_DB_POOL_SIZE, FRONTEND_ORIGINS&#xa;MySQL user: airline_reader (SELECT only on DB2)" link="https://github.com/Maganghub-Pusdatin-Kemenhub/data-checker-airline/blob/main/compose.yaml" file="backend/src/api/app.py, compose.yaml" env_vars="DASHBOARD_DB_*, DB_READER_*, READ_API_BIND, FRONTEND_ORIGINS" db_user="airline_reader" id="n_rapi">
+        <object label="read-api :8000" tooltip="Files: backend/src/api/app.py, backend/src/store/read.py, compose.yaml&#xa;Env vars (.env): DASHBOARD_DB_HOST, DASHBOARD_DB_PORT, DASHBOARD_DB_DATABASE, DB_READER_USER, DB_READER_PASSWORD, READ_API_BIND, READ_API_WORKERS, DASHBOARD_DB_POOL_SIZE, FRONTEND_ORIGINS&#xa;MySQL user: airline_reader (SELECT + INSERT user_logs on DB2)" link="https://github.com/Maganghub-Pusdatin-Kemenhub/data-checker-airline/blob/main/compose.yaml" file="backend/src/api/app.py, compose.yaml" env_vars="DASHBOARD_DB_*, DB_READER_*, READ_API_BIND, FRONTEND_ORIGINS" db_user="airline_reader" id="n_rapi">
           <mxCell parent="1" style="shape=image;verticalLabelPosition=bottom;verticalAlign=top;imageAspect=0;aspect=fixed;image=img/lib/azure2/app_services/API_Management_Services.svg;fontFamily=Segoe UI;fontSize=12;fontStyle=0;fontColor=#1E293B;labelBackgroundColor=#FFFFFF;spacingTop=6;" vertex="1">
             <mxGeometry height="56" width="56" x="870" y="130" as="geometry" />
           </mxCell>
@@ -86,7 +86,7 @@
         <mxCell id="e_proxy" edge="1" parent="1" source="n_fe" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#0078D4;strokeWidth=1.75;endArrow=classic;endFill=1;fontFamily=Segoe UI;fontSize=10.5;fontStyle=0;fontColor=#005A9E;labelBackgroundColor=#FFFFFF;spacingLeft=4;spacingRight=4;exitX=1;exitY=0.5;entryX=0;entryY=0.5;" target="n_rapi" value="proxy /api/*">
           <mxGeometry relative="1" as="geometry" />
         </mxCell>
-        <mxCell id="e_select" edge="1" parent="1" source="n_rapi" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#64748B;strokeWidth=1.75;dashed=1;dashPattern=6 4;endArrow=classic;endFill=1;fontFamily=Segoe UI;fontSize=10.5;fontStyle=0;fontColor=#475569;labelBackgroundColor=#FFFFFF;spacingLeft=4;spacingRight=4;exitX=0.98;exitY=0.625;entryX=0;entryY=0.17;exitDx=0;exitDy=0;exitPerimeter=0;" target="n_db2" value="SELECT">
+        <mxCell id="e_select" edge="1" parent="1" source="n_rapi" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#64748B;strokeWidth=1.75;dashed=1;dashPattern=6 4;endArrow=classic;endFill=1;fontFamily=Segoe UI;fontSize=10.5;fontStyle=0;fontColor=#475569;labelBackgroundColor=#FFFFFF;spacingLeft=4;spacingRight=4;exitX=0.98;exitY=0.625;entryX=0;entryY=0.17;exitDx=0;exitDy=0;exitPerimeter=0;" target="n_db2" value="SELECT / INSERT log">
           <mxGeometry relative="1" x="0.2821" as="geometry">
             <Array as="points">
               <mxPoint x="926" y="165" />
@@ -218,7 +218,7 @@
         <mxCell id="d_rapi_i3" parent="layer_details" style="shape=image;imageAspect=0;aspect=fixed;image=img/lib/azure2/security/Keys.svg;" value="" vertex="1">
           <mxGeometry height="13" width="13" x="770" y="282" as="geometry" />
         </mxCell>
-        <mxCell id="d_rapi_t3" parent="layer_details" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;fontFamily=Segoe UI;fontSize=9.5;fontStyle=0;fontColor=#334155;spacing=0;" value="airline_reader (SELECT)" vertex="1">
+        <mxCell id="d_rapi_t3" parent="layer_details" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;fontFamily=Segoe UI;fontSize=9.5;fontStyle=0;fontColor=#334155;spacing=0;" value="airline_reader (SELECT + log)" vertex="1">
           <mxGeometry height="17" width="226" x="789" y="280" as="geometry" />
         </mxCell>
         <mxCell id="d_wrk_bg" parent="layer_details" style="rounded=1;arcSize=10;whiteSpace=wrap;html=1;fillColor=#F8FAFC;strokeColor=#E2E8F0;strokeWidth=1;" value="" vertex="1">

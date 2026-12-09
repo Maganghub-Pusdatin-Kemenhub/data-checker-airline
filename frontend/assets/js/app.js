@@ -2715,6 +2715,7 @@ document.addEventListener("DOMContentLoaded", () => {
       blob,
       "skor_kualitas_data_maskapai.csv"
     );
+    navigator.sendBeacon?.(`${API_BASE}/api/export/csv?month=${activeMonth || ""}&rows=${data.length - 1}`);
 
     closeSaveAsMenu();
   });
@@ -2761,6 +2762,7 @@ document.addEventListener("DOMContentLoaded", () => {
       workbook,
       "skor_kualitas_data_maskapai.xlsx"
     );
+    navigator.sendBeacon?.(`${API_BASE}/api/export/xlsx?month=${activeMonth || ""}&rows=${data.length - 1}`);
 
     closeSaveAsMenu();
   });

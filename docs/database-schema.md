@@ -1,9 +1,9 @@
 # Kamus Skema Database (Split 2-DB)
 
-Penyimpanan **Data Checker Airline** dibagi menjadi dua database MySQL 8.4 terpisah (**5 tabel** total):
+Penyimpanan **Data Checker Airline** dibagi menjadi dua database MySQL 8.4 terpisah (**6 tabel** total):
 
 - **DB1 (`airline_source`)** — *Raw Archive*: menyimpan JSON mentah hasil penarikan HUBNET apa adanya (`source_runs`, `source_records`).
-- **DB2 (`airline_dashboard`)** — *Evaluated & Serving*: menyimpan hasil evaluasi aturan mutu dan ringkasan siap baca untuk dashboard (`runs`, `flights`, `summaries`).
+- **DB2 (`airline_dashboard`)** — *Evaluated & Serving*: menyimpan hasil evaluasi aturan mutu, ringkasan siap baca, dan log aktivitas dashboard (`runs`, `flights`, `summaries`, `user_logs`).
 
 ---
 
@@ -17,7 +17,7 @@ flowchart LR
     db2 -.->|"ambil antrean ETL"| wrk["ETL Worker"]
     wrk -->|"simpan source data"| db1[("DB1<br/>Source Data")]
     wrk -->|"terbitkan hasil"| db2
-    db2 -.->|"baca saja"| api["Read API :8000"]
+    db2 -.->|"SELECT / INSERT log"| api["Read API :8000"]
 
     style etl stroke:#d97706,stroke-width:2px,stroke-dasharray: 5 5
     linkStyle 0,1 stroke:#d97706,stroke-width:2px
@@ -26,7 +26,7 @@ flowchart LR
 1. **Lock DB1, Fetch & Arsip Mentah (`worker.py` + `ingest.py` + `store/source.py`):** Worker lebih dulu mengambil `worker_lock` di DB1 dan memulihkan `source_runs` yang terputus (`source.recover_interrupted` → `InterruptedRun`). Jika DB1 down, eksekusi berhenti bersih tanpa menyentuh HUBNET atau DB2. Data bulanan ditarik dan dinormalisasi sekali di memori (`normalize` → `check_ready`), lalu metadata (`source_runs`) dan payload mentah (`source_records`) disimpan memakai akun `airline_writer`.
 2. **Lock DB2, Evaluasi In-Memory & Publish Atomik (`checker/` + `store/write.py`):** Worker mengambil `worker_lock` di DB2, memulihkan `runs` yang terputus (`write.recover_interrupted`), membuka `runs` baru (`start_run`), menjalankan `checker/rules.py` dan `checker/reports.py` di memori, lalu menulis `flights`, `summaries`, dan mengubah `runs.status = 'published'` dalam satu transaksi DB2 (`airline_writer`). Run `published` bulan yang sama sebelumnya otomatis ditandai `superseded`. Jika DB2 sedang down, arsip mentah DB1 tetap aman tersimpan dan siap dipulihkan dengan `worker.py --rebuild`.
 3. **Pemangkasan Payload DB1 (`store/source.py::prune_older_payloads`):** Segera setelah DB2 publish berhasil, baris `source_records` milik run bulan yang sama yang lebih lama dihapus sambil mencatat `payload_deleted_at` dan `replaced_by_run_id` di `source_runs` (retensi metadata tetap terjaga).
-4. **Penyajian Dashboard (`read-api` `:8000`):** `api/app.py` + `store/read.py` hanya membaca DB2 (`airline_reader` dengan izin `SELECT` saja) pada baris `runs` yang berstatus `published` (atau `superseded` yang payload-nya belum dihapus).
+4. **Penyajian Dashboard (`read-api` `:8000`):** `api/app.py` + `store/read.py` membaca DB2 (`airline_reader` dengan izin `SELECT` pada semua tabel + `INSERT` append-only ke `user_logs`) pada baris `runs` yang berstatus `published` (atau `superseded` yang payload-nya belum dihapus). Penulisan log `user_logs` berjalan asinkron via `BackgroundTask` setelah respons terkirim; `airline_reader` tidak dapat `UPDATE`/`DELETE` `user_logs` maupun menulis ke `runs`, `flights`, atau `summaries`.
 
 ---
 
@@ -119,6 +119,21 @@ Definisi SQL: [`backend/src/store/sql/split/db2_dashboard.sql`](../backend/src/s
 | `airline_code` | `NULL` atau `GA` | Terisi pada scope `airline` dan `day_airline`; selain itu `NULL`. |
 | `summary_date` | `NULL` atau `2026-08-01` | Terisi pada scope `day` dan `day_airline`; selain itu `NULL`. |
 | `payload` | `{"total":63284,"skor":86.2,"kelengkapan":82.5,...}` | JSON agregasi KPI, skor 4 dimensi, masalah teratas, dan insight. |
+
+### 6. `user_logs`
+*Log aktivitas & performa API dashboard bersifat append-only (dibaca langsung via SQL/DBeaver; tidak ada endpoint publik baca log).*
+
+| Kolom | Contoh | Peran |
+| --- | --- | --- |
+| `id` | `1` | Primary key `BIGINT UNSIGNED AUTO_INCREMENT`. |
+| `ts` | `2026-12-09 08:25:52.049` | Waktu request dicatat dalam UTC (`DATETIME(3)`, ter-index di `ix_user_logs_ts`). |
+| `ip` | `172.18.0.1` | Alamat IP klien (`VARCHAR(45) NULL`), diteruskan via Uvicorn `--proxy-headers` (`FORWARDED_ALLOW_IPS`). |
+| `visitor` | `e60c251f65b1809e` | ID sesi acak 16-karakter hex (`CHAR(16) NULL`) dari cookie sesi `dca_vid` (`HttpOnly; SameSite=Lax`) untuk membedakan browser di balik NAT kantor. |
+| `method` | `GET` / `POST` | Metode HTTP (`ENUM('GET', 'POST')`). |
+| `route` | `/api/flights/{row_no}` | Template rute FastAPI (`VARCHAR(64)`). Request `GET /api/runs/status` (polling UI 1 detik & healthcheck `read-api`) dilewati. |
+| `status` | `200` / `204` | Kode status HTTP (`SMALLINT UNSIGNED`). |
+| `ms` | `275` | Durasi eksekusi endpoint dalam milidetik (`INT UNSIGNED`). |
+| `params` | `month=2026-08&rows=64` | Query string request (`VARCHAR(255) NULL`), termasuk metadata beacon ekspor `POST /api/export/csv` dan `POST /api/export/xlsx`. |
 
 ---
 

@@ -1,4 +1,7 @@
 from collections.abc import Awaitable, Callable
+import re
+import secrets
+import time
 from typing import Any, cast
 
 from fastapi import FastAPI, HTTPException, Request, Response
@@ -7,6 +10,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
 import httpx
 import mysql.connector
+from starlette.background import BackgroundTask
 
 import config
 from store import db, read
@@ -25,12 +29,33 @@ app.add_middleware(
 app.add_middleware(GZipMiddleware, minimum_size=500)
 
 
-# Function to disable browser caching on JSON endpoints, because UI polling reads live run status
+# Function to set no-store headers and log API activity, because polling needs fresh data without added latency
 @app.middleware("http")
-async def no_store(request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
+async def api_middleware(request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
+    path = request.url.path
+    if not path.startswith("/api/"):
+        return await call_next(request)
+
+    # This part loads or creates the anonymous session cookie, because staff behind office NAT share one IP
+    raw_vid = request.cookies.get("dca_vid", "")
+    has_valid_vid = bool(re.fullmatch(r"[0-9a-f]{16}", raw_vid))  # 8 bytes as 16 lowercase hex chars
+    visitor = raw_vid if has_valid_vid else secrets.token_hex(8)
+
+    started = time.perf_counter()
     response = await call_next(request)
-    if request.url.path.startswith("/api/"):
-        response.headers["Cache-Control"] = "no-store"
+    response.headers["Cache-Control"] = "no-store"
+    if not has_valid_vid:
+        response.set_cookie("dca_vid", visitor, httponly=True, samesite="lax", path="/")
+
+    # This part logs real user API traffic after the response finishes, skipping status polling and healthchecks
+    if request.method not in ("GET", "POST") or path == "/api/runs/status":
+        return response
+
+    ip = request.client.host if request.client else None
+    elapsed_ms = int((time.perf_counter() - started) * 1000)  # seconds to milliseconds
+    route = str(getattr(request.scope.get("route"), "path", path))
+    args = (ip, visitor, request.method, route, response.status_code, elapsed_ms, request.url.query or None)
+    response.background = BackgroundTask(db.log_user, *args)
     return response
 
 
@@ -171,3 +196,10 @@ def create_run(month: str, run_id: str, source: str = "hubnet") -> JSONResponse:
 @app.get("/api/runs/status")
 def run_status(month: str | None = None, run_id: str | None = None) -> dict[str, Any]:
     return read.run_status(month, run_id)
+
+
+# Function to record browser-side export beacons, because CSV and XLSX files are generated locally in JS
+@app.post("/api/export/csv", status_code=204)
+@app.post("/api/export/xlsx", status_code=204)
+def log_export() -> None:
+    pass

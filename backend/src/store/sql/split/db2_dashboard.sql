@@ -93,3 +93,17 @@ CREATE TABLE summaries (
         ) = 1
     )
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+
+CREATE TABLE user_logs (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    ts DATETIME(3) NOT NULL,
+    ip VARCHAR(45) NULL,
+    visitor CHAR(16) CHARACTER SET ascii COLLATE ascii_bin NULL,
+    method ENUM('GET', 'POST') NOT NULL,
+    route VARCHAR(64) NOT NULL,
+    status SMALLINT UNSIGNED NOT NULL,
+    ms INT UNSIGNED NOT NULL,
+    params VARCHAR(255) NULL,
+    PRIMARY KEY (id),
+    KEY ix_user_logs_ts (ts)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;

@@ -61,6 +61,7 @@ FLUSH PRIVILEGES;
     printf '%s\n' "
 CREATE USER IF NOT EXISTS '${reader_user}'@'%' IDENTIFIED BY '${reader_pass}';
 GRANT SELECT ON \`${db_id}\`.* TO '${reader_user}'@'%';
+GRANT INSERT ON \`${db_id}\`.user_logs TO '${reader_user}'@'%';
 CREATE USER IF NOT EXISTS '${writer_user}'@'%' IDENTIFIED BY '${writer_pass}';
 GRANT SELECT, INSERT, UPDATE, DELETE ON \`${db_id}\`.* TO '${writer_user}'@'%';
 FLUSH PRIVILEGES;

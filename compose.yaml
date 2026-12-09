@@ -97,6 +97,9 @@ services:
       - 0.0.0.0
       - --port
       - "8000"
+      - --proxy-headers
+      - --forwarded-allow-ips
+      - ${FORWARDED_ALLOW_IPS:-127.0.0.1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}
     environment:
       DASHBOARD_DB_HOST: ${DASHBOARD_DB_HOST:-db2}
       DASHBOARD_DB_PORT: ${DASHBOARD_DB_PORT:-3306}
@@ -117,7 +120,7 @@ services:
           "CMD",
           "python",
           "-c",
-          "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/api/months', timeout=3).close()",
+          "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/api/runs/status', timeout=3).close()",
         ]
       interval: 10s
       timeout: 5s

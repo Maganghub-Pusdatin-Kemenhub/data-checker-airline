@@ -25,7 +25,7 @@ flowchart LR
 
 ```mermaid
 flowchart LR
-    db2[("DB2 :3308<br/>airline_dashboard")] -.->|"SELECT"| api["read-api :8000"]
+    db2[("DB2 :3308<br/>airline_dashboard")] -.->|"SELECT / INSERT log"| api["read-api :8000"]
     api -->|"/api/*"| ui["frontend :8080"]
     ui --> user["Browser"]
 ```
@@ -33,11 +33,11 @@ flowchart LR
 | Komponen / Database | Host dan Port | Peran dan Koneksi Database |
 | --- | --- | --- |
 | **DB1 (`airline_source`)** | `127.0.0.1:3307` *(konfigurabel lewat `DB1_BIND` di Docker)* | Menyimpan JSON mentah pada `source_runs` dan `source_records` (payload bulan lama dipangkas setelah DB2 publish). |
-| **DB2 (`airline_dashboard`)** | `127.0.0.1:3308` *(konfigurabel lewat `DB2_BIND` di Docker)* | Menyimpan hasil evaluasi pada `runs`, `flights`, dan `summaries`. |
+| **DB2 (`airline_dashboard`)** | `127.0.0.1:3308` *(konfigurabel lewat `DB2_BIND` di Docker)* | Menyimpan hasil evaluasi pada `runs`, `flights`, `summaries`, dan `user_logs` (log aktivitas pengguna). |
 | **`fake_hubnet`** | `127.0.0.1:8100` *(opsional via profil `fake-hubnet` di Docker)* | Mengirim file JSON bulanan melalui HTTP saat simulasi lokal. |
 | **`etl-api` (`api/etl.py`)** | `127.0.0.1:8001` *(internal; opsional via profil `etl-queue` di Docker)* | Layanan kontrol bertoken Bearer (`POST /runs` menulis status `'queued'` ke tabel `runs` DB2 via `airline_writer`, `GET /runs/{run_id}`). **Tidak memegang kredensial HUBNET maupun DB1.** |
 | **`etl-worker` (`worker.py`)** | Tidak ada port inbound (`run --rm` CLI / `etl-worker-queue --serve`) | Worker tanpa port: default berjalan one-shot via Cron/Scheduler (`docker compose run --rm etl-worker ...`), dan mode antrean `--serve` (`etl-worker-queue`, profil `etl-queue`): menarik HUBNET 1x, menulis DB1 & DB2 (`airline_writer`), evaluasi `checker` di memori, publish atomik ke DB2, dan `--rebuild`. |
-| **`read-api`** | `0.0.0.0:8000` *(konfigurabel lewat `READ_API_BIND`; `127.0.0.1:8000` di Opsi B/C)* | Layanan strictly read-only untuk API JSON dashboard via DB2 (`airline_reader`); meneruskan `POST /api/runs` ke `etl-api` hanya saat `SIMULATION_MODE=true`. |
+| **`read-api`** | `0.0.0.0:8000` *(konfigurabel lewat `READ_API_BIND`; `127.0.0.1:8000` di Opsi B/C)* | Layanan API JSON dashboard via DB2 (`airline_reader`: `SELECT` hasil terbit + `INSERT` append-only ke `user_logs`); meneruskan `POST /api/runs` ke `etl-api` hanya saat `SIMULATION_MODE=true`. |
 | **`frontend`** | `0.0.0.0:8080` *(konfigurabel lewat `FRONTEND_BIND`)* | Menyajikan halaman web statis yang meneruskan `/api/*` ke `READ_API_UPSTREAM` (`http://read-api:8000` secara default). |
 
 [Kembali ke atas](#data-checker-airline)
@@ -259,9 +259,10 @@ Mode ini memakai berkas `compose.yaml` dan `.env` yang sama, tanpa `fake-hubnet`
    GRANT SELECT, INSERT, UPDATE, DELETE ON airline_source.* TO 'airline_writer'@'IP_VM_APP';
    GRANT SELECT, INSERT, UPDATE, DELETE ON airline_dashboard.* TO 'airline_writer'@'IP_VM_APP';
 
-   -- 2. Reader DB2 (dipakai dashboard read-api, SELECT saja)
+   -- 2. Reader DB2 (dipakai dashboard read-api: SELECT semua tabel + INSERT append-only ke user_logs)
    CREATE USER IF NOT EXISTS 'airline_reader'@'IP_VM_APP' IDENTIFIED BY 'GANTI_PASSWORD_READER';
    GRANT SELECT ON airline_dashboard.* TO 'airline_reader'@'IP_VM_APP';
+   GRANT INSERT ON airline_dashboard.user_logs TO 'airline_reader'@'IP_VM_APP';
 
    FLUSH PRIVILEGES;
    ```
@@ -484,12 +485,13 @@ Buka satu tab **Windows PowerShell** pada folder tempat Anda menyimpan repo.
     CREATE USER 'airline_reader'@'127.0.0.1' IDENTIFIED BY 'demo_reader';
     CREATE USER 'airline_writer'@'127.0.0.1' IDENTIFIED BY 'demo_writer';
     GRANT SELECT ON airline_dashboard.* TO 'airline_reader'@'127.0.0.1';
+    GRANT INSERT ON airline_dashboard.user_logs TO 'airline_reader'@'127.0.0.1';
     GRANT SELECT, INSERT, UPDATE, DELETE ON airline_dashboard.* TO 'airline_writer'@'127.0.0.1';
     SHOW TABLES;
     exit
     ```
 
-    Hasil: Output menampilkan port `3308`, tabel `flights`, `runs`, dan `summaries`, lalu kembali ke PowerShell.
+    Hasil: Output menampilkan port `3308`, tabel `flights`, `runs`, `summaries`, dan `user_logs`, lalu kembali ke PowerShell.
 
 #### Opsi GUI: DBeaver
 
@@ -672,7 +674,7 @@ Gunakan [`simulation.ps1`](simulation.ps1) untuk menjalankan ETL otomatis secara
 | Folder / File | Fungsi |
 | --- | --- |
 | [`frontend/`](frontend/) | Halaman statis `index.html`, `admin.html`, `maskapai.html`, dan JS browser. |
-| [`backend/src/api/`](backend/src/api/) | FastAPI `app.py` (port `8000`, read-only DB2) dan `etl.py` (port `8001`, pemicu internal Bearer-protected). |
+| [`backend/src/api/`](backend/src/api/) | FastAPI `app.py` (port `8000`, baca DB2 + log `user_logs`) dan `etl.py` (port `8001`, pemicu internal Bearer-protected). |
 | [`backend/src/worker.py`](backend/src/worker.py) | Worker CLI single-pass untuk Cron / Task Scheduler (fetch → DB1 → `checker` → DB2). |
 | [`backend/src/ingest.py`](backend/src/ingest.py) | HTTP client HUBNET dan normalisasi JSON. |
 | [`backend/src/checker/`](backend/src/checker/) | `rules.py` dan `reports.py` untuk kelengkapan, kesesuaian, kewajaran, duplikat, dan skor. |
@@ -680,7 +682,7 @@ Gunakan [`simulation.ps1`](simulation.ps1) untuk menjalankan ETL otomatis secara
 | [`backend/dev/`](backend/dev/) | Simulator `fake_hubnet.py`, penjadwal simulasi, dan generator bulan. |
 
 - Baca [Panduan Backend (`backend/README.md`)](backend/README.md) untuk peta 11 modul, alur single-pass, dan lokasi edit per fitur.
-- Baca [Kamus Skema Database (`docs/database-schema.md`)](docs/database-schema.md) untuk rincian seluruh kolom dan peran 5 tabel pada DB1 & DB2.
+- Baca [Kamus Skema Database (`docs/database-schema.md`)](docs/database-schema.md) untuk rincian seluruh kolom dan peran 6 tabel pada DB1 & DB2.
 - Baca [Panduan Infrastruktur & Onboarding (`docs/infrastructure-and-onboarding.md`)](docs/infrastructure-and-onboarding.md) untuk peta port, role MySQL, cara menjalankan, dan urutan membaca kode.
 
 - Install dependensi dev di `.venv`:
