@@ -2,7 +2,7 @@
 
 Dokumen ini menjelaskan arsitektur C1–C4 sistem **Data Checker Airline** dengan mode penyimpanan terpisah **Split 2-DB** (**DB1 `airline_source`** untuk arsip data mentah dan **DB2 `airline_dashboard`** untuk hasil pemeriksaan siap baca), serta batas penerapan simulasi lokal terhadap lingkungan produksi yang belum ditetapkan.
 
-Sistem ini memeriksa mutu data penerbangan per bulan dari HUBNET menggunakan **worker single-pass (`worker.py`)** yang dipicu langsung oleh Cron/Task Scheduler atau lewat **layanan pemicu ETL internal (`api/etl.py` `:8001`)**. Dalam satu kali eksekusi, worker mengambil data bulanan dan menormalkannya sekali di memori (`ingest.py`), menyimpan arsip mentah ke **DB1**, menjalankan aturan pemeriksaan (`checker/rules.py` dan `checker/reports.py`) di memori, lalu menerbitkan hasil secara atomik ke **DB2** dan memangkas payload mentah bulan yang lebih lama di DB1. **API baca (`api/app.py` `:8000`)** bersifat *strictly read-only* terhadap DB2 untuk melayani dashboard (`frontend/`).
+Sistem ini memeriksa mutu data penerbangan per bulan dari HUBNET menggunakan **worker single-pass (`worker.py`)** yang dipicu langsung oleh Cron/Task Scheduler atau lewat **layanan pemicu ETL internal (`api/etl.py` `:8001`)**. Dalam satu kali eksekusi, worker mengambil data bulanan dan menormalkannya sekali di memori (`ingest.py`), menyimpan arsip mentah ke **DB1**, menjalankan aturan pemeriksaan (`checker/rules.py` dan `checker/reports.py`) di memori, lalu menerbitkan hasil secara atomik ke **DB2** dan memangkas payload mentah bulan yang lebih lama di DB1. **API baca (`api/app.py` `:8000`)** membaca hasil terbit dari DB2 sambil mencatat log aktivitas append-only ke `user_logs` untuk melayani dashboard (`frontend/`).
 
 ## 1. Cakupan target dan status
 
@@ -14,9 +14,9 @@ Keputusan untuk rancangan target ada pada tabel berikut.
 | --- | --- |
 | Aktor | Pembaca dashboard meninjau hasil. Operator sistem menjalankan worker/pemicu dan mengelola jadwal. Hak akses pengguna dashboard belum ditentukan. |
 | Pemicu & Single-Pass | Cron/Scheduler menjalankan `worker.py --month YYYY-MM --hubnet` langsung (`docker compose run --rm etl-worker ...`); secara opsional (`COMPOSE_PROFILES=etl-queue`), `etl-api` (`api/etl.py :8001`, memakai `airline_writer` DB2) mengantrekan status `'queued'` ke DB2 dan `etl-worker-queue` (`worker.py --serve`) mengklaim antrean. |
-| Pemisahan baca vs tulis | `worker.py` menulis arsip mentah ke **DB1 (`airline_source`)**, mengevaluasi `checker/` di memori, dan publish atomik ke **DB2 (`airline_dashboard`)**. `read-api` (`api/app.py`) hanya membaca DB2 memakai `airline_reader` (`SELECT` saja) dan tidak pernah mengimpor `worker` atau `ingest`. |
+| Pemisahan baca vs tulis | `worker.py` menulis arsip mentah ke **DB1 (`airline_source`)**, mengevaluasi `checker/` di memori, dan publish atomik ke **DB2 (`airline_dashboard`)**. `read-api` (`api/app.py`) membaca DB2 memakai `airline_reader` (`SELECT` + `INSERT` append-only ke `user_logs`) dan tidak pernah mengimpor `worker`, `ingest`, `store.write`, atau `store.source`. |
 | Penyaji halaman | Server berkas statis terpisah mengirim `frontend/`. API baca hanya menyajikan JSON. |
-| Penyimpanan | DB1 menyimpan `source_runs` dan `source_records` (payload bulan lama dipangkas setelah DB2 publish sukses, metadata `source_runs` tetap ada). DB2 menyimpan `runs`, `flights`, dan `summaries`. Publikasi baru mengganti payload lama pada bulan yang sama di DB2 secara atomik. |
+| Penyimpanan | DB1 menyimpan `source_runs` dan `source_records` (payload bulan lama dipangkas setelah DB2 publish sukses, metadata `source_runs` tetap ada). DB2 menyimpan `runs`, `flights`, `summaries`, dan `user_logs`. Publikasi baru mengganti payload lama pada bulan yang sama di DB2 secara atomik. |
 
 Tujuan penerapan adalah menjalankan ETL otomatis tanpa polling berantai, memuat dashboard dalam kurang dari 10 detik, dan mengemas seluruh layanan memakai Docker (`compose.yaml` + `.env` terpadu). Kesiapan produksi tetap perlu dibuktikan terhadap layanan HUBNET asli serta uji beban saat ETL dan pembaca dashboard berjalan bersamaan.
 
@@ -24,9 +24,9 @@ Tujuan penerapan adalah menjalankan ETL otomatis tanpa polling berantai, memuat 
 | --- | --- | --- | --- |
 | Sudah ada | Worker single-pass (`worker.py`) | CLI `--serve` (portless queue daemon), `--month YYYY-MM [--run-id UUID] (--hubnet \| --file)`, atau `--rebuild` memegang `worker_lock` DB1 lalu DB2, memulihkan run yatim (`InterruptedRun`), fetch+normalize 1x, simpan ke DB1, cek `checker/` in-memory, publish atomik ke DB2, lalu pangkas payload lama DB1. | Adapter HUBNET (`ingest.py`) perlu diverifikasi terhadap endpoint, auth, dan payload HUBNET asli. |
 | Sudah ada | Layanan pemicu ETL (`etl-api`) | FastAPI (`api/etl.py :8001`) dengan Bearer `ETL_CONTROL_TOKEN`: `POST /runs` mencatat baris `'queued'` ke DB2 (`db.enqueue_run`, mengembalikan `202`, `200`, `409`, `503`) dan `GET /runs/{run_id}` membaca status DB2. Tidak memegang kredensial HUBNET maupun DB1. | Penjadwal produksi (Cron host vs profil `etl-queue` dengan `etl-worker-queue --serve`) ditetapkan oleh operator server. |
-| Sudah ada | API baca (`read-api`) | FastAPI (`api/app.py :8000`) *strictly read-only* pada DB2 melalui `store/read.py`. Hanya meneruskan `POST /api/runs` ke `etl-api :8001` saat `SIMULATION_MODE=true`. | Batas jaringan, CORS produksi, dan terminasi TLS belum ditetapkan. |
+| Sudah ada | API baca (`read-api`) | FastAPI (`api/app.py :8000`) memakai `store/read.py` (`SELECT`) + `db.log_user` (`INSERT` append-only ke `user_logs` via `BackgroundTask`), serta proxy `POST /api/runs` ke `etl-api :8001` saat `SIMULATION_MODE=true`. | Batas jaringan, CORS produksi, `FORWARDED_ALLOW_IPS`, dan terminasi TLS belum ditetapkan. |
 | Sudah ada | Penyaji halaman | Server berkas statis terpisah mengirim `frontend/` (`:8080` pada `compose.yaml` dan `start-local.ps1`). | Hosting statis / reverse proxy produksi belum ditetapkan. |
-| Sudah ada | Skema Split 2-DB | `store/sql/split/db1_source.sql` (2 tabel) dan `db2_dashboard.sql` (3 tabel), total 5 tabel dengan akun DB berhak minimum per peran. | Host, penyimpanan persisten, backup terenkripsi, dan retensi data jangka panjang pada server produksi. |
+| Sudah ada | Skema Split 2-DB | `store/sql/split/db1_source.sql` (2 tabel) dan `db2_dashboard.sql` (4 tabel), total 6 tabel dengan akun DB berhak minimum per peran. | Host, penyimpanan persisten, backup terenkripsi, dan retensi data jangka panjang pada server produksi. |
 | Sudah ada (lokal/demo) | Kemasan container & skrip setup | `compose.yaml`, `.env.example`, `docker/init-mysql.sh`, `start-windows.ps1`, `start-local.ps1`, dan `simulation.ps1` tersedia dan terverifikasi lokal. | Host produksi, volume persisten, hak akses operator, dan uji beban bersamaan target `< 10` detik. |
 
 `fake_hubnet.py`, `simulation.py`, dan `shift_export_months.py` di `backend/dev/` hanya mendukung simulasi dan pengujian pengembangan, bukan komponen arsitektur produksi.
@@ -74,11 +74,11 @@ flowchart TB
         etl["Container: Layanan pemicu ETL<br/>api/etl.py · :8001<br/>Bearer token & antre DB2 (tanpa HUBNET/DB1)"]
         worker["Container: Worker single-pass (tanpa port)<br/>worker.py --serve / CLI<br/>Klaim antrean, DB1, cek & publish DB2"]
         db1[("DB1 airline_source<br/>MySQL 8.4 · :3307<br/>source_runs · source_records")]
-        db2[("DB2 airline_dashboard<br/>MySQL 8.4 · :3308<br/>runs · flights · summaries")]
+        db2[("DB2 airline_dashboard<br/>MySQL 8.4 · :3308<br/>runs · flights · summaries · user_logs")]
 
         dashboard["Container: Dashboard di browser<br/>frontend/assets/js/app.js<br/>Filter & pertahankan month + run_id"]
         static["Container: Penyaji frontend<br/>HTTP statis · :8080<br/>Kirim HTML, CSS, JavaScript"]
-        api["Container: API baca<br/>api/app.py · :8000<br/>Read-only JSON hasil terbit"]
+        api["Container: API baca<br/>api/app.py · :8000<br/>Read JSON + log aktivitas"]
     end
 
     operator -->|"CLI --month YYYY-MM"| worker
@@ -93,9 +93,9 @@ flowchart TB
 
     reader -->|"Buka halaman & filter"| dashboard
     dashboard -->|"GET aset"| static
-    dashboard -->|"GET /api/* (JSON)"| api
+    dashboard -->|"GET /api/* · POST /api/export/*"| api
     api -.->|"POST /api/runs (simulasi)"| etl
-    db2 -.->|"airline_reader (RO)"| api
+    db2 -.->|"airline_reader (SELECT + INSERT user_logs)"| api
 ```
 
 ### Proses, koneksi, dan hak akses
@@ -104,13 +104,13 @@ flowchart TB
 | --- | --- | --- |
 | Dashboard | JavaScript browser (`frontend/assets/js/app.js`) meminta katalog bulan, overview, ringkasan, temuan, dan detail. | Menyimpan `month` dan `run_id` aktif di sisi browser. Tidak menyentuh MySQL, HUBNET, atau layanan pemicu secara langsung. |
 | Penyaji halaman | Server statis (`python -m http.server` atau Nginx reverse proxy) mengirim isi `frontend/` di port `8080`. | Tidak terhubung ke database. |
-| API baca (`read-api`) | Uvicorn menjalankan `api.app:app` di port `8000`. Strictly read-only untuk rute JSON (`GET /api/*`) plus proxy `POST /api/runs` saat `SIMULATION_MODE=true`. | Membaca DB2 lewat akun `airline_reader` (`SELECT` saja); tidak memiliki kredensial write. |
+| API baca (`read-api`) | Uvicorn menjalankan `api.app:app` di port `8000`. Menyajikan rute JSON (`GET /api/*`), mencatat aktivitas ke `user_logs` (termasuk `POST /api/export/{csv,xlsx}`), serta proxy `POST /api/runs` saat `SIMULATION_MODE=true`. | Membaca DB2 + `INSERT` append-only ke `user_logs` lewat `airline_reader`; tanpa kredensial `airline_writer`. |
 | Layanan pemicu (`etl-api`) | Uvicorn menjalankan `api.etl:app` di port `8001` (internal). Memeriksa Bearer `ETL_CONTROL_TOKEN`, mengantrekan status `'queued'` ke DB2 (`db.enqueue_run`), dan menyediakan `GET /runs/{run_id}`. | Memegang kredensial DB2 (`airline_writer` & `airline_reader`); **tidak memegang kredensial HUBNET maupun DB1 host**. |
 | Worker single-pass (`worker.py`) | `backend/src/worker.py --month YYYY-MM [--hubnet \| --file]` atau `--rebuild (--month YYYY-MM \| --all-months) [--force]`. | Menarik HUBNET via HTTP, mengarsip ke DB1 dan publish atomik ke DB2 memakai `airline_writer`, serta memulihkan DB2 dari DB1 tanpa HUBNET. |
 | DB1 (`airline_source`) | Server MySQL 8.4 (`:3307`) menyimpan `source_runs` dan payload JSON mentah di `source_records`. | Didefinisikan oleh [`backend/src/store/sql/split/db1_source.sql`](../backend/src/store/sql/split/db1_source.sql). |
-| DB2 (`airline_dashboard`) | Server MySQL 8.4 (`:3308`) menyimpan `runs`, `flights`, dan `summaries`. | Didefinisikan oleh [`backend/src/store/sql/split/db2_dashboard.sql`](../backend/src/store/sql/split/db2_dashboard.sql). |
+| DB2 (`airline_dashboard`) | Server MySQL 8.4 (`:3308`) menyimpan `runs`, `flights`, `summaries`, dan `user_logs`. | Didefinisikan oleh [`backend/src/store/sql/split/db2_dashboard.sql`](../backend/src/store/sql/split/db2_dashboard.sql). |
 
-### Skema penyimpanan Split 2-DB (5 tabel)
+### Skema penyimpanan Split 2-DB (6 tabel)
 
 Dalam skema Split 2-DB, seluruh rincian temuan dan kebangsaan tiap penerbangan disimpan di dalam `flights.row_result` JSON di DB2, sementara JSON sumber asli hanya disimpan di DB1 (`source_records.payload`).
 
@@ -121,6 +121,7 @@ Dalam skema Split 2-DB, seluruh rincian temuan dan kebangsaan tiap penerbangan d
 | DB2 | `runs` | `db2_dashboard.sql` — Metadata versi run (`running`, `published`, `superseded`, `failed`), `published_month` unik per bulan aktif, progres `phase`/`progress_pct`, dan `payload_deleted_at`. |
 | DB2 | `flights` | `db2_dashboard.sql` — Rekaman penerbangan terperiksa, penanda `is_complete`, `content_label`, `is_duplicate`, `is_finding`, `duplicate_group`, dan `row_result JSON`. |
 | DB2 | `summaries` | `db2_dashboard.sql` — Agregasi pra-hitung untuk scope `global`, `airline`, `day`, dan `day_airline`. |
+| DB2 | `user_logs` | `db2_dashboard.sql` — Log aktivitas & performa API append-only (`ts`, `ip`, `visitor`, `method`, `route`, `status`, `ms`, `params`). |
 
 ## 5. C3: Komponen worker single-pass
 
@@ -172,11 +173,11 @@ flowchart TB
 | Pembaca dashboard DB2 | `backend/src/store/read.py` | `months`, `overview`, `daily`, `findings`, `flight`, dan `run_status` memakai koneksi `read-only` DB2. |
 | Orkestrator ETL CLI | `backend/src/worker.py` | Menjalankan siklus single-pass (`run`) maupun rebuild DB1->DB2 (`rebuild`, `main`) untuk Cron/Task Scheduler atau `api/etl.py`. |
 | Layanan pemicu ETL | `backend/src/api/etl.py` | Endpoint internal `:8001` dengan Bearer auth (`POST /runs`, `GET /runs/{run_id}`). |
-| API baca dashboard | `backend/src/api/app.py` | FastAPI `:8000` *strictly read-only* (`GET /api/*`) plus forward `POST /api/runs` ke `etl-api` pada mode simulasi. |
+| API baca dashboard | `backend/src/api/app.py` | FastAPI `:8000` (`GET /api/*` baca DB2, `POST /api/export/{csv,xlsx}`, middleware `user_logs`) plus forward `POST /api/runs` ke `etl-api` pada mode simulasi. |
 
 ## 6. C3: API baca, penyaji halaman, dan layanan pemicu ETL
 
-API baca menyajikan JSON dari DB2 melalui `store/read.py` tanpa akses tulis DB maupun import ke `worker`/`ingest`. Layanan pemicu ETL (`api/etl.py`, opsional via profil `etl-queue`) memeriksa Bearer token, mengantrekan baris `'queued'` ke DB2 melalui `db.enqueue_run` (`airline_writer`) untuk respons cepat `202`/`200`/`409` yang kemudian diklaim oleh worker portless `etl-worker-queue` (`worker.py --serve`), dan menyediakan query status read-only.
+API baca menyajikan JSON dari DB2 melalui `store/read.py` dan mencatat log aktivitas append-only ke `user_logs` melalui `db.log_user`, tanpa akses tulis tabel hasil maupun import ke `worker`/`ingest`. Layanan pemicu ETL (`api/etl.py`, opsional via profil `etl-queue`) memeriksa Bearer token, mengantrekan baris `'queued'` ke DB2 melalui `db.enqueue_run` (`airline_writer`) untuk respons cepat `202`/`200`/`409` yang kemudian diklaim oleh worker portless `etl-worker-queue` (`worker.py --serve`), dan menyediakan query status read-only.
 
 ```mermaid
 %%{init: {"flowchart": {"nodeSpacing": 36, "rankSpacing": 64, "curve": "stepAfter"}, "themeVariables": {"fontSize": "18px"}}}%%
@@ -185,16 +186,16 @@ flowchart TB
     static["Container: Penyaji berkas frontend<br/>Server statis :8080"]
     db2[("DB2: airline_dashboard")]
 
-    subgraph api["Container: API baca (port 8000, read-only)"]
+    subgraph api["Container: API baca (port 8000)"]
         direction TB
-        routes["Component: Rute pembacaan HTTP<br/>api/app.py<br/>months, overview, daily, findings, flight, run_status"]
+        routes["Component: Rute & middleware HTTP<br/>api/app.py<br/>api_middleware, months, overview, daily, findings, flight, run_status, log_export"]
         read["Component: Pembaca snapshot DB2<br/>store/read.py<br/>_select_run, overview, daily, findings, flight, run_status"]
     end
 
     browser -->|"HTTP GET aset halaman"| static
-    browser -->|"HTTP GET /api/* (month, run_id, filter)"| routes
-    routes -->|"Memanggil read.*"| read
-    read -->|"SELECT DB2 (airline_reader)"| db2
+    browser -->|"HTTP GET /api/* · POST /api/export/*"| routes
+    routes -->|"Memanggil read.* & db.log_user"| read
+    read -->|"SELECT / INSERT user_logs (airline_reader)"| db2
 ```
 
 ```mermaid
@@ -309,8 +310,10 @@ flowchart TB
     f_route["GET /api/findings -> store.read.findings"]
     fl_route["GET /api/flights/{row_no} -> store.read.flight"]
     st_route["GET /api/runs/status -> store.read.run_status"]
+    exp_route["POST /api/export/csv, xlsx -> 204"]
+    log_bg["api_middleware BackgroundTask -> db.log_user"]
     sel["store.read._select_run (published / superseded + payload_deleted_at IS NULL)"]
-    db2[("DB2: runs, flights, summaries")]
+    db2[("DB2: runs, flights, summaries, user_logs")]
 
     browser --> m_route
     browser --> o_route
@@ -318,6 +321,7 @@ flowchart TB
     browser --> f_route
     browser --> fl_route
     browser --> st_route
+    browser --> exp_route
     m_route --> db2
     o_route --> sel
     d_route --> sel
@@ -325,6 +329,13 @@ flowchart TB
     fl_route --> sel
     sel --> db2
     st_route --> db2
+    m_route -.-> log_bg
+    o_route -.-> log_bg
+    d_route -.-> log_bg
+    f_route -.-> log_bg
+    fl_route -.-> log_bg
+    exp_route -.-> log_bg
+    log_bg -.->|"INSERT append-only"| db2
 ```
 
 ## 8. Perilaku gagal dan pembuktian sistem
@@ -342,7 +353,7 @@ Split 2-DB single-pass menangani kondisi gagal secara deterministik tanpa state 
 | Worker menerbitkan versi baru saat pengguna membaca | Pasangan `month` + `run_id` menjaga tampilan konsisten sampai payload lama dihapus saat commit baru; request terhadap payload terhapus menerima HTTP `410` (`ReplacedReport`). |
 | Belum ada hasil untuk bulan tertentu | API mengembalikan status `404` (`MissingReport`); UI tidak memakai file JSON statis atau angka contoh. |
 
-Konsistensi perilaku dan aturan pemeriksaan diuji melalui unit test `pytest backend/tests`, batas impor paket di `backend/tests/test_store_boundary.py`, lint `ruff`, static type-check `pyright`, serta uji integrasi MySQL nyata pada Split 2-DB di `backend/tests/test_split_db_mysql.py`.
+Konsistensi perilaku dan aturan pemeriksaan diuji melalui unit test `pytest backend/tests`, batas impor paket di `backend/tests/test_store_boundary.py`, lint `ruff`, static type-check `pyright`, serta uji integrasi MySQL nyata pada Split 2-DB di `backend/tests/test_split_db_mysql.py` dan `backend/tests/test_user_logs.py`.
 
 ## 9. Hal yang belum diputuskan untuk produksi
 
@@ -358,6 +369,6 @@ Konsistensi perilaku dan aturan pemeriksaan diuji melalui unit test `pytest back
 
 | Bagian | Implementasi terverifikasi sekarang | Target operasi produksi |
 | --- | --- | --- |
-| Ingest, evaluasi & publish | Cron / Task Scheduler / `etl-api :8001` → `worker.py` → `fake_hubnet :8100` → DB1 (`source_runs`, `source_records`) → `checker/` in-memory → DB2 (`runs`, `flights`, `summaries`). | Penjadwal produksi (`compose.yaml`, default Cron `run --rm etl-worker`) → `worker.py` / `etl-api` → **HUBNET asli** → DB1 → `checker/` → DB2. |
-| Penyajian & API baca | Server statis (`frontend/ :8080`) + `read-api` (`api/app.py :8000`) membaca DB2 via `store/read.py` (strictly read-only). | Reverse proxy + TLS ke `frontend/` dan `read-api` dengan batas jaringan privat terpasang. |
-| Kemasan & pengujian | `compose.yaml`, `.env.example`, `docker/init-mysql.sh`, `start-windows.ps1`, `pytest backend/tests`, `test_store_boundary.py`, `ruff`, `pyright`, dan uji MySQL nyata (`test_split_db_mysql.py`). | Tambahkan uji beban serentak target `< 10` detik pada infrastruktur target. |
+| Ingest, evaluasi & publish | Cron / Task Scheduler / `etl-api :8001` → `worker.py` → `fake_hubnet :8100` → DB1 (`source_runs`, `source_records`) → `checker/` in-memory → DB2 (`runs`, `flights`, `summaries`). | Penjadwal produksi (`compose.yaml`, default Cron `run --rm etl-worker`) → `worker.py` / `etl-api` → **HUBNET asli** → DB1 → `checker/` → DB2 (`runs`, `flights`, `summaries`, `user_logs`). |
+| Penyajian & API baca | Server statis (`frontend/ :8080`) + `read-api` (`api/app.py :8000`) membaca DB2 via `store/read.py` dan mencatat aktivitas append-only ke `user_logs` via `db.log_user`. | Reverse proxy + TLS ke `frontend/` dan `read-api` dengan batas jaringan privat & `FORWARDED_ALLOW_IPS` terpasang. |
+| Kemasan & pengujian | `compose.yaml`, `.env.example`, `docker/init-mysql.sh`, `start-windows.ps1`, `pytest backend/tests`, `test_store_boundary.py`, `ruff`, `pyright`, dan uji MySQL nyata (`test_split_db_mysql.py`, `test_user_logs.py`). | Tambahkan uji beban serentak target `< 10` detik pada infrastruktur target. |

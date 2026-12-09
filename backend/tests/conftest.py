@@ -108,6 +108,7 @@ def isolated_runtime(tmp_path, monkeypatch):
         def forbid_real_mysql(role: str = ""):
             raise AssertionError("Local MySQL requires the explicit MYSQL_INTEGRATION=1 opt-in.")
         monkeypatch.setattr(db, "connect", forbid_real_mysql)
+    monkeypatch.setattr(db, "log_user", lambda *args, **kwargs: None)
 
 
 @pytest.fixture

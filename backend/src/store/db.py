@@ -159,7 +159,7 @@ def release_lock(conn: Any, name: str) -> None:
         logger.warning("Worker lock cleanup skipped (%s).", type(cleanup_exc).__name__)
 
 
-# --- ETL QUEUE CONTROL (DB2) ---
+# --- DB2 WRITE HELPERS ---
 
 # Function to derive a schema-scoped enqueue lock name within MySQL's 64-char limit
 def _enqueue_lock_name(conn: Any) -> str:
@@ -219,3 +219,29 @@ def enqueue_run(month: date, run_id: str, source: str = "hubnet") -> dict[str, A
         if enqueue_lock is not None:
             release_lock(conn, enqueue_lock)
         conn.close()
+
+
+# Function to append one user activity row via the read pool, because logging must never block or fail API responses
+def log_user(ip: str | None, visitor: str | None, method: str, route: str,
+             status: int, ms: int, params: str | None = None) -> None:
+    row = (
+        ip[:45] if ip else None, visitor[:16] if visitor else None, method,
+        route[:64] or "/", int(status), max(0, int(ms)), params[:255] if params else None,
+    )
+    conn: Any = None
+    try:
+        conn = connect("read")
+        sql = ("INSERT INTO user_logs (ts,ip,visitor,method,route,status,ms,params) "
+               "VALUES (UTC_TIMESTAMP(3),%s,%s,%s,%s,%s,%s,%s)")
+        execute(conn, sql, row)
+        conn.commit()
+    except (mysql.connector.Error, DatabaseConfigurationError, OSError) as exc:
+        logger.warning("User log insert skipped (%s).", type(exc).__name__)
+    finally:
+        if conn is not None:
+            try:
+                if getattr(conn, "in_transaction", False):
+                    conn.rollback()  # never return an open tx to the shared read pool
+            except (mysql.connector.Error, OSError):
+                pass
+            conn.close()

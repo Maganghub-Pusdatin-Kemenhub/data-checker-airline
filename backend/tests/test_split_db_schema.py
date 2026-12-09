@@ -40,8 +40,8 @@ def test_stage2_dashboard_schema_omits_source_payload_and_detail_tables():
         if line.strip() and not line.lstrip().startswith("--")
     )
     statements = [stmt.strip() for stmt in text.split(";") if stmt.strip()]
-    assert len(statements) == 3
-    assert [stmt.split()[2] for stmt in statements] == ["runs", "flights", "summaries"]
+    assert len(statements) == 4
+    assert [stmt.split()[2] for stmt in statements] == ["runs", "flights", "summaries", "user_logs"]
     joined = "\n".join(statements)
     for omitted in ("record_payload", "nationality_entries", "flags", "input_digest", "processing_digest", "result_run_id"):
         assert omitted not in joined

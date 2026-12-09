@@ -524,6 +524,7 @@ CREATE USER IF NOT EXISTS 'airline_reader'@'localhost' IDENTIFIED BY 'demo_reade
 CREATE USER IF NOT EXISTS 'airline_writer'@'127.0.0.1' IDENTIFIED BY 'demo_writer';
 CREATE USER IF NOT EXISTS 'airline_writer'@'localhost' IDENTIFIED BY 'demo_writer';
 GRANT SELECT ON airline_dashboard.* TO 'airline_reader'@'127.0.0.1', 'airline_reader'@'localhost';
+GRANT INSERT ON airline_dashboard.user_logs TO 'airline_reader'@'127.0.0.1', 'airline_reader'@'localhost';
 GRANT SELECT, INSERT, UPDATE, DELETE ON airline_dashboard.* TO 'airline_writer'@'127.0.0.1', 'airline_writer'@'localhost';
 FLUSH PRIVILEGES;
 "@
